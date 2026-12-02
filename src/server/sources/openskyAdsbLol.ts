@@ -36,17 +36,22 @@ interface AdsbResponse {
  */
 export class OpenskyAdsbLolSource {
   private lastFetch = 0;
+  private backoffUntil = 0;
   private cache: UnifiedObservation[] = [];
 
   async fetchFlightObservations(): Promise<UnifiedObservation[]> {
     const now = Date.now();
-    if (now - this.lastFetch < 14_000 && this.cache.length > 0) {
+    if (now < this.backoffUntil) {
+      const remainSec = Math.ceil((this.backoffUntil - now) / 1000);
+      throw new Error(`adsb.lol HTTP 429 (пауза ліміту ${remainSec} с)`);
+    }
+    if (now - this.lastFetch < 40_000 && this.cache.length > 0) {
       return this.cache;
     }
 
     const obsMap = new Map<string, UnifiedObservation>();
 
-    // Poll dedicated military/state transponder endpoint directly (1 single call per cycle -> zero 429, consistent coverage)
+    // Poll dedicated military/state transponder endpoint at conservative 45s cadence to respect adsb.lol rate limits
     const url = "https://api.adsb.lol/v2/mil";
 
     const res = await fetch(url, {
@@ -57,11 +62,13 @@ export class OpenskyAdsbLolSource {
       signal: AbortSignal.timeout(5500)
     });
     if (!res.ok) {
-      throw new Error(
-        res.status === 429
-          ? `adsb.lol HTTP 429 (ліміт запитів)`
-          : `adsb.lol HTTP ${res.status}`
-      );
+      if (res.status === 429) {
+        const retrySec = Number(res.headers.get("retry-after") || 0);
+        const backoffMs = retrySec > 0 ? Math.min(retrySec * 1000, 180_000) : 75_000;
+        this.backoffUntil = now + backoffMs;
+        throw new Error(`adsb.lol HTTP 429 (ліміт запитів, пауза ${Math.round(backoffMs / 1000)} с)`);
+      }
+      throw new Error(`adsb.lol HTTP ${res.status}`);
     }
 
     const data = (await res.json()) as AdsbResponse;

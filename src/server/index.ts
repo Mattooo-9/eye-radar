@@ -90,7 +90,7 @@ const healthTracker = new SourceHealthTracker();
 sourceRegistry.setHealthTracker(healthTracker);
 
 // Declare explicit configuration status & realistic freshness windows for every source
-healthTracker.setSourceConfig("adsb.lol", true, undefined, 75_000);
+healthTracker.setSourceConfig("adsb.lol", true, undefined, 135_000);
 healthTracker.setSourceConfig("airplanes.live", true, undefined, 75_000);
 healthTracker.setSourceConfig(
   "opensky.live",
@@ -715,6 +715,8 @@ const server = createServer(async (req, res) => {
             const j = JSON.parse(text);
             if (Array.isArray(j)) {
               parsedLen = j.length;
+            } else if (Array.isArray(j.map?.features)) {
+              parsedLen = j.map.features.length;
             } else if (j.states && typeof j.states === "object" && !Array.isArray(j.states)) {
               parsedLen = Object.values(j.states).filter((s: any) => s?.alertnow).length;
             } else if (j.current) {
@@ -1437,44 +1439,42 @@ setInterval(async () => {
   const cycleStart = performance.now();
   const now = Date.now();
 
-  // Poll ADS-B open feeds immediately on cycle 1, then every 16 seconds (adsb.lol & adsb.fi rotate 1 endpoint/cycle)
+  // Poll adsb.fi military ADS-B every 16 seconds (high reliability, zero 429)
   if (currentCycle === 1 || currentCycle % 16 === 0) {
-    await Promise.allSettled([
-      (async () => {
-        const tAdsb = Date.now();
-        try {
-          const flightObs = await openskyLolSource.fetchFlightObservations();
-          const latency = Date.now() - tAdsb;
-          for (const fo of flightObs) {
-            trackManager.ingest(toObservation(fo));
-          }
-          if (flightObs.length > 0) {
-            sourceRegistry.validateAndActivate("adsb.lol", flightObs, latency);
-          } else {
-            healthTracker.recordSuccess("adsb.lol", latency, 0);
-          }
-        } catch (err) {
-          healthTracker.recordError("adsb.lol", err instanceof Error ? err : String(err));
-        }
-      })(),
-      (async () => {
-        const t0 = Date.now();
-        try {
-          const flights = await airplanesSource.fetchBorderFlights();
-          const latency = Date.now() - t0;
-          for (const f of flights) {
-            trackManager.ingest(f);
-          }
-          if (flights.length > 0) {
-            sourceRegistry.validateAndActivate("airplanes.live", flights, latency);
-          } else {
-            healthTracker.recordSuccess("airplanes.live", latency, 0);
-          }
-        } catch (err) {
-          healthTracker.recordError("airplanes.live", err instanceof Error ? err : String(err));
-        }
-      })()
-    ]);
+    const t0 = Date.now();
+    try {
+      const flights = await airplanesSource.fetchBorderFlights();
+      const latency = Date.now() - t0;
+      for (const f of flights) {
+        trackManager.ingest(f);
+      }
+      if (flights.length > 0) {
+        sourceRegistry.validateAndActivate("airplanes.live", flights, latency);
+      } else {
+        healthTracker.recordSuccess("airplanes.live", latency, 0);
+      }
+    } catch (err) {
+      healthTracker.recordError("airplanes.live", err instanceof Error ? err : String(err));
+    }
+  }
+
+  // Poll adsb.lol military ADS-B at conservative 45s cadence (avoids shared cloud IP 429 burst)
+  if (currentCycle === 5 || currentCycle % 45 === 0) {
+    const tAdsb = Date.now();
+    try {
+      const flightObs = await openskyLolSource.fetchFlightObservations();
+      const latency = Date.now() - tAdsb;
+      for (const fo of flightObs) {
+        trackManager.ingest(toObservation(fo));
+      }
+      if (flightObs.length > 0) {
+        sourceRegistry.validateAndActivate("adsb.lol", flightObs, latency);
+      } else {
+        healthTracker.recordSuccess("adsb.lol", latency, 0);
+      }
+    } catch (err) {
+      healthTracker.recordError("adsb.lol", err instanceof Error ? err : String(err));
+    }
   }
 
   // Poll OpenSky Network every 60 seconds ONLY when credentials or custom endpoint are configured (avoids anonymous cloud IP HTTP 429)
