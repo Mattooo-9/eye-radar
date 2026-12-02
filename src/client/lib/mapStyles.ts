@@ -284,23 +284,24 @@ export function buildRealisticSatelliteStyle(options: {
       }
     });
 
-    // Real OSM house numbers at detailed street zoom (z16-z19)
+    // Real OSM house numbers at detailed street zoom (z15-z19)
     layers.push({
       id: "ofm-housenumber-labels",
       type: "symbol",
       source: "openfreemap",
       "source-layer": "housenumber",
-      minzoom: 16,
+      minzoom: 15,
       layout: {
         "text-field": ["get", "housenumber"],
         "text-font": ["Noto Sans Regular"],
-        "text-size": ["interpolate", ["linear"], ["zoom"], 16, 9.5, 19, 12],
-        "text-padding": 4
+        "text-size": ["interpolate", ["linear"], ["zoom"], 15, 9.5, 18.5, 12.5],
+        "text-padding": 1,
+        "text-allow-overlap": false
       },
       paint: {
-        "text-color": "rgba(241, 245, 249, 0.92)",
-        "text-halo-color": "rgba(2, 6, 23, 0.92)",
-        "text-halo-width": 1.4
+        "text-color": "rgba(241, 245, 249, 0.94)",
+        "text-halo-color": "rgba(2, 6, 23, 0.95)",
+        "text-halo-width": 1.5
       }
     });
   }
