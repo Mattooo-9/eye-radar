@@ -969,7 +969,8 @@ export const App = () => {
       <AiBriefingModal
         isOpen={briefingOpen}
         cityName={selectedCityName}
-        userCoords={confirmedLocation ? { lat: confirmedLocation.lat, lon: confirmedLocation.lon } : location}
+        userLat={confirmedLocation ? confirmedLocation.lat : location?.lat}
+        userLon={confirmedLocation ? confirmedLocation.lon : location?.lon}
         onClose={() => setBriefingOpen(false)}
       />
 

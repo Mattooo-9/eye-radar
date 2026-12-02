@@ -106,6 +106,7 @@ export function getTargetDisplayMeta(
   const dataCategory = classifyClientDataCategory(id, packetCallsign);
   const isLegacyAtChannel = Boolean(packetCallsign && packetCallsign.startsWith("@"));
   const isDistrictAlarm = id.startsWith("osint-dsns-");
+  const isPrivateIntel = id.startsWith("priv-");
   const dataCategoryBadge =
     dataCategory === "unverified_report"
       ? "НЕПЕРЕВІРЕНЕ ПОВІДОМЛЕННЯ (ОЧЕВИДЕЦЬ)"
@@ -115,9 +116,26 @@ export function getTargetDisplayMeta(
         : isLegacyAtChannel
         ? "ТЕКСТОВЕ ПОВІДОМЛЕННЯ (OSINT)"
         : "ЗВЕДЕННЯ ПС ЗСУ / OSINT"
+      : isPrivateIntel
+      ? "ЗАКРИТИЙ КАНАЛ (АВТОРИЗОВАНО)"
       : "РЕАЛЬНИЙ ТРАНСПОНДЕР (ADS-B)";
 
   const cleanModel = (packetModel || "").replace(/\s*\(OSINT\)/gi, "").trim();
+  const isUnconfirmedSiren =
+    /повітряна тривога|тип не уточнено|тип не підтверджено/i.test(cleanModel) ||
+    (type === "unknown" && isDistrictAlarm);
+
+  if (isUnconfirmedSiren) {
+    return {
+      modelName: cleanModel || "Повітряна тривога (тип не підтверджено)",
+      categoryLabel: "Повітряна тривога · тип цілі не підтверджено",
+      dataCategory,
+      dataCategoryBadge,
+      threatLevel: "HIGH",
+      color: "#f59e0b",
+      safetyNote: "Офіційна повітряна тривога в районі. Точний тип цілі не підтверджено — перебувайте в безпечному місці."
+    };
+  }
 
   if (type === "munition") {
     return {

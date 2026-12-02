@@ -103,6 +103,7 @@ const SOURCE_LABELS_UK: Record<string, string> = {
   "opensky.live": "OpenSky Network (ADS-B)",
   "nasa-firms": "NASA FIRMS (Супутник VIIRS)",
   "open-meteo": "Open-Meteo (Вітер / Метео)",
+  "private.intel": "Закриті розвідджерела (Авторизований канал)",
   "sdr.receiver": "Локальний SDR-приймач",
   "ground.sensor": "Наземний радар / акустика",
   "satellite.eo_coords": "Супутникова оптика EO",
@@ -116,7 +117,8 @@ const PRIMARY_MONITORED_SOURCES = [
   "airplanes.live",
   "deepstate.frontline",
   "nasa-firms",
-  "open-meteo"
+  "open-meteo",
+  "private.intel"
 ];
 
 export const TacticalMenuModal: React.FC<TacticalMenuModalProps> = ({
@@ -805,8 +807,11 @@ export const TacticalMenuModal: React.FC<TacticalMenuModalProps> = ({
                         !hasFreshData &&
                         Boolean(partnerAdsb && partnerAdsb.state === "LIVE" && (partnerAdsb.lastRecordsCount ?? 0) > 0);
 
+                      const isNotConfigured = src?.configured === false;
                       const statusCls = hasFreshData
                         ? "online"
+                        : isNotConfigured
+                        ? "available"
                         : coveredByPartner
                         ? "degraded"
                         : state === "AVAILABLE"
@@ -816,6 +821,8 @@ export const TacticalMenuModal: React.FC<TacticalMenuModalProps> = ({
                         : "offline";
                       const badgeText = hasFreshData
                         ? `🟢 АКТИВНО · ${records} зап.`
+                        : isNotConfigured
+                        ? `⚪ ОЧІКУЄ КЛЮЧІ (НЕ ПІДКЛЮЧЕНО)`
                         : coveredByPartner
                         ? `🟡 РЕЗЕРВ · активний ${partnerAdsbKey === "airplanes.live" ? "ADSB.fi" : "ADS-B.lol"}`
                         : state === "AVAILABLE"

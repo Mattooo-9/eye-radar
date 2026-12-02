@@ -31,7 +31,7 @@ const TYPE_BADGE: Record<string, { label: string; cls: string }> = {
   fpv: { label: "FPV", cls: "type-fpv" },
   aircraft: { label: "ADS-B", cls: "type-aircraft" },
   helicopter: { label: "ГЕЛІК", cls: "type-helo" },
-  unknown: { label: "ЦІЛЬ", cls: "type-unknown" }
+  unknown: { label: "ТРИВОГА", cls: "type-unknown" }
 };
 
 function compassArrow(heading: number): string {

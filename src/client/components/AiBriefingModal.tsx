@@ -4,10 +4,11 @@ interface AiBriefingModalProps {
   isOpen: boolean;
   onClose: () => void;
   cityName?: string;
-  userCoords?: { lat: number; lon: number } | null;
+  userLat?: number;
+  userLon?: number;
 }
 
-export const AiBriefingModal = ({ isOpen, onClose, cityName, userCoords }: AiBriefingModalProps) => {
+export const AiBriefingModal = ({ isOpen, onClose, cityName, userLat, userLon }: AiBriefingModalProps) => {
   const [loading, setLoading] = useState(false);
   const [briefing, setBriefing] = useState<string>("");
 
@@ -16,9 +17,9 @@ export const AiBriefingModal = ({ isOpen, onClose, cityName, userCoords }: AiBri
     try {
       const params = new URLSearchParams();
       if (cityName) params.set("city", cityName);
-      if (userCoords && Number.isFinite(userCoords.lat) && Number.isFinite(userCoords.lon)) {
-        params.set("lat", userCoords.lat.toFixed(4));
-        params.set("lon", userCoords.lon.toFixed(4));
+      if (typeof userLat === "number" && typeof userLon === "number" && Number.isFinite(userLat) && Number.isFinite(userLon)) {
+        params.set("lat", userLat.toFixed(4));
+        params.set("lon", userLon.toFixed(4));
       }
       const query = params.toString() ? `?${params.toString()}` : "";
 
@@ -42,7 +43,7 @@ export const AiBriefingModal = ({ isOpen, onClose, cityName, userCoords }: AiBri
     } finally {
       setLoading(false);
     }
-  }, [cityName, userCoords]);
+  }, [cityName, userLat, userLon]);
 
   useEffect(() => {
     if (!isOpen) return;

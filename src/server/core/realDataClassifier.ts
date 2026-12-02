@@ -11,6 +11,12 @@
 import { haversineMeters } from "../domain/geo.js";
 import type { TrackType } from "../domain/types.js";
 import type { GeoPoint } from "../sources/ukraineGeo.js";
+import {
+  deduplicateBulletins,
+  evaluateMessageQuality,
+  resolveContradictions,
+  type DataQualityBreakdown
+} from "./dataQualityEngine.js";
 
 export type MilitaryAirRole =
   | "awacs_ew"
@@ -321,12 +327,14 @@ export function computeWindAdjustedAirspeedMs(
 export interface SectorClassificationResult {
   trackType: TrackType;
   modelName: string;
+  inferredHypothesis?: string;
   callsign: string;
   headingDeg: number;
   animationSpeedMs: number;
   uncertaintyRadiusM: number;
   confidence: number;
   sourceQuality: number;
+  quality: DataQualityBreakdown;
   evidence: string[];
   provenanceSummary: string;
   corroboratedBy: string[];
@@ -506,24 +514,38 @@ export function classifyAirThreatSector(input: SectorClassificationInput): Secto
     minute: "2-digit"
   });
 
-  // 1. Multi-source priority-weighted corroboration across ALL independent bulletins within 75 km & 40 min
+  // 1. Deduplicate & resolve contradictions across recent bulletins BEFORE Bayesian inference
+  const nearbyRaw = recentBulletins.filter(
+    (b) =>
+      Math.max(0, (now - b.publishedAt) / 60_000) <= 40 &&
+      haversineMeters(place.lat, place.lon, b.lat, b.lon) <= 75_000
+  );
+  const deduped = deduplicateBulletins(nearbyRaw, now);
+  const contradictionResult = resolveContradictions(deduped);
+  const cleanBulletins = contradictionResult.resolved;
+
   const perChannelBest = new Map<
     string,
-    { bulletin: CorroboratingBulletin; distM: number; weight: number }
+    { bulletin: CorroboratingBulletin; distM: number; weight: number; qualityScore: number; entropy: number; conflictNote?: string }
   >();
-  for (const b of recentBulletins) {
+  for (const b of cleanBulletins) {
     const bAgeMin = Math.max(0, (now - b.publishedAt) / 60_000);
-    if (bAgeMin > 40) continue;
     const distM = haversineMeters(place.lat, place.lon, b.lat, b.lon);
-    if (distM > 75_000) continue;
     const priority = getSourcePriorityWeight(b.channel);
     const freshness = Math.exp(-bAgeMin / 22);
     const proximity = Math.exp(-(distM / 1000) / 45);
-    const score = priority * freshness * proximity;
+    const score = priority * freshness * proximity * Math.max(0.5, b.quality.qualityScore);
     const chKey = b.channel.toLowerCase();
     const prev = perChannelBest.get(chKey);
     if (!prev || score > prev.weight) {
-      perChannelBest.set(chKey, { bulletin: b, distM, weight: score });
+      perChannelBest.set(chKey, {
+        bulletin: b,
+        distM,
+        weight: score,
+        qualityScore: b.quality.qualityScore,
+        entropy: b.quality.contradictionEntropy,
+        conflictNote: b.quality.contradictionResolved
+      });
     }
   }
 
@@ -531,6 +553,8 @@ export function classifyAirThreatSector(input: SectorClassificationInput): Secto
   const topChannelMatch = matchedChannels[0] ?? null;
   const bestBulletin = topChannelMatch?.bulletin ?? null;
   const bestBulletinDist = topChannelMatch?.distM ?? Infinity;
+  const maxConflictEntropy = matchedChannels.reduce((acc, m) => Math.max(acc, m.entropy), 0);
+  const conflictNote = matchedChannels.find((m) => m.conflictNote)?.conflictNote;
 
   // 2. Cross-corroborate against fresh NASA FIRMS VIIRS thermal anomalies within 18 km
   const nearThermal = thermalHotspots.find(
@@ -561,7 +585,54 @@ export function classifyAirThreatSector(input: SectorClassificationInput): Secto
   const second = posteriors[1];
   const topMeta = HYPOTHESIS_META[top.id];
 
-  const evidence: string[] = ["official_air_force_bulletin", "air_defense_osint", "bayesian_multi_hypothesis"];
+  // STRICT FACT-VS-INFERENCE SEPARATION:
+  // Never promote a generic AIR siren without explicit corroborating bulletin/artillery/blanket-siren evidence
+  // into a claimed specific weapon class (e.g., "Ударний БпЛА (Герань / Італмас)").
+  // Keep factual label honest ("Повітряна тривога (тип не підтверджено)") and expose wave inference separately.
+  const hasExplicitFactualClass =
+    alertType === "ARTILLERY" ||
+    alertType === "URBAN_FIGHTS" ||
+    isBlanketNationwideSiren ||
+    matchedChannels.length > 0;
+
+  const factualTrackType: TrackType = hasExplicitFactualClass ? topMeta.trackType : "unknown";
+  const factualLabelUk = hasExplicitFactualClass
+    ? topMeta.labelUk
+    : "Повітряна тривога (тип не підтверджено)";
+  const inferredHypothesis =
+    !hasExplicitFactualClass && top.id !== "unconfirmed_sector"
+      ? `${top.labelUk} (${Math.round(top.probability * 100)}% гіпотеза за хвилею)`
+      : undefined;
+
+  // Mathematical 4-dimensional data quality score (R, F, C, P -> Q)
+  const quality = evaluateMessageQuality({
+    channel: "gov:ukrainealarm_v3",
+    corroboratingChannels: matchedChannels.map((m) => m.bulletin.channel),
+    text: bestBulletin?.text || `Офіційна тривога ДСНС/ОВА (${regionName})`,
+    publishedAt: freshestTs,
+    now,
+    lat: place.lat,
+    lon: place.lon,
+    targetType: factualTrackType,
+    hasExplicitClass: hasExplicitFactualClass,
+    hasExplicitDirection: Boolean(bestBulletin?.heading !== undefined || upstreamCity),
+    isOfficialSiren: true
+  });
+  if (maxConflictEntropy > 0) {
+    quality.contradictionEntropy = maxConflictEntropy;
+    quality.contradictionResolved = conflictNote;
+    quality.qualityScore = Number(
+      Math.max(0.25, quality.qualityScore * (1 - 0.20 * maxConflictEntropy)).toFixed(3)
+    );
+  }
+
+  const evidence: string[] = [
+    "official_air_force_bulletin",
+    "air_defense_osint",
+    "bayesian_multi_hypothesis",
+    `quality_${Math.round(quality.qualityScore * 100)}pct`,
+    `fact_${quality.factStatus}`
+  ];
   const corroboratedBy: string[] = ["ДСНС / ОВА"];
   let headingDeg = waveHeadingDeg;
   let callsign = "ДСНС / ППО";
@@ -598,50 +669,57 @@ export function classifyAirThreatSector(input: SectorClassificationInput): Secto
   if (windVector && typeof waveImpliedSpeedMs === "number") {
     evidence.push("open_meteo_wind_compensated");
   }
+  if (maxConflictEntropy > 0) {
+    evidence.push("contradiction_resolved");
+  }
 
-  // Exponential freshness decay + multi-source consensus boost
+  // Confidence strictly grounded in mathematical quality score Q and posterior probability (penalized on conflict)
   const freshnessFactor = Math.max(0.68, Math.exp(-ageMin / 140));
   const multiSourceBoost =
     matchedChannels.length > 0 ? Math.min(0.16, 0.05 + (matchedChannels.length - 1) * 0.035) : 0;
   const rawCertainty = Math.min(
     0.95,
-    (0.54 + top.probability * 0.34 + multiSourceBoost + (nearThermal ? 0.05 : 0)) * freshnessFactor
+    (0.42 + quality.qualityScore * 0.30 + top.probability * 0.22 + multiSourceBoost + (nearThermal ? 0.05 : 0)) *
+      freshnessFactor *
+      (1 - 0.20 * maxConflictEntropy)
   );
-  const confidence = Number(Math.max(0.45, rawCertainty).toFixed(2));
-  const sourceQuality = Number(
-    (matchedChannels.length >= 2 ? 0.95 : bestBulletin ? 0.91 : upstreamCity ? 0.87 : 0.82).toFixed(2)
-  );
+  const confidence = Number(Math.max(0.35, rawCertainty).toFixed(2));
+  const sourceQuality = Number(Math.max(0.45, Math.min(0.97, quality.qualityScore)).toFixed(2));
 
-  const uncertaintyRadiusM =
+  const baseUncertaintyM =
     bestBulletin && bestBulletinDist < 15_000
       ? 3500
       : regionType === "Community"
       ? 4000
       : 6000;
+  const uncertaintyRadiusM = Math.round(baseUncertaintyM * (1 + 0.35 * maxConflictEntropy));
 
   const probBreakdown = second && second.probability >= 0.10
     ? `${top.labelUk} ${Math.round(top.probability * 100)}% · ${second.labelUk} ${Math.round(second.probability * 100)}%`
     : `${top.labelUk} ${Math.round(top.probability * 100)}%`;
 
+  const qualityNote = `Якість Q=${Math.round(quality.qualityScore * 100)}% (R=${Math.round(quality.reliability * 100)}%, F=${Math.round(quality.freshness * 100)}%, C=${Math.round(quality.completeness * 100)}%)`;
   const waveNote = bestBulletin
     ? `зведення: «${bestBulletin.text.slice(0, 80)}»`
-    : upstreamCity
-    ? `хвиля ${upstreamCity} → ${place.nameUk}, курс ${headingDeg}°`
+    : inferredHypothesis
+    ? `фактично: тип не підтверджено (гіпотеза: ${inferredHypothesis})`
     : `сектор ${place.nameUk}, орієнт. курс ${headingDeg}°`;
 
   const provenanceSummary =
     `Офіційна тривога ДСНС/ОВА (${regionName}, о ${alertTimeKyiv}, ${ageMin} хв тому) · ` +
-    `Ймовірність: ${probBreakdown} [${corroboratedBy.join(" + ")}] — ${waveNote}`;
+    `${qualityNote} · Ймовірність: ${probBreakdown} [${corroboratedBy.join(" + ")}] — ${waveNote}`;
 
   return {
-    trackType: topMeta.trackType,
-    modelName: `${topMeta.labelUk} · ${place.nameUk}`,
+    trackType: factualTrackType,
+    modelName: `${factualLabelUk} · ${place.nameUk}`,
+    inferredHypothesis,
     callsign,
     headingDeg,
     animationSpeedMs: topMeta.animSpeedMs,
     uncertaintyRadiusM,
     confidence,
     sourceQuality,
+    quality,
     evidence,
     provenanceSummary,
     corroboratedBy,

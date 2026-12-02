@@ -47,6 +47,10 @@
       "destination": "https://eye-radar.onrender.com/api/osint/:match*"
     },
     {
+      "source": "/api/ingest/:match*",
+      "destination": "https://eye-radar.onrender.com/api/ingest/:match*"
+    },
+    {
       "source": "/api/report",
       "destination": "https://eye-radar.onrender.com/api/report"
     },

@@ -1,0 +1,257 @@
+import crypto from "node:crypto";
+import { describe, expect, it } from "vitest";
+import {
+  computeNoisyOrReliability,
+  deduplicateBulletins,
+  evaluateMessageQuality,
+  resolveContradictions
+} from "../server/core/dataQualityEngine.js";
+import { ResilientPollerManager } from "../server/core/resilientPoller.js";
+import {
+  PrivateIntelConnector,
+  verifyPrivateIntelSignature
+} from "../server/sources/privateIntelConnector.js";
+import { classifyAirThreatSector, resetSectorPosteriorMemory } from "../server/core/realDataClassifier.js";
+
+describe("Data Quality Engine — Mathematical Scoring, Dedup & Contradiction Resolution", () => {
+  it("computes orthogonal R, F, C, P and composite Q honestly (missing fields lower completeness)", () => {
+    const now = Date.now();
+    const sparse = evaluateMessageQuality({
+      channel: "web:NV.ua",
+      text: "Тривога",
+      publishedAt: now - 35 * 60_000,
+      now,
+      hasExplicitClass: false,
+      hasExplicitDirection: false
+    });
+    const rich = evaluateMessageQuality({
+      channel: "gov:Укрінформ",
+      corroboratingChannels: ["gov:Суспільне", "web:РБК-Україна"],
+      text: "ПС ЗСУ: група ударних БпЛА курсом на Київ зі сходу",
+      publishedAt: now - 2 * 60_000,
+      now,
+      lat: 50.45,
+      lon: 30.52,
+      hasExplicitClass: true,
+      hasExplicitDirection: true
+    });
+
+    expect(rich.reliability).toBeGreaterThan(sparse.reliability);
+    expect(rich.freshness).toBeGreaterThan(sparse.freshness);
+    expect(rich.completeness).toBeGreaterThan(sparse.completeness);
+    expect(rich.provenance).toBeGreaterThan(sparse.provenance);
+    expect(rich.qualityScore).toBeGreaterThan(sparse.qualityScore);
+    expect(rich.factStatus).toBe("confirmed_fact");
+    expect(sparse.factStatus).toBe("unconfirmed_alert");
+
+    // Noisy-OR strictly increases with distinct independent sources but never hits 1.0
+    const r1 = computeNoisyOrReliability(["web:NV.ua"]).reliability;
+    const r3 = computeNoisyOrReliability(["web:NV.ua", "gov:Укрінформ", "gov:Суспільне"]).reliability;
+    expect(r3).toBeGreaterThan(r1);
+    expect(r3).toBeLessThan(1.0);
+  });
+
+  it("deduplicates near-identical bulletins and suppresses stale threats contradicted by official all-clear", () => {
+    const now = Date.now();
+    const raw = [
+      {
+        channel: "gov:Укрінформ",
+        text: "Ударні БпЛА курсом на Бровари з північного сходу",
+        publishedAt: now - 8 * 60_000,
+        lat: 50.51,
+        lon: 30.79,
+        targetType: "uav" as const
+      },
+      {
+        channel: "web:РБК-Україна",
+        text: "Ударні БпЛА курсом на Бровари з північного сходу України",
+        publishedAt: now - 7 * 60_000,
+        lat: 50.52,
+        lon: 30.80,
+        targetType: "uav" as const
+      },
+      {
+        channel: "gov:Суспільне",
+        text: "Офіційний відбій повітряної тривоги в районі Харкова",
+        publishedAt: now - 1 * 60_000,
+        lat: 49.99,
+        lon: 36.23,
+        targetType: "uav" as const,
+        isAllClear: true
+      },
+      {
+        channel: "web:LIGA.net",
+        text: "БпЛА рухаються в напрямку Харкова",
+        publishedAt: now - 12 * 60_000,
+        lat: 49.98,
+        lon: 36.22,
+        targetType: "uav" as const
+      }
+    ];
+
+    const deduped = deduplicateBulletins(raw, now);
+    // The two Brovary duplicates collapse into 1 corroborated entry with 2 channels
+    const brovary = deduped.filter((d) => d.text.includes("Бровари"));
+    expect(brovary).toHaveLength(1);
+    expect(brovary[0].corroboratingChannels.length).toBe(2);
+
+    // Kharkiv older threat is suppressed by newer all-clear
+    const resolved = resolveContradictions(deduped);
+    expect(resolved.suppressedByAllClear).toBe(1);
+    expect(resolved.resolved.some((r) => r.text.includes("Харкова"))).toBe(false);
+    expect(resolved.resolved.some((r) => r.text.includes("Бровари"))).toBe(true);
+  });
+
+  it("detects cross-class contradictions, computes Shannon entropy, and never promotes unconfirmed siren to claimed drone class", () => {
+    resetSectorPosteriorMemory();
+    const now = Date.now();
+    const uncorroborated = classifyAirThreatSector({
+      sectorKey: "test-unconfirmed-izium",
+      place: { name: "Izium", nameUk: "Ізюм", lat: 49.21, lon: 37.25, oblast: "Kharkiv" },
+      regionName: "Ізюмський район",
+      regionType: "District",
+      alertType: "AIR",
+      freshestTs: now - 4 * 60_000,
+      now,
+      frontlineDistKm: 55,
+      inwardHeadingDeg: 275,
+      waveHeadingDeg: 270,
+      waveImpliedSpeedMs: 48,
+      upstreamCity: "Куп'янськ",
+      isBlanketNationwideSiren: false,
+      recentBulletins: [],
+      thermalHotspots: []
+    });
+
+    // Factual type MUST stay unknown / unconfirmed (never substitute wave hypothesis as confirmed fact!)
+    expect(uncorroborated.trackType).toBe("unknown");
+    expect(uncorroborated.modelName).toContain("тип не підтверджено");
+    expect(uncorroborated.quality.factStatus).toBe("unconfirmed_alert");
+
+    // Cross-class conflict (missile vs uav) triggers Shannon disagreement entropy penalty
+    const conflicting = deduplicateBulletins(
+      [
+        {
+          channel: "gov:Укрінформ",
+          text: "Швидкісна ракета курсом на Дніпро",
+          publishedAt: now - 3 * 60_000,
+          lat: 48.46,
+          lon: 35.05,
+          targetType: "munition"
+        },
+        {
+          channel: "web:NV.ua",
+          text: "Ударні БпЛА фіксують поблизу Дніпра",
+          publishedAt: now - 2 * 60_000,
+          lat: 48.47,
+          lon: 35.04,
+          targetType: "uav"
+        }
+      ],
+      now
+    );
+    const conflictResult = resolveContradictions(conflicting);
+    expect(conflictResult.classConflictsResolved).toBe(1);
+    expect(conflictResult.resolved[0].quality.contradictionEntropy).toBeGreaterThan(0.5);
+  });
+});
+
+describe("ResilientPollerManager — Fault Isolation, Circuit Breaker & Auto-Recovery", () => {
+  it("isolates failing sources, trips circuit OPEN after threshold, and recovers back to CLOSED on success", async () => {
+    const manager = new ResilientPollerManager();
+    let shouldFail = true;
+    let healthyRuns = 0;
+
+    manager.start({
+      name: "failing-src",
+      intervalMs: 60_000,
+      initialDelayMs: 60_000,
+      maxRetries: 0,
+      failureThreshold: 2,
+      openCooldownMs: 500,
+      task: async () => {
+        if (shouldFail) throw new Error("upstream 503");
+      }
+    });
+
+    manager.start({
+      name: "healthy-src",
+      intervalMs: 60_000,
+      initialDelayMs: 60_000,
+      maxRetries: 0,
+      task: async () => {
+        healthyRuns += 1;
+      }
+    });
+
+    await manager.triggerNow("failing-src");
+    await manager.triggerNow("healthy-src");
+    expect(healthyRuns).toBe(1);
+    expect(manager.getDiagnostics()["failing-src"].state).toBe("CLOSED");
+
+    await manager.triggerNow("failing-src");
+    expect(manager.getDiagnostics()["failing-src"].state).toBe("OPEN");
+    expect(manager.getOpenCircuitNames()).toContain("failing-src");
+
+    // Recovery probe transitions OPEN -> HALF_OPEN -> CLOSED
+    shouldFail = false;
+    await manager.triggerNow("failing-src");
+    expect(manager.getDiagnostics()["failing-src"].state).toBe("CLOSED");
+    expect(manager.getDiagnostics()["failing-src"].totalSuccesses).toBe(1);
+
+    manager.stopAll();
+  });
+});
+
+describe("PrivateIntelConnector — Honest Unconfigured State, Auth Signature & Parallel Push Ingestion", () => {
+  it("reports unconfigured cleanly when no private feeds exist and verifies HMAC-SHA256 signatures", () => {
+    const connector = new PrivateIntelConnector("");
+    expect(connector.isConfigured()).toBe(false);
+    expect(connector.hasPullFeeds()).toBe(false);
+
+    const body = JSON.stringify({ records: [{ id: "r1", lat: 50.45, lon: 30.52 }] });
+    const secret = "test-hmac-secret-key";
+    const goodSig = "sha256=" + crypto.createHmac("sha256", secret).update(body).digest("hex");
+    expect(verifyPrivateIntelSignature(body, goodSig, secret)).toBe(true);
+    expect(verifyPrivateIntelSignature(body, "sha256=badhex", secret)).toBe(false);
+  });
+
+  it("ingests valid Ukraine private sensor push records and rejects out-of-Ukraine / synthetic records", () => {
+    const connector = new PrivateIntelConnector("");
+    const now = Date.now();
+    const accepted = connector.ingestPushBatch(
+      [
+        {
+          id: "rad-01",
+          sourceId: "partner-radar",
+          classification: "uav",
+          model: "Малорозмірний БпЛА (РЛС)",
+          callsign: "RLS-NORTH",
+          lat: 50.55,
+          lon: 30.65,
+          altitudeM: 420,
+          speedMs: 46,
+          headingDeg: 245,
+          uncertaintyRadiusM: 120,
+          observedAt: now - 3000,
+          sensorFamily: "radar",
+          details: "Підтверджений первинний радіолокаційний контакт"
+        },
+        {
+          id: "outside-ua",
+          lat: 48.85,
+          lon: 2.35, // Paris -> must be rejected
+          observedAt: now
+        }
+      ],
+      "partner-radar",
+      now
+    );
+
+    expect(accepted).toHaveLength(1);
+    expect(accepted[0].source_id).toBe("private:partner-radar");
+    expect(accepted[0].altitude).toBe(420);
+    expect(accepted[0].evidence).toContain("private_authenticated_intel");
+    expect(connector.isConfigured()).toBe(true);
+  });
+});

@@ -92,6 +92,31 @@ export const SdrIngestSchema = z.object({
   observations: z.array(SdrPayloadItemSchema).min(1).max(200)
 });
 
+/** POST /api/ingest/private-intel — authenticated closed/partner intelligence push */
+export const PrivateIntelRecordSchema = z.object({
+  id: z.string().trim().min(1).max(120),
+  sourceId: z.string().trim().min(1).max(60).optional(),
+  classification: z.enum(["uav", "munition", "aircraft", "helicopter", "bomb", "fpv", "thermal", "unknown"]).optional(),
+  model: sanitizeText(120).optional(),
+  callsign: sanitizeText(60).optional(),
+  lat: z.number().finite().min(-90).max(90),
+  lon: z.number().finite().min(-180).max(180),
+  altitudeM: z.number().finite().min(0).max(100_000).optional(),
+  speedMs: z.number().finite().min(0).max(3500).optional(),
+  headingDeg: z.number().finite().min(0).max(360).optional(),
+  uncertaintyRadiusM: z.number().finite().min(10).max(500_000).optional(),
+  confidence: z.number().finite().min(0).max(1).optional(),
+  observedAt: z.number().finite().positive().optional(),
+  sensorFamily: z.enum(["radar", "acoustic", "optical", "adsb", "osint"]).optional(),
+  details: sanitizeText(400).optional(),
+  isSynthetic: z.boolean().optional()
+});
+
+export const PrivateIntelIngestSchema = z.object({
+  sourceLabel: sanitizeText(60).optional().default("push"),
+  records: z.array(PrivateIntelRecordSchema).min(1).max(200)
+});
+
 /** POST /api/diagnostics/client — bounded client telemetry */
 export const ClientDiagnosticsSchema = z
   .object({

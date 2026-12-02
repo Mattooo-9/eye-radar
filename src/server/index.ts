@@ -29,6 +29,9 @@ import { OpenSkyLiveSource } from "./sources/openskyLive.js";
 import { SdrReceiverSource } from "./sources/sdrReceiver.js";
 import { GroundSensorSource } from "./sources/groundSensor.js";
 import { SatelliteCoordinateSource } from "./sources/satelliteCoordinateSource.js";
+import { PrivateIntelConnector, verifyPrivateIntelSignature } from "./sources/privateIntelConnector.js";
+import { resilientPollerManager } from "./core/resilientPoller.js";
+import crypto from "node:crypto";
 import { timeCalibrationService } from "./core/timeCalibration.js";
 import { impactManager } from "./core/impactManager.js";
 import { sourceRegistry } from "./sources/SourceRegistry.js";
@@ -52,6 +55,7 @@ import {
   LocationSaveSchema,
   OsintFeedQuerySchema,
   OsintIngestSchema,
+  PrivateIntelIngestSchema,
   ReplayQuerySchema,
   SdrIngestSchema,
   parseJsonWithSchema,
@@ -86,6 +90,7 @@ const groundSensorSource = new GroundSensorSource();
 const satelliteCoordSource = new SatelliteCoordinateSource();
 const localReceiverSource = new LocalReceiverSource();
 const publicOsintSource = new PublicOsintFeedSource();
+const privateIntelSource = new PrivateIntelConnector();
 const healthTracker = new SourceHealthTracker();
 sourceRegistry.setHealthTracker(healthTracker);
 
@@ -112,6 +117,13 @@ healthTracker.setSourceConfig("simulator", false, "Синтетична симу
 healthTracker.setSourceConfig("manual", true, "Активується при отриманні рапортів очевидців", 300_000);
 healthTracker.setSourceConfig("ukraine-alarm", false, "Вбудовано в public.osint (UkraineAlarm v3)", 90_000);
 healthTracker.setSourceConfig("kyiv-digital", false, "Не підключено (немає офіційного публічного API)", 90_000);
+healthTracker.setSourceConfig(
+  "private.intel",
+  privateIntelSource.isConfigured(),
+  "Авторизований канал закритих джерел готовий (очікує PRIVATE_INTEL_FEEDS або POST /api/ingest/private-intel)",
+  90_000,
+  8_000
+);
 sourceRegistry.register(
   "airplanes.live",
   "adsb_mlat",
@@ -329,6 +341,24 @@ sourceRegistry.register(
 );
 
 sourceRegistry.register(
+  "private.intel",
+  "radar",
+  privateIntelSource,
+  {
+    primaryCapability: "TRACK_POSITION",
+    capabilities: ["TRACK_POSITION", "THREAT_ALERT"],
+    canCreateTrack: true,
+    canClassify: true,
+    canProvidePosition: true,
+    canProvideAltitude: true,
+    canProvideSpeed: true,
+    evidenceFamily: "radar_ground",
+    evidenceTypes: ["private_authenticated_intel", "direct_sensor_telemetry", "verified_intel_report"]
+  },
+  { disabled: !privateIntelSource.isConfigured() }
+);
+
+sourceRegistry.register(
   "manual",
   "manual",
   {} as any,
@@ -393,15 +423,99 @@ const REPORT_RATE_LIMIT_WINDOW_MS = 5 * 60 * 1000;
 const REPORT_RATE_LIMIT_MAX = 3;
 const reportRateLimits = new Map<string, number[]>();
 
+const timingSafeEqualStr = (a: string, b: string): boolean => {
+  const bufA = Buffer.from(a, "utf8");
+  const bufB = Buffer.from(b, "utf8");
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+};
+
+const extractHeaderToken = (req: IncomingMessage): string =>
+  (typeof req.headers["x-api-key"] === "string" ? req.headers["x-api-key"].trim() : "") ||
+  (typeof req.headers.authorization === "string"
+    ? req.headers.authorization.replace(/^Bearer\s+/i, "").trim()
+    : "");
+
 const isAuthorizedAdminOrIngest = (req: IncomingMessage): boolean => {
-  const configuredSecret = process.env.INGEST_API_KEY || process.env.ADMIN_API_KEY;
+  const configuredSecret = (process.env.INGEST_API_KEY || process.env.ADMIN_API_KEY || "").trim();
   if (!configuredSecret) return false;
-  const headerKey =
-    (typeof req.headers["x-api-key"] === "string" ? req.headers["x-api-key"] : "") ||
-    (typeof req.headers.authorization === "string"
-      ? req.headers.authorization.replace(/^Bearer\s+/i, "").trim()
-      : "");
-  return headerKey.length > 0 && headerKey === configuredSecret;
+  const headerKey = extractHeaderToken(req);
+  return headerKey.length > 0 && timingSafeEqualStr(headerKey, configuredSecret);
+};
+
+const isAuthorizedPrivateIntel = (req: IncomingMessage): boolean => {
+  const candidates = [
+    process.env.PRIVATE_INTEL_TOKEN,
+    process.env.INGEST_API_KEY,
+    process.env.ADMIN_API_KEY
+  ]
+    .map((s) => (s || "").trim())
+    .filter(Boolean);
+  if (candidates.length === 0) return false;
+  const headerKey = extractHeaderToken(req);
+  if (!headerKey) return false;
+  return candidates.some((secret) => timingSafeEqualStr(headerKey, secret));
+};
+
+// Cached DB health snapshot so /health NEVER blocks >2.5s when Neon Postgres wakes from serverless sleep
+let cachedHealthDb: {
+  at: number;
+  dbHealth: { ok: boolean; latencyMs?: number; error?: string };
+  intelDbStats: { connected: boolean; bulletinsStored: number; snapshotsStored: number; inMemoryBulletins: number; lastPersistAt: number };
+} | null = null;
+
+const getFastDbHealthSnapshot = async () => {
+  const now = Date.now();
+  if (cachedHealthDb && now - cachedHealthDb.at < 8_000) {
+    return cachedHealthDb;
+  }
+  const withTimeout = <T>(p: Promise<T>, fallback: T, ms = 2_500): Promise<T> =>
+    Promise.race([
+      p,
+      new Promise<T>((resolve) => {
+        const t = setTimeout(() => resolve(fallback), ms);
+        t.unref();
+      })
+    ]);
+
+  const [dbHealth, intelDbStats] = await Promise.all([
+    withTimeout(pingDb(), cachedHealthDb?.dbHealth ?? { ok: false, error: "DB ping timeout (2.5s)" }, 2_500),
+    withTimeout(
+      intelligenceStore.getStats(),
+      cachedHealthDb?.intelDbStats ?? {
+        connected: false,
+        bulletinsStored: 0,
+        snapshotsStored: 0,
+        inMemoryBulletins: 0,
+        lastPersistAt: 0
+      },
+      2_500
+    )
+  ]);
+
+  cachedHealthDb = { at: now, dbHealth, intelDbStats };
+  return cachedHealthDb;
+};
+
+const buildCanonicalSyncState = (dbOk: boolean) => {
+  const alertMeta = alertsSource.getMetadata();
+  const feeds = publicOsintSource.getFeedDiagnostics();
+  const feedsOnline = feeds.filter((f) => f.status === "live" || f.status === "empty").length;
+  return {
+    seq: trackManager.getSequence(),
+    updatedAt: Date.now(),
+    releaseSha: RELEASE_SHA,
+    dbOk,
+    activeTargets: trackManager.snapshot(false).length,
+    activeAlerts: trackManager.getActiveAlertOblasts().length,
+    alertSource: alertMeta.source,
+    alertStatus: alertMeta.status,
+    alertConfirmedAt: alertMeta.lastConfirmedAt,
+    feedsOnline,
+    feedsTotal: feeds.length,
+    privateIntelConfigured: privateIntelSource.isConfigured(),
+    circuitsOpen: resilientPollerManager.getOpenCircuitNames()
+  };
 };
 
 const checkReportRateLimit = (ip: string, now = Date.now()): boolean => {
@@ -580,11 +694,11 @@ const server = createServer(async (req, res) => {
     const liveContextual = sourceRegistry.getLiveContextualSources().map(s => s.name);
     const testSources = sourceRegistry.getTestSources().map(s => s.name);
     const offlineSources = sourceRegistry.getOfflineSources().map(s => s.name);
-    const dbHealth = await pingDb();
+    const { dbHealth, intelDbStats } = await getFastDbHealthSnapshot();
     const watchdogHealth = watchdogService.getHealthStatus();
-    const intelDbStats = await intelligenceStore.getStats();
     const osintSummary = publicOsintSource.getChannelSummary();
     const alertMeta = alertsSource.getMetadata();
+    const syncState = buildCanonicalSyncState(dbHealth.ok);
     const monitoringSnapshot = failureMonitor.evaluate({
       uptimeSeconds: process.uptime(),
       memoryMb: watchdogHealth.memoryMb ?? Math.round(process.memoryUsage().rss / 1024 / 1024),
@@ -602,6 +716,7 @@ const server = createServer(async (req, res) => {
       ok: true,
       releaseSha: RELEASE_SHA,
       startedAt: SERVER_STARTED_AT,
+      syncState,
       database: dbHealth,
       intelligenceDb: intelDbStats,
       osintChannels: osintSummary,
@@ -622,6 +737,8 @@ const server = createServer(async (req, res) => {
       },
       sources: audit.sources,
       publicFeeds: publicOsintSource.getFeedDiagnostics(),
+      privateFeeds: privateIntelSource.getFeedStatuses(),
+      circuits: resilientPollerManager.getDiagnostics(),
       timeCalibration: timeCalibrationService.getAllMetrics()
     });
     return;
@@ -890,6 +1007,7 @@ const server = createServer(async (req, res) => {
       }));
       json(res, 200, {
         count: list.length,
+        syncState: buildCanonicalSyncState(cachedHealthDb?.dbHealth.ok ?? true),
         categories: {
           sensorObservations,
           osintMessages,
@@ -1260,6 +1378,42 @@ const server = createServer(async (req, res) => {
     return;
   }
 
+  if (req.method === "POST" && url.pathname === "/api/ingest/private-intel") {
+    if (!isAuthorizedPrivateIntel(req)) {
+      json(res, 401, { error: "Unauthorized: valid PRIVATE_INTEL_TOKEN or INGEST_API_KEY required" });
+      return;
+    }
+    try {
+      const raw = await readBody(req);
+      const sigHeader = typeof req.headers["x-eye-signature"] === "string" ? req.headers["x-eye-signature"] : undefined;
+      if (!verifyPrivateIntelSignature(raw, sigHeader, process.env.PRIVATE_INTEL_HMAC_SECRET)) {
+        json(res, 401, { error: "Unauthorized: invalid HMAC-SHA256 X-Eye-Signature" });
+        return;
+      }
+      const result = parseJsonWithSchema(raw, PrivateIntelIngestSchema);
+      if (!result.ok) {
+        json(res, 400, { error: result.error, issues: result.issues });
+        return;
+      }
+      const t0 = Date.now();
+      const normalized = privateIntelSource.ingestPushBatch(result.data.records, result.data.sourceLabel, t0);
+      const observations = normalized.map((u) => toObservation(u));
+      if (observations.length > 0) {
+        healthTracker.setSourceConfig("private.intel", true, undefined, 120_000, 8_000);
+        ingestBatch(observations, hub);
+        sourceRegistry.validateAndActivate("private.intel", normalized, Date.now() - t0);
+      }
+      json(res, 200, {
+        ok: true,
+        accepted: observations.length,
+        rejected: result.data.records.length - observations.length
+      });
+    } catch {
+      json(res, 400, { error: "Invalid private intelligence JSON payload" });
+    }
+    return;
+  }
+
   if (req.method === "POST" && url.pathname === "/api/ingest/sdr") {
     if (!isAuthorizedAdminOrIngest(req)) {
       json(res, 401, { error: "Unauthorized: ingest API key required" });
@@ -1454,40 +1608,24 @@ const startIsolatedPoller = (
   intervalMs: number,
   initialDelayMs: number,
   task: () => Promise<void>,
-  hardTimeoutMs = 20_000
+  hardTimeoutMs = 20_000,
+  opts?: { maxRetries?: number; fastRecoveryDelayMs?: number }
 ): void => {
-  let inFlight = false;
-  const run = async () => {
-    if (inFlight) return;
-    inFlight = true;
-    let timeoutHandle: NodeJS.Timeout | undefined;
-    try {
-      await Promise.race([
-        task(),
-        new Promise<never>((_, reject) => {
-          timeoutHandle = setTimeout(() => {
-            reject(new Error(`Scanner ${name} timed out after ${hardTimeoutMs}ms`));
-          }, hardTimeoutMs);
-          timeoutHandle.unref();
-        })
-      ]);
-    } catch (err) {
-      failureMonitor.recordRuntimeError(`poller:${name}`, err);
-      if (name === "adsb.fi") {
-        healthTracker.recordError("airplanes.live", err instanceof Error ? err : String(err));
-      }
-    } finally {
-      if (timeoutHandle) clearTimeout(timeoutHandle);
-      inFlight = false;
-      const timer = setTimeout(run, intervalMs);
-      timer.unref();
+  resilientPollerManager.start({
+    name,
+    intervalMs,
+    initialDelayMs,
+    hardTimeoutMs,
+    maxRetries: opts?.maxRetries ?? 2,
+    fastRecoveryDelayMs: opts?.fastRecoveryDelayMs ?? Math.min(15_000, intervalMs),
+    task,
+    onFailure: (err, attempt, circuitState) => {
+      failureMonitor.recordRuntimeError(`poller:${name}[${circuitState}#${attempt}]`, err);
     }
-  };
-  const initTimer = setTimeout(run, initialDelayMs);
-  initTimer.unref();
+  });
 };
 
-// 1. Primary Military ADS-B Scanner (opendata.adsb.fi — isolated 22s loop to respect rate limits cleanly)
+// 1. Primary Military ADS-B Scanner (opendata.adsb.fi — isolated 22s loop with bounded retries & circuit breaker)
 startIsolatedPoller("adsb.fi", 22_000, 100, async () => {
   const t0 = Date.now();
   try {
@@ -1503,11 +1641,12 @@ startIsolatedPoller("adsb.fi", 22_000, 100, async () => {
     }
   } catch (err) {
     healthTracker.recordError("airplanes.live", err instanceof Error ? err : String(err));
+    throw err;
   }
-});
+}, 20_000, { maxRetries: 1 });
 
-// 2. Redundant Military ADS-B Scanner (api.adsb.lol — isolated 45s loop with 429 backoff)
-startIsolatedPoller("adsb.lol", 45_000, 3_500, async () => {
+// 2. Redundant Military ADS-B Scanner (api.adsb.lol — isolated 55s loop with regional bucket fallback & 429 guard)
+startIsolatedPoller("adsb.lol", 55_000, 3_500, async () => {
   const tAdsb = Date.now();
   try {
     const flightObs = await openskyLolSource.fetchFlightObservations();
@@ -1522,8 +1661,9 @@ startIsolatedPoller("adsb.lol", 45_000, 3_500, async () => {
     }
   } catch (err) {
     healthTracker.recordError("adsb.lol", err instanceof Error ? err : String(err));
+    throw err;
   }
-});
+}, 20_000, { maxRetries: 0 });
 
 // 3. Optional Authenticated OpenSky Network Scanner (isolated 60s loop when configured)
 if (openskyLiveSource.isConfigured()) {
@@ -1542,11 +1682,12 @@ if (openskyLiveSource.isConfigured()) {
       }
     } catch (err) {
       healthTracker.recordError("opensky.live", err instanceof Error ? err : String(err));
+      throw err;
     }
   });
 }
 
-// 4. Official Air-Raid Sirens 3-Mirror Scanner (ubilling -> alerts.com.ua -> siren.pp.ua, isolated 15s loop)
+// 4. Official Air-Raid Sirens 3-Mirror Parallel Consensus Scanner (ubilling + alerts.com.ua + siren.pp.ua, isolated 15s loop)
 startIsolatedPoller("alerts.in.ua", 15_000, 50, async () => {
   const t0 = Date.now();
   try {
@@ -1559,12 +1700,15 @@ startIsolatedPoller("alerts.in.ua", 15_000, 50, async () => {
     if (alertMeta.sourceAvailable) {
       healthTracker.recordSuccess("alerts.in.ua", latency, activeAlerts.length, alertMeta.lastConfirmedAt ?? undefined);
     } else {
-      healthTracker.recordError("alerts.in.ua", alertMeta.lastError || "Official alert source unreachable");
+      const msg = alertMeta.lastError || "Official alert source unreachable";
+      healthTracker.recordError("alerts.in.ua", msg);
+      throw new Error(msg);
     }
   } catch (err) {
     healthTracker.recordError("alerts.in.ua", err instanceof Error ? err : String(err));
+    throw err;
   }
-});
+}, 15_000, { maxRetries: 1 });
 
 // 5. Public State Air-Defense & Civil-Defense Bulletins Scanner (UkraineAlarm v3 + 18 verified Ukrainian RSS feeds, isolated 10s loop)
 startIsolatedPoller("public.osint", 10_000, 150, async () => {
@@ -1596,11 +1740,12 @@ startIsolatedPoller("public.osint", 10_000, 150, async () => {
     }
   } catch (err) {
     healthTracker.recordError("public.osint", err instanceof Error ? err : String(err));
+    throw err;
   }
-});
+}, 18_000, { maxRetries: 1 });
 
 // 6. NASA FIRMS Satellite VIIRS Thermal Scanner (NOAA-20 + NOAA-21 + Suomi-NPP, isolated 60s loop)
-startIsolatedPoller("nasa-firms", 60_000, 400, async () => {
+startIsolatedPoller("nasa-firms", 60_000, 1_200, async () => {
   const t0 = Date.now();
   const now = Date.now();
   try {
@@ -1627,11 +1772,12 @@ startIsolatedPoller("nasa-firms", 60_000, 400, async () => {
     }
   } catch (err) {
     healthTracker.recordError("nasa-firms", err instanceof Error ? err : String(err));
+    throw err;
   }
-});
+}, 22_000, { maxRetries: 2, fastRecoveryDelayMs: 15_000 });
 
-// 7. Live DeepStateMap Frontline & Occupied Zones Scanner (isolated 10m loop)
-startIsolatedPoller("deepstate.frontline", 10 * 60_000, 600, async () => {
+// 7. Live DeepStateMap Frontline & Occupied Zones Scanner (10m normal loop, fast 15s recovery on cold-boot failure!)
+startIsolatedPoller("deepstate.frontline", 10 * 60_000, 1_800, async () => {
   const tFront = Date.now();
   try {
     const snap = await frontlineSource.fetchFrontline();
@@ -1639,11 +1785,12 @@ startIsolatedPoller("deepstate.frontline", 10 * 60_000, 600, async () => {
     healthTracker.recordSuccess("deepstate.frontline", Date.now() - tFront, snap.featureCount, snap.updatedAt);
   } catch (err) {
     healthTracker.recordError("deepstate.frontline", err instanceof Error ? err : String(err));
+    throw err;
   }
-});
+}, 18_000, { maxRetries: 2, fastRecoveryDelayMs: 15_000 });
 
 // 8. Open-Meteo Atmospheric Wind Scanner (5-region Ukraine grid, isolated 60s loop)
-startIsolatedPoller("open-meteo", 60_000, 800, async () => {
+startIsolatedPoller("open-meteo", 60_000, 900, async () => {
   const t0 = Date.now();
   try {
     const windSamples = await windSource.fetchWind();
@@ -1651,8 +1798,32 @@ startIsolatedPoller("open-meteo", 60_000, 800, async () => {
     healthTracker.recordSuccess("open-meteo", Date.now() - t0, windSamples.length);
   } catch (err) {
     healthTracker.recordError("open-meteo", err instanceof Error ? err : String(err));
+    throw err;
   }
-});
+}, 15_000, { maxRetries: 2, fastRecoveryDelayMs: 15_000 });
+
+// 8.5 Parallel Closed / Restricted Private Intelligence Feeds Connector (only active when PRIVATE_INTEL_FEEDS is configured)
+if (privateIntelSource.hasPullFeeds()) {
+  startIsolatedPoller("private.intel", 10_000, 300, async () => {
+    const tPriv = Date.now();
+    try {
+      const privObs = await privateIntelSource.fetchTracks();
+      const ingestNow = Date.now();
+      const latency = ingestNow - tPriv;
+      for (const po of privObs) {
+        trackManager.ingest(toObservation(po), ingestNow);
+      }
+      if (privObs.length > 0) {
+        sourceRegistry.validateAndActivate("private.intel", privObs, latency);
+      } else {
+        healthTracker.recordSuccess("private.intel", latency, 0);
+      }
+    } catch (err) {
+      healthTracker.recordError("private.intel", err instanceof Error ? err : String(err));
+      throw err;
+    }
+  }, 15_000, { maxRetries: 1 });
+}
 
 // 9. Optional Hardware / Direct Sensor Scanners (each completely isolated when configured)
 if (sdrReceiverSource.isConfigured()) {

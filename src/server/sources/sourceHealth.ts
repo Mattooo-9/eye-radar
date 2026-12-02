@@ -91,7 +91,8 @@ const DEFAULT_KNOWN_SOURCES = [
   "earth-observation",
   "simulator",
   "local.sdr",
-  "public.osint"
+  "public.osint",
+  "private.intel"
 ];
 
 export class SourceHealthTracker {

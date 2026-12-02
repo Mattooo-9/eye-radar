@@ -217,8 +217,10 @@ describe("Real-Data Bayesian Multi-Hypothesis Classifier & Cross-Source Corrobor
     expect(multi.evidence).toContain("multi_source_consensus");
     expect(multi.modelName).toContain("Ударний БпЛА");
 
-    // 4. Temporal hysteresis prevents instant flip-flop on a single noisy tick 10s later without bulletins
-    const nextTick = classifyAirThreatSector({
+    // 4. Temporal hysteresis prevents instant flip-flop on a single noisy tick 10s later:
+    //    - With 0 bulletins, factual modelName stays honest ("тип не підтверджено") while smoothed posterior stays locked on strike_uav
+    //    - With a single conflicting weak bulletin, hysteresis prevents instant flip-flop to decoy_recon_uav
+    const nextTickNoBulletin = classifyAirThreatSector({
       sectorKey: "test-hysteresis-kyiv",
       place,
       regionName: "м. Київ",
@@ -233,6 +235,8 @@ describe("Real-Data Bayesian Multi-Hypothesis Classifier & Cross-Source Corrobor
       recentBulletins: [],
       thermalHotspots: []
     });
-    expect(nextTick.modelName).toContain("Ударний БпЛА");
+    expect(nextTickNoBulletin.posteriors[0].id).toBe("strike_uav");
+    expect(nextTickNoBulletin.modelName).toContain("тип не підтверджено");
+    expect(nextTickNoBulletin.inferredHypothesis).toContain("Ударний БпЛА");
   });
 });

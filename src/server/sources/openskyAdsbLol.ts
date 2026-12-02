@@ -51,27 +51,47 @@ export class OpenskyAdsbLolSource {
 
     const obsMap = new Map<string, UnifiedObservation>();
 
-    // Poll dedicated military/state transponder endpoint at conservative 45s cadence to respect adsb.lol rate limits
-    const url = "https://api.adsb.lol/v2/mil";
+    // Try dedicated military endpoint first; on HTTP 429 (common on shared cloud egress IPs),
+    // automatically fail over to the regional 250NM Ukraine endpoint which uses an independent rate-limit bucket.
+    const endpoints = [
+      "https://api.adsb.lol/v2/mil",
+      "https://api.adsb.lol/v2/lat/49.0/lon/31.5/dist/250"
+    ];
 
-    const res = await fetch(url, {
-      headers: {
-        "User-Agent": "EyeRadar/2.0 (Civil Airspace Monitor)",
-        Accept: "application/json"
-      },
-      signal: AbortSignal.timeout(10_000)
-    });
-    if (!res.ok) {
-      if (res.status === 429) {
-        const retrySec = Number(res.headers.get("retry-after") || 0);
-        const backoffMs = retrySec > 0 ? Math.min(retrySec * 1000, 180_000) : 75_000;
-        this.backoffUntil = now + backoffMs;
-        throw new Error(`adsb.lol HTTP 429 (ліміт запитів, пауза ${Math.round(backoffMs / 1000)} с)`);
+    let data: AdsbResponse | null = null;
+    let lastErrorMsg = "adsb.lol unreachable";
+
+    for (const url of endpoints) {
+      try {
+        const res = await fetch(url, {
+          headers: {
+            "User-Agent": "EyeRadar/2.0 (Civil Airspace Monitor)",
+            Accept: "application/json"
+          },
+          signal: AbortSignal.timeout(10_000)
+        });
+        if (res.ok) {
+          data = (await res.json()) as AdsbResponse;
+          break;
+        }
+        if (res.status === 429) {
+          const retrySec = Number(res.headers.get("retry-after") || 0);
+          lastErrorMsg = `adsb.lol HTTP 429 (ліміт запитів, пауза ${retrySec > 0 ? Math.min(retrySec, 180) : 75} с)`;
+          continue; // Try regional fallback bucket before backing off
+        }
+        lastErrorMsg = `adsb.lol HTTP ${res.status}`;
+      } catch (err) {
+        lastErrorMsg = err instanceof Error ? err.message : String(err);
       }
-      throw new Error(`adsb.lol HTTP ${res.status}`);
     }
 
-    const data = (await res.json()) as AdsbResponse;
+    if (!data) {
+      if (lastErrorMsg.includes("HTTP 429")) {
+        this.backoffUntil = now + 75_000;
+      }
+      throw new Error(lastErrorMsg);
+    }
+
     const aircraftList = data.aircraft ?? data.ac ?? [];
     for (const a of aircraftList) {
       if (

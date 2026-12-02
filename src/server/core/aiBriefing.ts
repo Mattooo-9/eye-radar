@@ -55,6 +55,7 @@ export class AiBriefingService {
     const uavs = osintReports.filter((t) => t.type === "uav" || t.type === "fpv");
     const missiles = osintReports.filter((t) => t.type === "munition");
     const bombs = osintReports.filter((t) => t.type === "bomb");
+    const unconfirmed = osintReports.filter((t) => t.type === "unknown");
     const total = tracks.length;
 
     const topSectors = [...osintReports]
@@ -109,8 +110,8 @@ export class AiBriefingService {
       // 2. Quantitative breakdown
       parts.push(
         `• Загалом активних записів: *${total}*`,
-        `• Байєсівська класифікація секторів ППО (OSINT): *${osintReports.length}* (БпЛА: ${uavs.length}, Ракети: ${missiles.length}, КАБ/УМПК: ${bombs.length})`,
-        `• Фізичні військові транспондери (ADS-B): *${sensorTracks.length}*`
+        `• Сектори ППО / ДСНС (OSINT): *${osintReports.length}* (підтв. БпЛА: ${uavs.length}, Ракети: ${missiles.length}, КАБ/УМПК: ${bombs.length}, тривоги без уточнення типу: ${unconfirmed.length})`,
+        `• Фізичні сенсори та транспондери (ADS-B / приватні): *${sensorTracks.length}*`
       );
 
       if (firmsHotspotsCount > 0) {
