@@ -199,6 +199,8 @@ export const TacticalMenuModal: React.FC<TacticalMenuModalProps> = ({
     }>
   >([]);
 
+  const [diagRefreshNonce, setDiagRefreshNonce] = useState(0);
+
   useEffect(() => {
     if (!isOpen || activeTab !== "intel") return;
     let cancelled = false;
@@ -238,7 +240,7 @@ export const TacticalMenuModal: React.FC<TacticalMenuModalProps> = ({
       cancelled = true;
       clearInterval(timer);
     };
-  }, [isOpen, activeTab]);
+  }, [isOpen, activeTab, diagRefreshNonce]);
 
   if (!isOpen) return null;
 
@@ -551,7 +553,7 @@ export const TacticalMenuModal: React.FC<TacticalMenuModalProps> = ({
               <div className="tactical-toggle-row">
                 <div>
                   <div className="toggle-label-main">⚔️ Лінія бойового зіткнення</div>
-                  <div className="toggle-label-sub">Орієнтовний рубіж лінії фронту</div>
+                  <div className="toggle-label-sub">Актуальна лінія фронту та зони DeepStateMap у реальному часі</div>
                 </div>
                 <button
                   type="button"
@@ -747,8 +749,27 @@ export const TacticalMenuModal: React.FC<TacticalMenuModalProps> = ({
                 </button>
               </div>
 
-              <div className="tactical-section-title" style={{ marginTop: 16 }}>
-                ФАКТИЧНИЙ СТАН ДЖЕРЕЛ ДАНИХ ТА СЕРВІСІВ:
+              <div
+                className="tactical-section-title"
+                style={{ marginTop: 16, display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}
+              >
+                <span>ФАКТИЧНИЙ СТАН ДЖЕРЕЛ ДАНИХ ТА СЕРВІСІВ:</span>
+                <button
+                  type="button"
+                  onClick={() => setDiagRefreshNonce((n) => n + 1)}
+                  disabled={healthLoading}
+                  style={{
+                    background: "rgba(30, 41, 59, 0.85)",
+                    border: "1px solid rgba(148, 163, 184, 0.35)",
+                    borderRadius: 6,
+                    color: "#e2e8f0",
+                    fontSize: 11,
+                    padding: "3px 8px",
+                    cursor: healthLoading ? "wait" : "pointer"
+                  }}
+                >
+                  {healthLoading ? "⏳" : "🔄 Оновити"}
+                </button>
               </div>
 
               {healthError && (
@@ -867,7 +888,9 @@ export const TacticalMenuModal: React.FC<TacticalMenuModalProps> = ({
                   {Array.isArray(liveHealth.publicFeeds) && liveHealth.publicFeeds.length > 0 && (
                     <>
                       <div className="tactical-section-title" style={{ marginTop: 14 }}>
-                        ДЕТАЛІЗАЦІЯ ПУБЛІЧНИХ ДЖЕРЕЛ ОПОВІЩЕНЬ ({liveHealth.publicFeeds.length}):
+                        ДЕТАЛІЗАЦІЯ ПУБЛІЧНИХ ДЖЕРЕЛ ОПОВІЩЕНЬ (
+                        {liveHealth.publicFeeds.filter((f) => f.status === "live" || f.status === "empty").length}/
+                        {liveHealth.publicFeeds.length} ОНЛАЙН):
                       </div>
                       <div className="public-feeds-diag-list">
                         {liveHealth.publicFeeds.map((pf) => {

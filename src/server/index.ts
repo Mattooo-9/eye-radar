@@ -1048,12 +1048,25 @@ const server = createServer(async (req, res) => {
     return;
   }
 
-  if (req.method === "GET" && url.pathname === "/api/briefing") {
+  if (req.method === "GET" && (url.pathname === "/api/briefing" || url.pathname === "/api/ai/briefing")) {
     const ai = new AiBriefingService();
     const city = url.searchParams.get("city") || undefined;
+    const latParam = Number(url.searchParams.get("lat"));
+    const lonParam = Number(url.searchParams.get("lon"));
+    const userCoords =
+      url.searchParams.has("lat") &&
+      url.searchParams.has("lon") &&
+      Number.isFinite(latParam) &&
+      Number.isFinite(lonParam)
+        ? { lat: latParam, lon: lonParam }
+        : undefined;
     const briefing = await ai.generateBriefing({
       tracks: trackManager.snapshot(),
-      userCity: city
+      userCity: city,
+      userCoords,
+      activeAlerts: alertsSource.getActiveAlertOblastNames(),
+      alertsStatus: alertsSource.getStatus(),
+      firmsHotspotsCount: uncertaintyEventManager.getCount()
     });
     json(res, 200, { briefing });
     return;
@@ -1553,15 +1566,15 @@ startIsolatedPoller("alerts.in.ua", 15_000, 50, async () => {
   }
 });
 
-// 5. Public State Air-Defense & Civil-Defense Bulletins Scanner (UkraineAlarm v3 + 7 official RSS feeds, isolated 10s loop)
+// 5. Public State Air-Defense & Civil-Defense Bulletins Scanner (UkraineAlarm v3 + 18 verified Ukrainian RSS feeds, isolated 10s loop)
 startIsolatedPoller("public.osint", 10_000, 150, async () => {
   const tOsint = Date.now();
-  const now = Date.now();
   try {
     const osintObs = await publicOsintSource.fetchPublicOsintObservations();
-    const latency = Date.now() - tOsint;
+    const ingestNow = Date.now();
+    const latency = ingestNow - tOsint;
     for (const uo of osintObs) {
-      trackManager.ingest(toObservation(uo), now);
+      trackManager.ingest(toObservation(uo), ingestNow);
     }
     for (const evt of publicOsintSource.drainImpactEvents()) {
       impactManager.recordEvent({
@@ -1622,17 +1635,19 @@ startIsolatedPoller("deepstate.frontline", 10 * 60_000, 600, async () => {
   const tFront = Date.now();
   try {
     const snap = await frontlineSource.fetchFrontline();
+    publicOsintSource.setLiveFrontlinePoints(frontlineSource.extractBoundaryPoints(snap));
     healthTracker.recordSuccess("deepstate.frontline", Date.now() - tFront, snap.featureCount, snap.updatedAt);
   } catch (err) {
     healthTracker.recordError("deepstate.frontline", err instanceof Error ? err : String(err));
   }
 });
 
-// 8. Open-Meteo Atmospheric Wind Scanner (isolated 60s loop)
+// 8. Open-Meteo Atmospheric Wind Scanner (5-region Ukraine grid, isolated 60s loop)
 startIsolatedPoller("open-meteo", 60_000, 800, async () => {
   const t0 = Date.now();
   try {
     const windSamples = await windSource.fetchWind();
+    publicOsintSource.setLiveWindSamples(windSamples);
     healthTracker.recordSuccess("open-meteo", Date.now() - t0, windSamples.length);
   } catch (err) {
     healthTracker.recordError("open-meteo", err instanceof Error ? err : String(err));

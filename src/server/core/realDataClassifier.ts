@@ -158,6 +158,7 @@ export interface ThermalCorroborationPoint {
 }
 
 export interface SectorClassificationInput {
+  sectorKey?: string;
   place: GeoPoint;
   regionName: string;
   regionType: "State" | "District" | "Community";
@@ -173,6 +174,148 @@ export interface SectorClassificationInput {
   isBlanketNationwideSiren: boolean;
   recentBulletins: CorroboratingBulletin[];
   thermalHotspots: ThermalCorroborationPoint[];
+  windVector?: { speedKmh: number; directionDeg: number } | null;
+}
+
+/**
+ * Source authority priority weights for cross-source Bayesian synchronization:
+ * Tier 1 (1.35): Official state / defense agencies (ДСНС, ПС ЗСУ, АрміяInform, Укрінформ, Суспільне, Інтерфакс, Мілітарний)
+ * Tier 2 (1.12): Fast operational breaking wires (РБК-Україна, УП, УНІАН, ТСН, Радіо Свобода)
+ * Tier 3 (0.92): Verified Ukrainian media feeds (Цензор, Еспресо, LIGA, NV, LB, Главком, ZAXID, 24)
+ */
+export function getSourcePriorityWeight(channel: string): number {
+  const c = (channel || "").toLowerCase();
+  if (
+    c.includes("ukrainealarm") ||
+    c.includes("дснс") ||
+    c.includes("пс зсу") ||
+    c.includes("арміяinform") ||
+    c.includes("укрінформ") ||
+    c.includes("суспільне") ||
+    c.includes("інтерфакс") ||
+    c.includes("мілітарний")
+  ) {
+    return 1.35;
+  }
+  if (
+    c.includes("рбк") ||
+    c.includes("правда") ||
+    c.includes("уніан") ||
+    c.includes("тсн") ||
+    c.includes("свобода")
+  ) {
+    return 1.12;
+  }
+  return 0.92;
+}
+
+interface SectorPosteriorState {
+  probs: Record<ThreatHypothesisId, number>;
+  lockedId: ThreatHypothesisId;
+  updatedAt: number;
+}
+
+const sectorPosteriorMemory = new Map<string, SectorPosteriorState>();
+
+export function resetSectorPosteriorMemory(): void {
+  sectorPosteriorMemory.clear();
+}
+
+/**
+ * Applies temporal EMA smoothing + switch hysteresis (+0.08 margin) per sector
+ * so live classifications never flicker back and forth between consecutive polls.
+ */
+function applyTemporalPosteriorHysteresis(
+  sectorKey: string | undefined,
+  instantPosteriors: BayesianHypothesisPosterior[],
+  now: number
+): BayesianHypothesisPosterior[] {
+  if (!sectorKey) return instantPosteriors;
+
+  // Prune stale sector memory (> 6 min)
+  if (sectorPosteriorMemory.size > 120) {
+    for (const [k, v] of sectorPosteriorMemory.entries()) {
+      if (now - v.updatedAt > 6 * 60 * 1000) sectorPosteriorMemory.delete(k);
+    }
+  }
+
+  const instantMap = {} as Record<ThreatHypothesisId, number>;
+  for (const p of instantPosteriors) {
+    instantMap[p.id] = p.probability;
+  }
+
+  const prev = sectorPosteriorMemory.get(sectorKey);
+  if (!prev || now - prev.updatedAt > 6 * 60 * 1000) {
+    sectorPosteriorMemory.set(sectorKey, {
+      probs: instantMap,
+      lockedId: instantPosteriors[0].id,
+      updatedAt: now
+    });
+    return instantPosteriors;
+  }
+
+  const alpha = 0.45;
+  const blended = {} as Record<ThreatHypothesisId, number>;
+  let sum = 0;
+  for (const p of instantPosteriors) {
+    const val = alpha * p.probability + (1 - alpha) * (prev.probs[p.id] ?? 0);
+    blended[p.id] = val;
+    sum += val;
+  }
+  const norm = sum || 1;
+  const smoothed: BayesianHypothesisPosterior[] = instantPosteriors
+    .map((p) => ({
+      ...p,
+      probability: Number((blended[p.id] / norm).toFixed(3))
+    }))
+    .sort((a, b) => b.probability - a.probability);
+
+  // Hysteresis lock: keep previous winning hypothesis unless challenger beats it by >= 0.08
+  const challenger = smoothed[0];
+  const prevLockedEntry = smoothed.find((p) => p.id === prev.lockedId);
+  let winnerId = challenger.id;
+  if (prevLockedEntry && challenger.id !== prev.lockedId) {
+    if (challenger.probability - prevLockedEntry.probability < 0.08) {
+      winnerId = prev.lockedId;
+    }
+  }
+
+  // Ensure winning hypothesis sits at index 0
+  smoothed.sort((a, b) => {
+    if (a.id === winnerId) return -1;
+    if (b.id === winnerId) return 1;
+    return b.probability - a.probability;
+  });
+
+  const savedProbs = {} as Record<ThreatHypothesisId, number>;
+  for (const p of smoothed) savedProbs[p.id] = p.probability;
+  sectorPosteriorMemory.set(sectorKey, {
+    probs: savedProbs,
+    lockedId: winnerId,
+    updatedAt: now
+  });
+
+  return smoothed;
+}
+
+/**
+ * Computes wind-corrected true airspeed (m/s) from empirical ground wave velocity
+ * and Open-Meteo meteorological wind direction ("blowing FROM" degrees).
+ */
+export function computeWindAdjustedAirspeedMs(
+  groundSpeedMs: number | undefined,
+  headingDeg: number,
+  windVector?: { speedKmh: number; directionDeg: number } | null
+): number | undefined {
+  if (typeof groundSpeedMs !== "number" || !Number.isFinite(groundSpeedMs)) return undefined;
+  if (!windVector || !Number.isFinite(windVector.speedKmh) || !Number.isFinite(windVector.directionDeg)) {
+    return groundSpeedMs;
+  }
+  // Meteorological directionDeg is where wind blows FROM -> add 180° for wind vector TO
+  const windToDeg = (windVector.directionDeg + 180) % 360;
+  const diffRad = ((headingDeg - windToDeg) * Math.PI) / 180;
+  const tailwindMs = (windVector.speedKmh / 3.6) * Math.cos(diffRad);
+  return Math.max(15, groundSpeedMs - tailwindMs);
 }
 
 export interface SectorClassificationResult {
@@ -212,6 +355,7 @@ export function computeBayesianThreatPosteriors(params: {
   isBlanketNationwideSiren: boolean;
   bulletinText?: string;
   bulletinTargetType?: TrackType;
+  corroboratingBulletins?: Array<{ text: string; targetType?: TrackType; weight: number }>;
   hasThermalCorroboration: boolean;
 }): BayesianHypothesisPosterior[] {
   // Prior distribution before current-tick evidence
@@ -239,39 +383,47 @@ export function computeBayesianThreatPosteriors(params: {
     weights.decoy_recon_uav *= 1.5;
   }
 
-  // Likelihood 2: Empirical inter-district wave kinematics (prev district -> curr district)
+  // Likelihood 2: Empirical inter-district wave kinematics (wind-adjusted airspeed along inward corridors)
   if (params.hasUpstreamWave) {
     weights.unconfirmed_sector *= 0.45;
     const v = params.waveImpliedSpeedMs ?? 50;
     if (params.waveCrossOblast && v >= 165) {
       weights.cruise_ballistic *= 11.0;
       weights.jet_uav *= 2.0;
-    } else if (v >= 95 && v < 165) {
-      weights.jet_uav *= 5.5;
+    } else if (v >= 105 && v < 165) {
+      weights.jet_uav *= 4.8;
       weights.strike_uav *= 2.4;
     } else {
-      // Sustained UAV/decoy wave speed corridor (110..340 km/h)
+      // Sustained UAV/decoy wave speed corridor (110..360 km/h)
       weights.strike_uav *= 4.2;
       weights.decoy_recon_uav *= 2.6;
     }
   }
 
-  // Likelihood 3: Corroborating official Ukrainian bulletin (<= 65 km, <= 40 min)
-  if (params.bulletinText) {
-    const txt = params.bulletinText.toLowerCase();
-    weights.unconfirmed_sector *= 0.18;
+  // Likelihood 3: Multi-source priority-weighted Ukrainian bulletins (supports single or multi-channel consensus)
+  const bulletinSignals =
+    params.corroboratingBulletins && params.corroboratingBulletins.length > 0
+      ? params.corroboratingBulletins
+      : params.bulletinText
+      ? [{ text: params.bulletinText, targetType: params.bulletinTargetType, weight: 1.0 }]
+      : [];
 
-    if (params.bulletinTargetType === "munition" || /баліст|іскандер|кинджал|калібр|х-101|х-59|х-69|ракет|міг-31/i.test(txt)) {
-      weights.cruise_ballistic *= 18.0;
-    } else if (params.bulletinTargetType === "bomb" || /каб|умпк|авіабомб|фaб/i.test(txt)) {
-      weights.glide_bomb *= 16.0;
+  for (const sig of bulletinSignals) {
+    const txt = sig.text.toLowerCase();
+    const w = Math.max(0.35, Math.min(1.6, sig.weight));
+    weights.unconfirmed_sector *= Math.pow(0.24, Math.min(1.2, w));
+
+    if (sig.targetType === "munition" || /баліст|іскандер|кинджал|калібр|х-101|х-59|х-69|ракет|міг-31/i.test(txt)) {
+      weights.cruise_ballistic *= Math.pow(14.0, w);
+    } else if (sig.targetType === "bomb" || /каб|умпк|авіабомб|фаб/i.test(txt)) {
+      weights.glide_bomb *= Math.pow(13.0, w);
     } else if (/реактив|турбореактив/i.test(txt)) {
-      weights.jet_uav *= 18.0;
+      weights.jet_uav *= Math.pow(14.0, w);
     } else if (/гербера|пародія|імітат|хибн|zala|supercam|орлан|розвід/i.test(txt)) {
-      weights.decoy_recon_uav *= 16.0;
+      weights.decoy_recon_uav *= Math.pow(13.0, w);
     } else if (/геран|італмас|молнія|ударн.*бпла|дрон|бпла|шахед/i.test(txt)) {
-      weights.strike_uav *= 12.0;
-      weights.decoy_recon_uav *= 3.5; // Modern waves often mix strike UAVs + Gerber/Parodiya decoys
+      weights.strike_uav *= Math.pow(10.0, w);
+      weights.decoy_recon_uav *= Math.pow(3.2, w);
     }
   }
 
@@ -329,6 +481,7 @@ export function detectBlanketNationwideSiren(
  */
 export function classifyAirThreatSector(input: SectorClassificationInput): SectorClassificationResult {
   const {
+    sectorKey,
     place,
     regionName,
     regionType,
@@ -342,7 +495,8 @@ export function classifyAirThreatSector(input: SectorClassificationInput): Secto
     upstreamCity,
     isBlanketNationwideSiren,
     recentBulletins,
-    thermalHotspots
+    thermalHotspots,
+    windVector
   } = input;
 
   const ageMin = Math.max(0, Math.round((now - freshestTs) / 60_000));
@@ -352,36 +506,57 @@ export function classifyAirThreatSector(input: SectorClassificationInput): Secto
     minute: "2-digit"
   });
 
-  // 1. Cross-corroborate against live official bulletins within 65 km & 40 min
-  let bestBulletin: CorroboratingBulletin | null = null;
-  let bestBulletinDist = Infinity;
+  // 1. Multi-source priority-weighted corroboration across ALL independent bulletins within 75 km & 40 min
+  const perChannelBest = new Map<
+    string,
+    { bulletin: CorroboratingBulletin; distM: number; weight: number }
+  >();
   for (const b of recentBulletins) {
-    if (now - b.publishedAt > 40 * 60 * 1000) continue;
-    const d = haversineMeters(place.lat, place.lon, b.lat, b.lon);
-    if (d <= 65_000 && d < bestBulletinDist) {
-      bestBulletinDist = d;
-      bestBulletin = b;
+    const bAgeMin = Math.max(0, (now - b.publishedAt) / 60_000);
+    if (bAgeMin > 40) continue;
+    const distM = haversineMeters(place.lat, place.lon, b.lat, b.lon);
+    if (distM > 75_000) continue;
+    const priority = getSourcePriorityWeight(b.channel);
+    const freshness = Math.exp(-bAgeMin / 22);
+    const proximity = Math.exp(-(distM / 1000) / 45);
+    const score = priority * freshness * proximity;
+    const chKey = b.channel.toLowerCase();
+    const prev = perChannelBest.get(chKey);
+    if (!prev || score > prev.weight) {
+      perChannelBest.set(chKey, { bulletin: b, distM, weight: score });
     }
   }
+
+  const matchedChannels = Array.from(perChannelBest.values()).sort((a, b) => b.weight - a.weight);
+  const topChannelMatch = matchedChannels[0] ?? null;
+  const bestBulletin = topChannelMatch?.bulletin ?? null;
+  const bestBulletinDist = topChannelMatch?.distM ?? Infinity;
 
   // 2. Cross-corroborate against fresh NASA FIRMS VIIRS thermal anomalies within 18 km
   const nearThermal = thermalHotspots.find(
     (h) => now - h.timestamp <= 3 * 3600 * 1000 && haversineMeters(place.lat, place.lon, h.lat, h.lon) <= 18_000
   );
 
-  // 3. Run Bayesian posterior inference
-  const posteriors = computeBayesianThreatPosteriors({
+  // 3. Wind-adjusted empirical wave airspeed (Open-Meteo meteorological correction)
+  const effectiveWaveSpeedMs = computeWindAdjustedAirspeedMs(waveImpliedSpeedMs, waveHeadingDeg, windVector);
+
+  // 4. Run multi-source Bayesian posterior inference + temporal EMA hysteresis
+  const instantPosteriors = computeBayesianThreatPosteriors({
     alertType,
     frontlineDistKm,
-    waveImpliedSpeedMs,
+    waveImpliedSpeedMs: effectiveWaveSpeedMs,
     waveCrossOblast,
     hasUpstreamWave: Boolean(upstreamCity),
     isBlanketNationwideSiren,
-    bulletinText: bestBulletin?.text,
-    bulletinTargetType: bestBulletin?.targetType,
+    corroboratingBulletins: matchedChannels.slice(0, 5).map((m) => ({
+      text: m.bulletin.text,
+      targetType: m.bulletin.targetType,
+      weight: Math.min(1.35, 0.55 + m.weight * 0.85)
+    })),
     hasThermalCorroboration: Boolean(nearThermal)
   });
 
+  const posteriors = applyTemporalPosteriorHysteresis(sectorKey, instantPosteriors, now);
   const top = posteriors[0];
   const second = posteriors[1];
   const topMeta = HYPOTHESIS_META[top.id];
@@ -391,32 +566,51 @@ export function classifyAirThreatSector(input: SectorClassificationInput): Secto
   let headingDeg = waveHeadingDeg;
   let callsign = "ДСНС / ППО";
 
-  if (bestBulletin) {
-    corroboratedBy.push(bestBulletin.channel.replace(/^(gov|web):/i, ""));
+  if (matchedChannels.length > 0) {
+    const channelLabels = matchedChannels
+      .slice(0, 3)
+      .map((m) => m.bulletin.channel.replace(/^(gov|web):/i, ""));
+    corroboratedBy.push(...channelLabels);
+    if (matchedChannels.length > 3) {
+      corroboratedBy.push(`+${matchedChannels.length - 3} джерел`);
+    }
     evidence.push("cross_source_bulletin_corroborated");
+    if (matchedChannels.length >= 2) {
+      evidence.push("multi_source_consensus");
+    }
     callsign = "ПС ЗСУ / ДСНС";
-    if (typeof bestBulletin.heading === "number" && Number.isFinite(bestBulletin.heading)) {
-      headingDeg = Math.round(bestBulletin.heading);
+    const headingMatch = matchedChannels.find(
+      (m) => typeof m.bulletin.heading === "number" && Number.isFinite(m.bulletin.heading)
+    );
+    if (headingMatch && typeof headingMatch.bulletin.heading === "number") {
+      headingDeg = Math.round(headingMatch.bulletin.heading);
     }
   }
   if (upstreamCity) {
-    const waveKmh = typeof waveImpliedSpeedMs === "number" ? ` ~${Math.round(waveImpliedSpeedMs * 3.6)} км/год` : "";
+    const waveKmh = typeof effectiveWaveSpeedMs === "number" ? ` ~${Math.round(effectiveWaveSpeedMs * 3.6)} км/год` : "";
     corroboratedBy.push(`хвиля ${upstreamCity} → ${place.nameUk}${waveKmh}`);
-    evidence.push(waveCrossOblast && (waveImpliedSpeedMs ?? 0) >= 165 ? "high_speed_wave_kinematics" : "district_wave_corroborated");
+    evidence.push(waveCrossOblast && (effectiveWaveSpeedMs ?? 0) >= 165 ? "high_speed_wave_kinematics" : "district_wave_corroborated");
   }
   if (nearThermal) {
     corroboratedBy.push("NASA FIRMS VIIRS");
     evidence.push("thermal_viirs_corroborated");
   }
+  if (windVector && typeof waveImpliedSpeedMs === "number") {
+    evidence.push("open_meteo_wind_compensated");
+  }
 
-  // Exponential freshness decay: fresh triggers (< 20 min) stay high confidence, older alerts decay transparently
+  // Exponential freshness decay + multi-source consensus boost
   const freshnessFactor = Math.max(0.68, Math.exp(-ageMin / 140));
+  const multiSourceBoost =
+    matchedChannels.length > 0 ? Math.min(0.16, 0.05 + (matchedChannels.length - 1) * 0.035) : 0;
   const rawCertainty = Math.min(
-    0.94,
-    (0.55 + top.probability * 0.35 + (bestBulletin ? 0.08 : 0) + (nearThermal ? 0.05 : 0)) * freshnessFactor
+    0.95,
+    (0.54 + top.probability * 0.34 + multiSourceBoost + (nearThermal ? 0.05 : 0)) * freshnessFactor
   );
   const confidence = Number(Math.max(0.45, rawCertainty).toFixed(2));
-  const sourceQuality = Number((bestBulletin ? 0.92 : upstreamCity ? 0.88 : 0.82).toFixed(2));
+  const sourceQuality = Number(
+    (matchedChannels.length >= 2 ? 0.95 : bestBulletin ? 0.91 : upstreamCity ? 0.87 : 0.82).toFixed(2)
+  );
 
   const uncertaintyRadiusM =
     bestBulletin && bestBulletinDist < 15_000

@@ -45,7 +45,7 @@ export class OpenskyAdsbLolSource {
       const remainSec = Math.ceil((this.backoffUntil - now) / 1000);
       throw new Error(`adsb.lol HTTP 429 (пауза ліміту ${remainSec} с)`);
     }
-    if (now - this.lastFetch < 40_000 && this.cache.length > 0) {
+    if (now - this.lastFetch < 55_000 && this.cache.length > 0) {
       return this.cache;
     }
 

@@ -48,17 +48,19 @@ export class AirplanesLiveSource {
 
     const obsMap = new Map<string, Observation>();
 
-    // Poll dedicated military/state transponder feed with automatic fallback to direct Ukraine 250NM radius feed
+    // Query BOTH dedicated military transponder feed AND direct Ukraine 250NM radius feed in parallel
+    // (merging all verified contacts so zero military/state aircraft inside or bordering Ukraine are missed)
     const endpoints = [
       "https://opendata.adsb.fi/api/v2/mil",
       "https://opendata.adsb.fi/api/v2/lat/49.0/lon/31.5/dist/250"
     ];
 
-    let data: AdsbFiResponse | null = null;
+    const aircraftList: AdsbFiAircraft[] = [];
+    let succeededCount = 0;
     let lastErr: Error | null = null;
 
-    for (const url of endpoints) {
-      try {
+    const results = await Promise.allSettled(
+      endpoints.map(async (url) => {
         const res = await fetch(url, {
           headers: {
             "User-Agent": "EyeRadar/2.0 (Civil Airspace Monitor)",
@@ -78,20 +80,23 @@ export class AirplanesLiveSource {
         }
 
         const rawText = await res.text();
-        data = JSON.parse(rawText) as AdsbFiResponse;
-        break;
-      } catch (err) {
-        lastErr = err instanceof Error ? err : new Error(String(err));
-        if (lastErr.message.includes("HTTP 429")) {
-          break; // Never hammer secondary endpoint during a 429 rate-limit window
-        }
+        return JSON.parse(rawText) as AdsbFiResponse;
+      })
+    );
+
+    for (const r of results) {
+      if (r.status === "fulfilled") {
+        succeededCount += 1;
+        const list = r.value.aircraft ?? r.value.ac ?? [];
+        aircraftList.push(...list);
+      } else {
+        lastErr = r.reason instanceof Error ? r.reason : new Error(String(r.reason));
       }
     }
 
-    if (!data) {
+    if (succeededCount === 0) {
       throw lastErr || new Error("adsb.fi unreachable");
     }
-    const aircraftList = data.aircraft ?? data.ac ?? [];
     for (const a of aircraftList) {
       if (a.lat === undefined || a.lon === undefined || a.gs === undefined || a.gs <= 25) {
         continue;

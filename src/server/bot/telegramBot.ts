@@ -214,7 +214,9 @@ export class EyeRadarBotManager {
       const summary = await this.aiBriefing.generateBriefing({
         tracks,
         userCity: pref ? `Координати ${pref.lat.toFixed(2)}, ${pref.lon.toFixed(2)} (радіус ${pref.radiusKm} км)` : undefined,
-        userCoords: pref ? { lat: pref.lat, lon: pref.lon } : undefined
+        userCoords: pref ? { lat: pref.lat, lon: pref.lon } : undefined,
+        activeAlerts: this.alertsSource ? this.alertsSource.getActiveAlertOblastNames() : [],
+        alertsStatus: this.alertsSource ? this.alertsSource.getStatus() : undefined
       });
 
       try {

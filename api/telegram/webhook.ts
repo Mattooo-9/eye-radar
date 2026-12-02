@@ -426,8 +426,8 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
                 `📊 *Оперативне тактичне зведення*\n\n` +
                 `Постійний моніторинг повітряного простору активний. Відкрийте радар для перегляду актуальної обстановки.`;
               try {
-                const resB = await fetch("https://eye-radar.onrender.com/api/ai/briefing", {
-                  signal: AbortSignal.timeout(4500)
+                const resB = await fetch("https://eye-radar.onrender.com/api/briefing", {
+                  signal: AbortSignal.timeout(6000)
                 });
                 if (resB.ok) {
                   const data = (await resB.json()) as any;

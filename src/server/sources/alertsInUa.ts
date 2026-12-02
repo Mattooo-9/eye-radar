@@ -1,5 +1,64 @@
 import type { AlertFeedMetadata, AlertFeedStatus, AlertRegion } from "../domain/types.js";
 import { lifecycleCleanupService, RETENTION_POLICY } from "../core/lifecyclePolicy.js";
+import { findCityInText } from "./ukraineGeo.js";
+
+/**
+ * Canonical mapping from internal oblast key -> official Ukrainian oblast title
+ * used when deriving parent oblast alert state from live UkraineAlarm v3 district triggers.
+ */
+const OBLAST_KEY_TO_UK_TITLE: Record<string, string> = {
+  kyiv: "Київська область",
+  kharkiv: "Харківська область",
+  odesa: "Одеська область",
+  dnipropetrovsk: "Дніпропетровська область",
+  zaporizhzhia: "Запорізька область",
+  lviv: "Львівська область",
+  mykolaiv: "Миколаївська область",
+  donetsk: "Донецька область",
+  luhansk: "Луганська область",
+  kherson: "Херсонська область",
+  vinnytsia: "Вінницька область",
+  poltava: "Полтавська область",
+  chernihiv: "Чернігівська область",
+  cherkasy: "Черкаська область",
+  zhytomyr: "Житомирська область",
+  sumy: "Сумська область",
+  khmelnytskyi: "Хмельницька область",
+  chernivtsi: "Чернівецька область",
+  rivne: "Рівненська область",
+  kirovohrad: "Кіровоградська область",
+  "ivano-frankivsk": "Івано-Франківська область",
+  ternopil: "Тернопільська область",
+  volyn: "Волинська область",
+  zakarpattia: "Закарпатська область"
+};
+
+function normalizeAlertKey(name: string): string {
+  const clean = name.trim().toLowerCase().replace(/\s+/g, " ");
+  if (clean === "м. київ" || clean === "київ" || clean === "місто київ") return "м. київ";
+  if (clean.startsWith("м. запоріжжя")) return "запорізька область";
+  if (clean.startsWith("м. харків")) return "харківська область";
+  return clean;
+}
+
+function mergeAlertRegion(target: Map<string, AlertRegion>, incoming: AlertRegion): void {
+  const key = normalizeAlertKey(incoming.name);
+  const existing = target.get(key);
+  if (!existing) {
+    target.set(key, { ...incoming, id: key });
+    return;
+  }
+  const earliestStart =
+    existing.startedAt && incoming.startedAt
+      ? Math.min(existing.startedAt, incoming.startedAt)
+      : existing.startedAt ?? incoming.startedAt;
+  target.set(key, {
+    ...existing,
+    startedAt: earliestStart,
+    changedAt: existing.changedAt || incoming.changedAt,
+    updatedAt: Math.max(existing.updatedAt, incoming.updatedAt)
+  });
+}
 
 /**
  * After 3 minutes without a fresh confirmed response from an official alert source,
@@ -141,118 +200,139 @@ export class AlertsInUaSource {
       }
     }
 
-    // 2. Live Public Aerial Alerts Feed (official Ukrainian siren state mirror)
-    try {
+    // 2. Parallel 3-Mirror Official Siren Consensus Fusion:
+    //    Query ubilling.net.ua + alerts.com.ua + siren.pp.ua SIMULTANEOUSLY and fuse confirmed states.
+    //    Eliminates single-mirror blind spots (e.g. missing м. Київ on ubilling or partial-district drops on alerts.com.ua).
+    type MirrorResult = { source: string; regions: AlertRegion[] };
+
+    const pollUbilling = async (): Promise<MirrorResult> => {
       const response = await fetch("https://ubilling.net.ua/aerialalerts/", {
         headers: { "User-Agent": "EyeRadar/2.0 (Civil Airspace Awareness)" },
         signal: AbortSignal.timeout(4500)
       });
-      if (response.ok) {
-        const data = (await response.json()) as { states?: Record<string, { alertnow: boolean; changed?: string }> };
-        if (data.states && typeof data.states === "object") {
-          const next = new Map<string, AlertRegion>();
-          for (const [regionName, info] of Object.entries(data.states)) {
-            if (info.alertnow) {
-              const id = regionName.toLowerCase();
-              const startedAt = parseChangedTimestamp(info.changed);
-              next.set(id, {
-                id,
-                name: regionName,
-                active: true,
-                type: regionName.includes("область") ? "oblast" : "city",
-                updatedAt: now,
-                changedAt: info.changed || undefined,
-                startedAt
-              });
-            }
-          }
-          return this.commitConfirmedAlerts(next, "ubilling.net.ua/aerialalerts", now);
+      if (!response.ok) throw new Error(`ubilling HTTP ${response.status}`);
+      const data = (await response.json()) as { states?: Record<string, { alertnow: boolean; changed?: string }> };
+      if (!data.states || typeof data.states !== "object") throw new Error("ubilling invalid payload");
+      const regions: AlertRegion[] = [];
+      for (const [regionName, info] of Object.entries(data.states)) {
+        if (info.alertnow) {
+          regions.push({
+            id: regionName.toLowerCase(),
+            name: regionName,
+            active: true,
+            type: regionName.includes("область") ? "oblast" : "city",
+            updatedAt: now,
+            changedAt: info.changed || undefined,
+            startedAt: parseChangedTimestamp(info.changed)
+          });
         }
-        errors.push("ubilling invalid payload");
-      } else {
-        errors.push(`ubilling HTTP ${response.status}`);
       }
-    } catch (err) {
-      errors.push(`ubilling ${err instanceof Error ? err.message : "network error"}`);
-    }
+      return { source: "ubilling", regions };
+    };
 
-    // 2.5. Secondary Verified Public Aerial Alerts Mirror (alerts.com.ua)
-    try {
+    const pollAlertsComUa = async (): Promise<MirrorResult> => {
       const response = await fetch("https://alerts.com.ua/api/states", {
         headers: { "User-Agent": "EyeRadar/2.0 (Civil Airspace Awareness)" },
         signal: AbortSignal.timeout(4500)
       });
-      if (response.ok) {
-        const data = (await response.json()) as {
-          states?: Array<{ id: number; name: string; alert: boolean; changed?: string | null }>;
-        };
-        if (Array.isArray(data.states) && data.states.length > 0) {
-          const next = new Map<string, AlertRegion>();
-          for (const st of data.states) {
-            if (st.alert && st.name) {
-              const id = st.name.toLowerCase();
-              const startedAt = parseChangedTimestamp(st.changed);
-              next.set(id, {
-                id,
-                name: st.name,
-                active: true,
-                type: st.name.includes("область") ? "oblast" : "city",
-                updatedAt: now,
-                changedAt: st.changed || undefined,
-                startedAt
-              });
-            }
-          }
-          return this.commitConfirmedAlerts(next, "alerts.com.ua/api/states", now);
+      if (!response.ok) throw new Error(`alerts.com.ua HTTP ${response.status}`);
+      const data = (await response.json()) as {
+        states?: Array<{ id: number; name: string; alert: boolean; changed?: string | null }>;
+      };
+      if (!Array.isArray(data.states) || data.states.length === 0) throw new Error("alerts.com.ua invalid payload");
+      const regions: AlertRegion[] = [];
+      for (const st of data.states) {
+        if (st.alert && st.name) {
+          regions.push({
+            id: st.name.toLowerCase(),
+            name: st.name,
+            active: true,
+            type: st.name.includes("область") ? "oblast" : "city",
+            updatedAt: now,
+            changedAt: st.changed || undefined,
+            startedAt: parseChangedTimestamp(st.changed)
+          });
         }
-        errors.push("alerts.com.ua invalid payload");
-      } else {
-        errors.push(`alerts.com.ua HTTP ${response.status}`);
       }
-    } catch (err) {
-      errors.push(`alerts.com.ua ${err instanceof Error ? err.message : "network error"}`);
-    }
+      return { source: "alerts.com.ua", regions };
+    };
 
-    // 3. Tertiary Verified Public Civil-Defense Mirror (UkraineAlarm v3 / siren.pp.ua)
-    try {
+    const pollSirenPpUa = async (): Promise<MirrorResult> => {
       const response = await fetch("https://siren.pp.ua/api/v3/alerts", {
         headers: { "User-Agent": "EyeRadar/2.0 (Civil Airspace Awareness)" },
         signal: AbortSignal.timeout(4500)
       });
-      if (response.ok) {
-        const regions = (await response.json()) as Array<{
-          regionId: string;
-          regionType: string;
-          regionName: string;
-          lastUpdate?: string;
-          activeAlerts?: Array<{ regionId: string; type?: string; lastUpdate?: string }>;
-        }>;
-        if (Array.isArray(regions)) {
-          const next = new Map<string, AlertRegion>();
-          for (const reg of regions) {
-            if (reg?.regionType !== "State" || !reg.regionName || !Array.isArray(reg.activeAlerts)) continue;
-            const hasAir = reg.activeAlerts.some((al) => al.type === "AIR");
-            if (!hasAir) continue;
-            const id = reg.regionName.toLowerCase();
-            const startedAt = parseChangedTimestamp(reg.lastUpdate);
-            next.set(id, {
-              id,
-              name: reg.regionName,
-              active: true,
-              type: reg.regionName.includes("область") ? "oblast" : "city",
-              updatedAt: now,
-              changedAt: reg.lastUpdate || undefined,
-              startedAt
-            });
+      if (!response.ok) throw new Error(`siren.pp.ua HTTP ${response.status}`);
+      const regionsRaw = (await response.json()) as Array<{
+        regionId: string;
+        regionType: string;
+        regionName: string;
+        lastUpdate?: string;
+        activeAlerts?: Array<{ regionId: string; type?: string; lastUpdate?: string }>;
+      }>;
+      if (!Array.isArray(regionsRaw)) throw new Error("siren.pp.ua invalid payload");
+      const regions: AlertRegion[] = [];
+      for (const reg of regionsRaw) {
+        if (!reg?.regionName || !Array.isArray(reg.activeAlerts)) continue;
+        const airAlerts = reg.activeAlerts.filter((al) => al.type === "AIR");
+        if (airAlerts.length === 0) continue;
+
+        if (reg.regionType === "State") {
+          regions.push({
+            id: reg.regionName.toLowerCase(),
+            name: reg.regionName,
+            active: true,
+            type: reg.regionName.includes("область") ? "oblast" : "city",
+            updatedAt: now,
+            changedAt: reg.lastUpdate || undefined,
+            startedAt: parseChangedTimestamp(reg.lastUpdate)
+          });
+        } else if (reg.regionType === "District") {
+          // Derive parent oblast for fresh (< 4h) district AIR alerts so partial-oblast sirens stay synchronized
+          const freshestTs = Math.max(
+            ...airAlerts.map((al) => Date.parse(al.lastUpdate || reg.lastUpdate || "") || 0)
+          );
+          if (freshestTs > 0 && now - freshestTs <= 4 * 3600 * 1000) {
+            const place = findCityInText(reg.regionName);
+            const parentTitle = place?.oblast ? OBLAST_KEY_TO_UK_TITLE[place.oblast.toLowerCase()] : undefined;
+            if (parentTitle) {
+              regions.push({
+                id: parentTitle.toLowerCase(),
+                name: parentTitle,
+                active: true,
+                type: "oblast",
+                updatedAt: now,
+                changedAt: reg.lastUpdate || undefined,
+                startedAt: freshestTs
+              });
+            }
           }
-          return this.commitConfirmedAlerts(next, "siren.pp.ua/api/v3/alerts", now);
         }
-        errors.push("siren.pp.ua invalid payload");
-      } else {
-        errors.push(`siren.pp.ua HTTP ${response.status}`);
       }
-    } catch (err) {
-      errors.push(`siren.pp.ua ${err instanceof Error ? err.message : "network error"}`);
+      return { source: "siren.pp.ua", regions };
+    };
+
+    const mirrorResults = await Promise.allSettled([pollUbilling(), pollAlertsComUa(), pollSirenPpUa()]);
+    const succeededSources: string[] = [];
+    const fused = new Map<string, AlertRegion>();
+
+    for (const res of mirrorResults) {
+      if (res.status === "fulfilled") {
+        succeededSources.push(res.value.source);
+        for (const r of res.value.regions) {
+          mergeAlertRegion(fused, r);
+        }
+      } else {
+        errors.push(res.reason instanceof Error ? res.reason.message : String(res.reason));
+      }
+    }
+
+    if (succeededSources.length > 0) {
+      const sourceLabel =
+        succeededSources.length > 1
+          ? `consensus(${succeededSources.join("+")})`
+          : succeededSources[0];
+      return this.commitConfirmedAlerts(fused, sourceLabel, now);
     }
 
     // Upstream failure: NEVER wipe lastConfirmedAlerts (loss of connection != all-clear!).

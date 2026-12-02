@@ -47,6 +47,41 @@ export class DeepStateFrontlineSource {
     return this.cache;
   }
 
+  /**
+   * Extracts a decimated set of live boundary vertices (~240 points) from occupied/contested
+   * DeepStateMap polygons so the threat classifier uses real-time frontline geometry.
+   */
+  extractBoundaryPoints(snapshot: FrontlineSnapshot | null = this.cache): Array<{ lat: number; lon: number }> {
+    if (!snapshot) return [];
+    const allPts: Array<{ lat: number; lon: number }> = [];
+    const collectRing = (ring: unknown): void => {
+      if (!Array.isArray(ring)) return;
+      for (const item of ring) {
+        if (Array.isArray(item) && item.length >= 2 && typeof item[0] === "number" && typeof item[1] === "number") {
+          const lon = item[0];
+          const lat = item[1];
+          if (isInUkraineBox(lon, lat)) {
+            allPts.push({ lat, lon });
+          }
+        } else if (Array.isArray(item)) {
+          collectRing(item);
+        }
+      }
+    };
+    for (const f of snapshot.geojson.features) {
+      if (f.properties.zone === "occupied" || f.properties.zone === "contested") {
+        collectRing(f.geometry.coordinates);
+      }
+    }
+    if (allPts.length <= 260) return allPts;
+    const step = Math.max(1, Math.floor(allPts.length / 260));
+    const sampled: Array<{ lat: number; lon: number }> = [];
+    for (let i = 0; i < allPts.length; i += step) {
+      sampled.push(allPts[i]);
+    }
+    return sampled;
+  }
+
   async fetchFrontline(force = false): Promise<FrontlineSnapshot> {
     const now = Date.now();
     if (!force && this.cache && now - this.lastFetch < CACHE_TTL_MS) {

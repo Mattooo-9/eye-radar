@@ -3,7 +3,10 @@ import {
   classifyAirThreatSector,
   classifyMilitaryTransponder,
   computeBayesianThreatPosteriors,
-  detectBlanketNationwideSiren
+  computeWindAdjustedAirspeedMs,
+  detectBlanketNationwideSiren,
+  getSourcePriorityWeight,
+  resetSectorPosteriorMemory
 } from "../server/core/realDataClassifier.js";
 
 describe("Real-Data Bayesian Multi-Hypothesis Classifier & Cross-Source Corroboration", () => {
@@ -129,5 +132,107 @@ describe("Real-Data Bayesian Multi-Hypothesis Classifier & Cross-Source Corrobor
     expect(res.evidence).toContain("thermal_viirs_corroborated");
     expect(res.provenanceSummary).toContain("Ймовірність:");
     expect(res.uncertaintyRadiusM).toBeGreaterThanOrEqual(2500);
+  });
+
+  it("prioritizes official defense/state wires, amplifies multi-source consensus, compensates for Open-Meteo tailwind, and prevents label flip-flop via temporal hysteresis", () => {
+    resetSectorPosteriorMemory();
+    const now = Date.now();
+
+    // 1. Strict authority priority hierarchy
+    expect(getSourcePriorityWeight("gov:АрміяInform")).toBeGreaterThan(getSourcePriorityWeight("web:РБК-Україна"));
+    expect(getSourcePriorityWeight("web:РБК-Україна")).toBeGreaterThan(getSourcePriorityWeight("web:LIGA.net"));
+
+    // 2. Open-Meteo tailwind compensation: 112 m/s ground speed with 20 m/s (72 km/h) tailwind -> ~92 m/s true airspeed (not jet!)
+    const adjusted = computeWindAdjustedAirspeedMs(112, 270, { speedKmh: 72, directionDeg: 90 });
+    expect(adjusted).toBeCloseTo(92, 0);
+
+    // 3. Multi-source consensus amplification (3 independent sources > 1 source)
+    const place = { name: "Kyiv", nameUk: "Київ", lat: 50.4501, lon: 30.5234, oblast: "Kyiv" };
+    const single = classifyAirThreatSector({
+      place,
+      regionName: "м. Київ",
+      regionType: "State",
+      alertType: "AIR",
+      freshestTs: now - 4 * 60_000,
+      now,
+      frontlineDistKm: 280,
+      inwardHeadingDeg: 250,
+      waveHeadingDeg: 250,
+      isBlanketNationwideSiren: false,
+      recentBulletins: [
+        {
+          text: "Ударні БпЛА наближаються до Києва",
+          publishedAt: now - 3 * 60_000,
+          lat: 50.45,
+          lon: 30.52,
+          targetType: "uav",
+          channel: "web:NV.ua"
+        }
+      ],
+      thermalHotspots: []
+    });
+
+    const multi = classifyAirThreatSector({
+      sectorKey: "test-hysteresis-kyiv",
+      place,
+      regionName: "м. Київ",
+      regionType: "State",
+      alertType: "AIR",
+      freshestTs: now - 4 * 60_000,
+      now,
+      frontlineDistKm: 280,
+      inwardHeadingDeg: 250,
+      waveHeadingDeg: 250,
+      isBlanketNationwideSiren: false,
+      recentBulletins: [
+        {
+          text: "Ударні БпЛА наближаються до Києва",
+          publishedAt: now - 3 * 60_000,
+          lat: 50.45,
+          lon: 30.52,
+          targetType: "uav",
+          channel: "gov:Суспільне"
+        },
+        {
+          text: "Ворожі БпЛА фіксують біля Києва",
+          publishedAt: now - 2 * 60_000,
+          lat: 50.46,
+          lon: 30.53,
+          targetType: "uav",
+          channel: "gov:Укрінформ"
+        },
+        {
+          text: "Атака дронів на Київ: працює ППО",
+          publishedAt: now - 1 * 60_000,
+          lat: 50.44,
+          lon: 30.51,
+          targetType: "uav",
+          channel: "web:РБК-Україна"
+        }
+      ],
+      thermalHotspots: []
+    });
+
+    expect(multi.confidence).toBeGreaterThan(single.confidence);
+    expect(multi.evidence).toContain("multi_source_consensus");
+    expect(multi.modelName).toContain("Ударний БпЛА");
+
+    // 4. Temporal hysteresis prevents instant flip-flop on a single noisy tick 10s later without bulletins
+    const nextTick = classifyAirThreatSector({
+      sectorKey: "test-hysteresis-kyiv",
+      place,
+      regionName: "м. Київ",
+      regionType: "State",
+      alertType: "AIR",
+      freshestTs: now - 4 * 60_000,
+      now: now + 10_000,
+      frontlineDistKm: 280,
+      inwardHeadingDeg: 250,
+      waveHeadingDeg: 250,
+      isBlanketNationwideSiren: false,
+      recentBulletins: [],
+      thermalHotspots: []
+    });
+    expect(nextTick.modelName).toContain("Ударний БпЛА");
   });
 });
