@@ -484,7 +484,7 @@ export class MessageDeletionService {
             // Respect Telegram API 429 retry_after cleanly WITHOUT consuming a failure retry slot
             errorCount++;
             job.lastError = errMsg;
-            job.deleteAt = now + retryAfterMs + 500;
+            job.deleteAt = now + retryAfterMs;
           } else {
             errorCount++;
             job.retryCount = (job.retryCount || 0) + 1;
