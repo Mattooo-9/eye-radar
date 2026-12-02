@@ -1581,10 +1581,21 @@ startIsolatedPoller("nasa-firms", 60_000, 400, async () => {
     const latency = Date.now() - t0;
     if (thermals.length > 0) {
       sourceRegistry.validateAndActivate("nasa-firms", thermals, latency);
+      publicOsintSource.setThermalHotspots(
+        thermals
+          .filter((t) => typeof t.lat === "number" && typeof t.lon === "number")
+          .map((t) => ({
+            lat: t.lat as number,
+            lon: t.lon as number,
+            timestamp: t.timestamp || now,
+            confidence: t.confidence ?? 0.8
+          }))
+      );
       for (const t of thermals) {
         uncertaintyEventManager.ingestObservation(t, now);
       }
     } else {
+      publicOsintSource.setThermalHotspots([]);
       healthTracker.recordSuccess("nasa-firms", latency, 0);
     }
   } catch (err) {

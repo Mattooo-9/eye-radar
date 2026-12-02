@@ -1,5 +1,6 @@
-﻿import type { Observation, TrackType } from "../domain/types.js";
-import { isHelicopterAirframe, shouldIngestAdsbContact } from "./adsbClassifier.js";
+﻿import type { Observation } from "../domain/types.js";
+import { shouldIngestAdsbContact } from "./adsbClassifier.js";
+import { classifyMilitaryTransponder } from "../core/realDataClassifier.js";
 
 interface AdsbFiAircraft {
   hex: string;
@@ -84,15 +85,19 @@ export class AirplanesLiveSource {
       if (!gate.allowed) continue;
 
       const id = flightCode ? `adsb-${flightCode}` : `adsb-${a.hex}`;
-      const rawModel = a.desc ?? a.t;
-      const model = rawModel ?? (gate.isMil ? "Військовий борт (ADS-B)" : "Повітряне судно (ADS-B)");
       const speedMs = a.gs * 0.514444;
       const altM = typeof a.alt_baro === "number" ? Math.round(a.alt_baro * 0.3048) : undefined;
-      const type: TrackType = isHelicopterAirframe(a.desc, a.t) ? "helicopter" : "aircraft";
+      const classified = classifyMilitaryTransponder({
+        callsign,
+        desc: a.desc,
+        model: a.t,
+        speedMs,
+        altitudeM: altM
+      });
 
       obsMap.set(id, {
         id,
-        type,
+        type: classified.trackType,
         lat: Number(a.lat.toFixed(4)),
         lon: Number(a.lon.toFixed(4)),
         heading: typeof a.track === "number" ? Math.round(a.track) : undefined,
@@ -100,13 +105,15 @@ export class AirplanesLiveSource {
         altitude: altM,
         timestamp: now,
         source: "airplanes.live",
-        confidence: 0.95,
+        confidence: classified.confidence,
         meta: {
           source_id: "airplanes.live",
           callsign: callsign || a.hex,
-          model,
+          model: classified.normalizedModel,
+          roleLabelUk: classified.roleLabelUk,
+          evidence: classified.evidence,
           squawk: a.squawk ?? "none",
-          provenance: "ADSB.fi · Військовий транспондер"
+          provenance: `ADSB.fi · ${classified.roleLabelUk} (${callsign || a.hex})`
         }
       });
     }

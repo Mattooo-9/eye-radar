@@ -1,6 +1,6 @@
 ﻿import { createUnifiedObservation, type UnifiedObservation } from "../domain/unifiedObservation.js";
-import type { TrackType } from "../domain/types.js";
-import { isHelicopterAirframe, shouldIngestAdsbContact } from "./adsbClassifier.js";
+import { shouldIngestAdsbContact } from "./adsbClassifier.js";
+import { classifyMilitaryTransponder } from "../core/realDataClassifier.js";
 
 interface AdsbAircraft {
   hex: string;
@@ -93,8 +93,14 @@ export class OpenskyAdsbLolSource {
       if (!gate.allowed) continue;
 
       const speedMs = a.gs * 0.514444;
-      const objType: TrackType = isHelicopterAirframe(a.desc, a.t) ? "helicopter" : "aircraft";
       const altM = typeof a.alt_baro === "number" ? Math.round(a.alt_baro * 0.3048) : undefined;
+      const classified = classifyMilitaryTransponder({
+        callsign,
+        desc: a.desc,
+        model: a.t,
+        speedMs,
+        altitudeM: altM
+      });
       const accuracy = a.nac_p && a.nac_p >= 9 ? 30 : a.nac_p && a.nac_p >= 7 ? 100 : 350;
       const objectId = flight ? `adsb-${flight}` : `adsb-${hex}`;
       const seenAgeSec = Math.max(0, Math.min(2, a.seen_pos ?? 0));
@@ -112,19 +118,18 @@ export class OpenskyAdsbLolSource {
           speed: speedMs,
           heading: typeof a.track === "number" ? Math.round(a.track) : undefined,
           altitude: altM,
-          object_type: objType,
+          object_type: classified.trackType,
           measurement_accuracy: accuracy,
           source_quality: 0.95,
-          confidence: 0.96,
+          confidence: classified.confidence,
           evidence: [
             `hex_${hex}`,
             `squawk_${a.squawk || "none"}`,
+            ...classified.evidence,
             a.mlat ? "mlat_triangulated" : "direct_adsb"
           ],
-          provenance: gate.isMil
-            ? "ADS-B.lol · Військовий / державний транспондер"
-            : "ADS-B.lol · Транспондер у просторі України",
-          model: a.desc ?? a.t ?? (gate.isMil ? "Військовий борт (ADS-B)" : "Повітряне судно (ADS-B)"),
+          provenance: `ADS-B.lol · ${classified.roleLabelUk} (${callsign})`,
+          model: classified.normalizedModel,
           callsign
         })
       );

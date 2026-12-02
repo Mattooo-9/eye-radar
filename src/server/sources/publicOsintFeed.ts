@@ -17,6 +17,12 @@ import {
 } from "./ukraineGeo.js";
 import { intelligenceStore, type PersistedOsintBulletin } from "../db/intelligenceStore.js";
 import { query, getPool } from "../db/pool.js";
+import {
+  classifyAirThreatSector,
+  detectBlanketNationwideSiren,
+  type CorroboratingBulletin,
+  type ThermalCorroborationPoint
+} from "../core/realDataClassifier.js";
 
 interface NonTelegramWebFeed {
   id: string;
@@ -59,6 +65,26 @@ const OFFICIAL_WEB_RSS_FEEDS: NonTelegramWebFeed[] = [
     id: "web:Цензор.НЕТ",
     label: "Цензор.НЕТ",
     url: "https://censor.net/includes/news_uk.xml"
+  },
+  {
+    id: "web:УНІАН",
+    label: "УНІАН (Оперативні новини)",
+    url: "https://rss.unian.net/site/news_ukr.rss"
+  },
+  {
+    id: "web:LIGA.net",
+    label: "LIGA.net",
+    url: "https://news.liga.net/ua/all/rss.xml"
+  },
+  {
+    id: "web:NV.ua",
+    label: "NV.ua (Новое Время)",
+    url: "https://nv.ua/ukr/rss/all.xml"
+  },
+  {
+    id: "gov:Мілітарний",
+    label: "Мілітарний (Оборонний портал)",
+    url: "https://mil.in.ua/uk/feed/"
   }
 ];
 
@@ -140,12 +166,12 @@ function computeEmpiricalWaveVector(
   current: DistrictWaveNode,
   allDistricts: DistrictWaveNode[],
   defaultSpeedMs: number
-): { headingDeg: number; speedMs: number; upstreamCity?: string } {
+): { headingDeg: number; speedMs: number; impliedSpeedMs?: number; upstreamCity?: string } {
   const inwardHeading = computeInwardThreatHeading(current.place.lat, current.place.lon);
   const currFrontDistKm = getNearestFrontlinePoint(current.place.lat, current.place.lon).distKm;
 
   let bestScore = Infinity;
-  let bestCandidate: { headingDeg: number; upstreamCity: string } | null = null;
+  let bestCandidate: { headingDeg: number; impliedSpeedMs: number; upstreamCity: string } | null = null;
 
   for (const prev of allDistricts) {
     if (prev === current) continue;
@@ -176,6 +202,7 @@ function computeEmpiricalWaveVector(
       bestScore = score;
       bestCandidate = {
         headingDeg: bearing,
+        impliedSpeedMs: Math.round(impliedSpeedMs),
         upstreamCity: prev.place.nameUk
       };
     }
@@ -185,6 +212,7 @@ function computeEmpiricalWaveVector(
     return {
       headingDeg: bestCandidate.headingDeg,
       speedMs: defaultSpeedMs,
+      impliedSpeedMs: bestCandidate.impliedSpeedMs,
       upstreamCity: bestCandidate.upstreamCity
     };
   }
@@ -261,8 +289,11 @@ export class PublicOsintFeedSource {
   private pendingImpactEvents: Array<ParsedOsintImpact & { id: string; channel: string }> = [];
   private seenImpactRefs = new Set<string>();
   private activeAlertOblasts = new Set<string>();
+  private activeAlertOblastFreshAt = 0;
   private lastRssPollAt = 0;
   private cachedChronologyDispatches: Array<{ text: string; publishedAt: number }> = [];
+  private recentCorroboratingBulletins: CorroboratingBulletin[] = [];
+  private thermalHotspots: ThermalCorroborationPoint[] = [];
   private lastConfirmedAlarmObs: UnifiedObservation[] = [];
   private lastConfirmedAlarmAt = 0;
   private feedDiagnostics = new Map<string, PublicFeedDiagnostic>();
@@ -369,6 +400,56 @@ export class PublicOsintFeedSource {
     this.activeAlertOblasts = new Set(
       oblasts.map((o) => o.toLowerCase().replace("область", "").replace("обл.", "").trim())
     );
+    this.activeAlertOblastFreshAt = Date.now();
+  }
+
+  setThermalHotspots(points: ThermalCorroborationPoint[]): void {
+    this.thermalHotspots = points.slice(0, 80);
+  }
+
+  private isPlaceInActiveOblast(place: GeoPoint, now: number): boolean {
+    // Only enforce cross-check when official alerts.in.ua feed was updated recently (< 3 min)
+    if (this.activeAlertOblastFreshAt === 0 || now - this.activeAlertOblastFreshAt > 180_000) {
+      return true;
+    }
+    if (this.activeAlertOblasts.size === 0) {
+      return false;
+    }
+    const oblastEnToUkStem: Record<string, string[]> = {
+      kyiv: ["київ"],
+      kharkiv: ["харків"],
+      odesa: ["одес"],
+      dnipropetrovsk: ["дніпро"],
+      zaporizhzhia: ["запорі"],
+      lviv: ["львів"],
+      mykolaiv: ["микола"],
+      donetsk: ["донец"],
+      luhansk: ["луган"],
+      kherson: ["херсон"],
+      vinnytsia: ["вінниц"],
+      poltava: ["полтав"],
+      chernihiv: ["чернігів"],
+      cherkasy: ["черкас"],
+      zhytomyr: ["житомир"],
+      sumy: ["сум"],
+      khmelnytskyi: ["хмельниц"],
+      chernivtsi: ["чернів"],
+      rivne: ["рівн"],
+      kirovohrad: ["кіровоград", "кропивниц"],
+      "ivano-frankivsk": ["івано-франків"],
+      ternopil: ["терноп"],
+      volyn: ["волин"],
+      zakarpattia: ["закарпат"]
+    };
+    const key = (place.oblast || "").toLowerCase();
+    const stems = oblastEnToUkStem[key];
+    if (!stems) return true;
+    for (const active of this.activeAlertOblasts) {
+      if (stems.some((s) => active.includes(s))) {
+        return true;
+      }
+    }
+    return false;
   }
 
   async fetchPublicOsintObservations(): Promise<UnifiedObservation[]> {
@@ -426,15 +507,25 @@ export class PublicOsintFeedSource {
 
             const place = findCityInText(reg.regionName);
             if (!place || !isControlledUkraineLocation(place.lat, place.lon)) continue;
+            // Cross-verify against official alerts.in.ua oblast state so cleared oblasts NEVER show ghost targets
+            if (freshestAlert.type === "AIR" && !this.isPlaceInActiveOblast(place, now)) continue;
 
             const existingForCity = byCityName.get(place.nameUk);
-            if (!existingForCity || freshestTs > existingForCity.freshestTs) {
+            const preferCandidate =
+              !existingForCity ||
+              (reg.regionType === "Community" && existingForCity.reg.regionType !== "Community") ||
+              freshestTs > existingForCity.freshestTs;
+            if (preferCandidate) {
               byCityName.set(place.nameUk, { reg, freshestAlert, freshestTs, place });
             }
           }
 
-          // Spatial deduplication (>= 45 km between distinct active district sectors, up to 18 freshest sectors)
-          // instead of collapsing entire huge oblasts to 1 point (e.g., Kryvyi Rih and Pavlohrad are 170 km apart!).
+          // Prune stale corroborating RSS bulletins (> 45 min)
+          this.recentCorroboratingBulletins = this.recentCorroboratingBulletins.filter(
+            (b) => now - b.publishedAt <= 45 * 60 * 1000
+          );
+
+          // Spatial deduplication (>= 45 km between distinct active district sectors)
           const sortedByFreshness = Array.from(byCityName.values()).sort((a, b) => {
             const aSpec = a.freshestAlert.type !== "AIR" ? 1 : 0;
             const bSpec = b.freshestAlert.type !== "AIR" ? 1 : 0;
@@ -442,18 +533,34 @@ export class PublicOsintFeedSource {
             return b.freshestTs - a.freshestTs;
           });
 
+          const isBlanketNationwide = detectBlanketNationwideSiren(
+            sortedByFreshness.map((d) => ({
+              oblast: d.place.oblast,
+              freshestTs: d.freshestTs,
+              alertType: d.freshestAlert.type
+            })),
+            now
+          );
+
           const allWaveNodes: DistrictWaveNode[] = sortedByFreshness.map((d) => ({
             place: d.place,
             freshestTs: d.freshestTs,
             alertType: d.freshestAlert.type
           }));
 
+          // During a simultaneous nationwide MiG-31K blanket alarm, keep max 6 widely-spaced strategic hubs
+          // instead of hallucinating 18 cloned icons across quiet oblasts; normal localized waves keep up to 16 sectors.
+          const maxSectors = isBlanketNationwide ? 6 : 16;
           const activeDistricts: ResolvedDistrictThreat[] = [];
           for (const candidate of sortedByFreshness) {
-            if (activeDistricts.length >= 18) break;
+            if (activeDistricts.length >= maxSectors) break;
             const isLocalizedFrontlineThreat =
               candidate.freshestAlert.type === "ARTILLERY" || candidate.freshestAlert.type === "URBAN_FIGHTS";
-            const minSeparationM = isLocalizedFrontlineThreat ? 30_000 : 45_000;
+            const minSeparationM = isBlanketNationwide
+              ? 120_000
+              : isLocalizedFrontlineThreat
+              ? 32_000
+              : 48_000;
             const tooClose = activeDistricts.some(
               (kept) =>
                 haversineMeters(kept.place.lat, kept.place.lon, candidate.place.lat, candidate.place.lon) <
@@ -467,51 +574,59 @@ export class PublicOsintFeedSource {
           for (const item of activeDistricts) {
             const { reg, freshestAlert, freshestTs, place } = item;
             const isArtillery = freshestAlert.type === "ARTILLERY";
-            const isUrban = freshestAlert.type === "URBAN_FIGHTS";
-            const trackType: TrackType = isArtillery ? "bomb" : "uav";
-            const typeLabel = isArtillery
-              ? "КАБ / Артобстріл"
-              : isUrban
-              ? "Бойова загроза"
-              : "Повітряна ціль / БпЛА";
-            const modelName = `${typeLabel} · ${place.nameUk}`;
-            const objectId = `osint-dsns-${reg.regionId}`;
-            const postRef = `gov-ua-alarm-${reg.regionId}-${Math.floor(freshestTs / 60000)}`;
+            const citySlug = place.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+            // Canonical city-keyed ID prevents duplicate overlapping icons for city vs surrounding rayon (e.g. Kharkiv 124 + 1293)
+            const objectId = `osint-dsns-${citySlug || reg.regionId}`;
+            const postRef = `gov-ua-alarm-${citySlug || reg.regionId}-${Math.floor(freshestTs / 60000)}`;
 
-            const defaultSpeedMs = isArtillery ? 150 : 48;
+            const defaultSpeedMs = isArtillery ? 140 : 46;
+            const inwardHeading = computeInwardThreatHeading(place.lat, place.lon);
+            const frontlineDistKm = getNearestFrontlinePoint(place.lat, place.lon).distKm;
             const wave = computeEmpiricalWaveVector(
               { place, freshestTs, alertType: freshestAlert.type },
               allWaveNodes,
               defaultSpeedMs
             );
-            const headingDeg = wave.headingDeg;
-            const speedMs = wave.speedMs;
+
+            const classified = classifyAirThreatSector({
+              place,
+              regionName: reg.regionName,
+              regionType: reg.regionType,
+              alertType: freshestAlert.type,
+              freshestTs,
+              now,
+              frontlineDistKm,
+              inwardHeadingDeg: inwardHeading,
+              waveHeadingDeg: wave.headingDeg,
+              waveImpliedSpeedMs: wave.impliedSpeedMs,
+              upstreamCity: wave.upstreamCity,
+              isBlanketNationwideSiren: isBlanketNationwide,
+              recentBulletins: this.recentCorroboratingBulletins,
+              thermalHotspots: this.thermalHotspots
+            });
+
             const elapsedSec = Math.max(0, (now - freshestTs) / 1000);
-            const movedPos = propagateWithinAlertedDistrict(place.lat, place.lon, headingDeg, speedMs, elapsedSec);
+            const movedPos = propagateWithinAlertedDistrict(
+              place.lat,
+              place.lon,
+              classified.headingDeg,
+              classified.animationSpeedMs,
+              elapsedSec
+            );
             const liveLat = movedPos.lat;
             const liveLon = movedPos.lon;
-            const ageMin = Math.max(0, Math.round(elapsedSec / 60));
-            const alertTimeKyiv = new Date(freshestTs).toLocaleTimeString("uk-UA", {
-              timeZone: "Europe/Kyiv",
-              hour: "2-digit",
-              minute: "2-digit"
-            });
-            const routeNote = wave.upstreamCity
-              ? `хвиля тривог ${wave.upstreamCity} → ${place.nameUk}, орієнт. курс ${headingDeg}°`
-              : `активний сектор ${place.nameUk}, орієнт. курс ${headingDeg}°`;
-            const textSummary = `${typeLabel} — ${reg.regionName} (${routeNote}, оголошено о ${alertTimeKyiv})`;
 
             toPersist.push({
               postRef,
               channel: "gov:ДСНС / ППО (тривоги районів)",
-              text: textSummary,
+              text: classified.provenanceSummary,
               publishedAt: freshestTs,
-              targetType: trackType,
+              targetType: classified.trackType,
               oblast: place.oblast,
               cityName: place.nameUk,
               lat: liveLat,
               lon: liveLon,
-              model: modelName
+              model: classified.modelName
             });
 
             const unified = createUnifiedObservation({
@@ -524,19 +639,19 @@ export class PublicOsintFeedSource {
               received_at: now,
               lat: liveLat,
               lon: liveLon,
-              heading: headingDeg,
-              speed: speedMs,
+              heading: classified.headingDeg,
+              speed: classified.animationSpeedMs,
               altitude: undefined,
-              object_type: trackType,
-              model: modelName,
-              callsign: "ДСНС / ППО",
-              measurement_accuracy: reg.regionType === "Community" ? 4000 : 6000,
-              source_quality: wave.upstreamCity ? 0.92 : 0.86,
-              confidence: wave.upstreamCity ? 0.88 : 0.80,
+              object_type: classified.trackType,
+              model: classified.modelName,
+              callsign: classified.callsign,
+              measurement_accuracy: classified.uncertaintyRadiusM,
+              source_quality: classified.sourceQuality,
+              confidence: classified.confidence,
               isSynthetic: false,
-              evidence: ["official_air_force_bulletin", "air_defense_osint"],
-              threatEvidence: ["official_air_force_bulletin", "air_defense_osint"],
-              provenance: `Офіційна тривога ДСНС/ОВА (${reg.regionName}): «${routeNote} · оновлено ${ageMin} хв тому»`
+              evidence: classified.evidence,
+              threatEvidence: classified.evidence,
+              provenance: classified.provenanceSummary
             });
             bestByKey.set(objectId, unified);
           }
@@ -579,18 +694,72 @@ export class PublicOsintFeedSource {
       });
     }
 
-    // Failover resilience: if UkraineAlarm v3 suffers a brief network hiccup (< 3 min) while official oblast sirens remain active,
-    // retain last confirmed sector observations with refreshed timestamps so targets never flicker off the map.
+    // Tier-2 Failover Resilience:
+    // 1) If UkraineAlarm v3 hiccups briefly (< 3 min), keep last confirmed sector observations (filtered by live oblast alerts)
     if (!alarmApiOk && this.lastConfirmedAlarmObs.length > 0 && now - this.lastConfirmedAlarmAt < 180_000 && this.activeAlertOblasts.size > 0) {
       for (const prevObs of this.lastConfirmedAlarmObs) {
         if (prevObs.object_id) {
           bestByKey.set(prevObs.object_id, {
             ...prevObs,
             observed_at: now,
-            published_at: now,
             received_at: now
           });
         }
+      }
+    }
+
+    // 2) If UkraineAlarm v3 is completely unreachable (> 3 min) while our 3-mirror alerts.in.ua scanner
+    // confirms active alarmed oblasts, automatically fail over to oblast-level corroborated threat sectors
+    // so the map & bot NEVER go blind during a single-provider outage!
+    if (!alarmApiOk && bestByKey.size === 0 && this.activeAlertOblasts.size > 0 && now - this.activeAlertOblastFreshAt < 180_000) {
+      for (const oblastRaw of this.activeAlertOblasts) {
+        const place = findCityInText(oblastRaw);
+        if (!place || !isControlledUkraineLocation(place.lat, place.lon)) continue;
+        const citySlug = place.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+        const objectId = `osint-dsns-${citySlug}`;
+        const inwardHeading = computeInwardThreatHeading(place.lat, place.lon);
+        const frontlineDistKm = getNearestFrontlinePoint(place.lat, place.lon).distKm;
+        const classified = classifyAirThreatSector({
+          place,
+          regionName: `${place.nameUk} (резервний канал тривог)`,
+          regionType: "State",
+          alertType: "AIR",
+          freshestTs: this.activeAlertOblastFreshAt || now,
+          now,
+          frontlineDistKm,
+          inwardHeadingDeg: inwardHeading,
+          waveHeadingDeg: inwardHeading,
+          isBlanketNationwideSiren: this.activeAlertOblasts.size >= 8,
+          recentBulletins: this.recentCorroboratingBulletins,
+          thermalHotspots: this.thermalHotspots
+        });
+        bestByKey.set(
+          objectId,
+          createUnifiedObservation({
+            source_id: "gov:ДСНС / ППО (резервний канал)",
+            source_family: "osint",
+            event_id: `failover-${citySlug}-${Math.floor(now / 60000)}`,
+            object_id: objectId,
+            observed_at: now,
+            published_at: this.activeAlertOblastFreshAt || now,
+            received_at: now,
+            lat: place.lat,
+            lon: place.lon,
+            heading: classified.headingDeg,
+            speed: classified.animationSpeedMs,
+            altitude: undefined,
+            object_type: classified.trackType,
+            model: classified.modelName,
+            callsign: "ДСНС (резерв)",
+            measurement_accuracy: 8500,
+            source_quality: 0.80,
+            confidence: classified.confidence,
+            isSynthetic: false,
+            evidence: [...classified.evidence, "alerts_in_ua_failover"],
+            threatEvidence: classified.evidence,
+            provenance: classified.provenanceSummary
+          })
+        );
       }
     }
 
@@ -719,21 +888,41 @@ export class PublicOsintFeedSource {
               const place = findCityInText(title);
               if (place && isInsideUkraineGeo(place.lat, place.lon)) {
                 matchedFeedRecords += 1;
+                const rssTargetType: TrackType = /ракет|баліст|іскандер|кинджал|калібр/i.test(title)
+                  ? "munition"
+                  : /каб|авіабомб/i.test(title)
+                  ? "bomb"
+                  : "uav";
+                const rssModel = /ракет|баліст/i.test(title)
+                  ? "Ракетна загроза"
+                  : /каб|авіабомб/i.test(title)
+                  ? "Авіабомба / КАБ"
+                  : "Повітряна атака / БпЛА";
+                if (now - effectiveTs <= 45 * 60 * 1000 && !/вночі|минулої ночі|вчора|підсумк/i.test(title)) {
+                  const parsedRss = parseOsintBulletin(title, effectiveTs, now)[0];
+                  this.recentCorroboratingBulletins.unshift({
+                    text: title.slice(0, 220),
+                    publishedAt: effectiveTs,
+                    lat: place.lat,
+                    lon: place.lon,
+                    targetType: parsedRss?.observation.type ?? rssTargetType,
+                    model: (parsedRss?.observation.meta?.model as string) || rssModel,
+                    heading: parsedRss?.observation.heading,
+                    channel: feed.id
+                  });
+                  this.recentCorroboratingBulletins = this.recentCorroboratingBulletins.slice(0, 24);
+                }
                 toPersist.push({
                   postRef: cleanRef,
                   channel: feed.id,
                   text: title.slice(0, 400),
                   publishedAt: effectiveTs,
-                  targetType: /ракет/i.test(title) ? "munition" : /каб|авіабомб/i.test(title) ? "bomb" : "uav",
+                  targetType: rssTargetType,
                   oblast: place.oblast,
                   cityName: place.nameUk,
                   lat: place.lat,
                   lon: place.lon,
-                  model: /ракет/i.test(title)
-                    ? "Ракетна загроза"
-                    : /каб|авіабомб/i.test(title)
-                    ? "Авіабомба / КАБ"
-                    : "Повітряна атака / БпЛА"
+                  model: rssModel
                 });
               }
             }

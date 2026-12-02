@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { memo, useEffect, useRef } from "react";
 import maplibregl, { type Map } from "maplibre-gl";
 import type { ImpactEvent, TrackPacket } from "../hooks/useWsRadar";
 import type { TrustedLocation } from "../location/useTrustedLocation";
@@ -2065,7 +2065,7 @@ const drawUncertaintyEvents = (
   }
 };
 
-export const MapView = ({
+export const MapView = memo(({
   packets,
   mapStyleUrl,
   pmtilesUrl,
@@ -2234,6 +2234,8 @@ export const MapView = ({
   const lastLocRingRef = useRef<{ lat: number; lon: number } | null>(null);
   const cachedSatellitesRef = useRef<SatelliteTrack[]>([]);
   const lastSatCalcRef = useRef<number>(0);
+  const cachedTerminatorRef = useRef<Array<[number, number]>>([]);
+  const lastTerminatorCalcRef = useRef<number>(0);
   const renderRef = useRef<(() => void) | null>(null);
   const targetInterpRef = useRef<Record<string, { lat: number; lon: number; heading: number; speed: number; lastTime: number }>>({});
   const lastInterpPruneRef = useRef<number>(0);
@@ -2534,12 +2536,6 @@ export const MapView = ({
       }
       triggerInstantRedraw();
     });
-    map.on("styledata", () => {
-      applyImmediateSolarLighting(map);
-      syncUkraineBorders(map, showFrontlineRef.current !== false);
-      syncUkraineAlerts(map, activeAlertsRef.current, showAlertsRef.current !== false, alertStatusRef.current !== "fresh");
-      triggerInstantRedraw();
-    });
     map.on("idle", () => {
       if (!map.getLayer("ukraine-alerts-fill") || !map.getLayer("frontline-dash")) {
         syncUkraineBorders(map, showFrontlineRef.current !== false);
@@ -2577,7 +2573,6 @@ export const MapView = ({
         } catch {}
       }
     });
-    map.on("render", triggerInstantRedraw);
     map.on("move", triggerInstantRedraw);
     map.on("zoom", triggerInstantRedraw);
     map.on("rotate", triggerInstantRedraw);
@@ -2596,7 +2591,6 @@ export const MapView = ({
       window.Telegram?.WebApp?.offEvent?.("viewportChanged", handleWindowResize);
       map.off("click", handleMapClick);
       map.off("mousemove", handleMouseMove);
-      map.off("render", triggerInstantRedraw);
       map.off("move", triggerInstantRedraw);
       map.off("zoom", triggerInstantRedraw);
       map.off("rotate", triggerInstantRedraw);
@@ -2773,9 +2767,13 @@ export const MapView = ({
           const elev = mode === "day" ? 25 : mode === "night" ? -18 : localSun.elevationDeg;
 
           ctx.save();
-          // Draw curved astronomical solar terminator line across the globe when in auto mode
-          if (mode === "auto") {
-            const termCoords = getTerminatorCoordinates(effectiveDate);
+          // Draw curved astronomical solar terminator line across overview zoom only (cached every 30s to eliminate 10,800 projections/sec!)
+          if (mode === "auto" && zoom <= 8.0) {
+            if (now - lastTerminatorCalcRef.current > 30_000 || cachedTerminatorRef.current.length === 0) {
+              lastTerminatorCalcRef.current = now;
+              cachedTerminatorRef.current = getTerminatorCoordinates(effectiveDate);
+            }
+            const termCoords = cachedTerminatorRef.current;
             if (termCoords.length > 2) {
               ctx.beginPath();
               let started = false;
@@ -3720,4 +3718,4 @@ export const MapView = ({
       )}
     </div>
   );
-};
+});

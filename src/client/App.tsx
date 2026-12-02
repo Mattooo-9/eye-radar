@@ -254,7 +254,7 @@ export const App = () => {
     const handleOffline = () => setIsOffline(true);
     window.addEventListener("online", handleOnline);
     window.addEventListener("offline", handleOffline);
-    const timer = setInterval(() => setNowTick(Date.now()), 5_000);
+    const timer = setInterval(() => setNowTick(Date.now()), 15_000);
     return () => {
       window.removeEventListener("online", handleOnline);
       window.removeEventListener("offline", handleOffline);

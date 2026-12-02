@@ -1,6 +1,8 @@
 // api/telegram/webhook.ts
 import type { IncomingMessage, ServerResponse } from "node:http";
 import {
+  EPHEMERAL_TTL_MS,
+  messageDeletionService,
   sendBotMessage,
   SIX_HOURS_MS,
   TEST_TTL_MS
@@ -129,15 +131,15 @@ async function sendUkraineVerificationPrompt(chatId: number): Promise<void> {
 
 async function sendFullAccessLaunchMessage(chatId: number, token: string, webAppUrl: string): Promise<void> {
   const launchText =
-    `🛰️ *EYE RADAR // ТАКТИЧНА СИСТЕМА МОНІТОРИНГУ*\n\n` +
-    `• Живі повітряні цілі в реальному часі: висота, швидкість, курс та вектор руху\n` +
-    `• Офіційні зведення ПС ЗСУ, ДСНС України та спостереження ADS-B\n` +
-    `• Актуальна лінія фронту, день/ніч та інтерактивна карта загроз\n\n` +
-    `_🔓 Локацію в Україні підтверджено. Повний доступ до всіх даних активовано._`;
+    `🛰️ *EYE RADAR // СИСТЕМА МОНІТОРИНГУ ПОВІТРЯНОГО ПРОСТОРУ*\n\n` +
+    `• Офіційні сигнали тривог ДСНС / ОВА та хвилі руху по районах у реальному часі\n` +
+    `• Класифіковані спостереження військової авіації ADS-B (AWACS, ISR, танкери, транспорт)\n` +
+    `• Жива лінія фронту DeepStateMap, супутникові термоточки NASA FIRMS та автоочищення повідомлень\n\n` +
+    `_🔓 Доступ для території України активний. Натисніть кнопку нижче, щоб відкрити карту._`;
 
   const primaryBtn = {
     text: "🛰️ ВІДКРИТИ EYE RADAR",
-    web_app: { url: `${webAppUrl}?v=4.2.0&ts=${Date.now()}` }
+    web_app: { url: `${webAppUrl}?v=4.3.0&ts=${Date.now()}` }
   };
 
   await sendBotMessage(chatId, launchText, {
@@ -145,7 +147,8 @@ async function sendFullAccessLaunchMessage(chatId: number, token: string, webApp
     reply_markup: {
       inline_keyboard: [[primaryBtn]]
     },
-    ttlMs: SIX_HOURS_MS
+    category: "main_menu",
+    dedupKey: "main_menu"
   });
 
   void fetch(`https://api.telegram.org/bot${token}/setChatMenuButton`, {
@@ -290,17 +293,28 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
             }
           }
 
-          // Command: /test_autodelete or /test_ttl (60 seconds test TTL)
-          else if (text.startsWith("/test_autodelete") || text.startsWith("/test_ttl")) {
+          // Command: /clean or /clear — immediately delete all bot messages in this chat
+          else if (text.startsWith("/clean") || text.startsWith("/clear")) {
+            const purged = await messageDeletionService.purgeChatMessages(chatId);
+            await sendBotMessage(
+              chatId,
+              `🧹 Очищено *${purged}* повідомлень бота. Це сповіщення зникне автоматично через 5 сек.`,
+              { parse_mode: "Markdown", ttlMs: 5_000, category: "ephemeral" }
+            );
+          }
+
+          // Command: /testdelete, /test_autodelete, /test_ttl
+          else if (text.startsWith("/testdelete") || text.startsWith("/test_autodelete") || text.startsWith("/test_ttl")) {
+            const isFast = text.startsWith("/testdelete");
+            const ttl = isFast ? 5_000 : TEST_TTL_MS;
             const testText =
-              `🧪 *ТЕСТ АВТОВИДАЛЕННЯ (TTL = 60 СЕК)*\n\n` +
-              `Це повідомлення надіслано через \`sendBotMessage()\`.\n` +
-              `Запис \`chat_id: ${chatId}\` з TTL 60 секунд збережено в Neon PostgreSQL queue.\n` +
-              `Vercel Cron видалить це повідомлення протягом наступної хвилини.`;
+              `⏱️ *ТЕСТ АВТОВИДАЛЕННЯ (TTL = ${Math.round(ttl / 1000)} СЕК)*\n\n` +
+              `Повідомлення поставлено в чергу Neon PostgreSQL і буде видалено автоматично.`;
 
             await sendBotMessage(chatId, testText, {
               parse_mode: "Markdown",
-              ttlMs: TEST_TTL_MS
+              ttlMs: ttl,
+              category: "ephemeral"
             });
           }
 
@@ -314,75 +328,81 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
             }
           }
 
-          // Command: /status (gated by Ukraine verification)
+          // Command: /status (real live /health telemetry — zero hardcoded fake green)
           else if (text.startsWith("/status")) {
             const verified = await isChatVerifiedInUkraine(chatId);
             if (!verified) {
               await sendUkraineVerificationPrompt(chatId);
             } else {
-              let activeTargets = 0;
+              let statusText = "⚠️ *Не вдалося отримати телеметрію ядра* — спробуйте за кілька секунд.";
               try {
-                const resT = await fetch("https://eye-radar.onrender.com/api/targets", {
-                  signal: AbortSignal.timeout(3000)
+                const resH = await fetch("https://eye-radar.onrender.com/health", {
+                  signal: AbortSignal.timeout(4500)
                 });
-                if (resT.ok) {
-                  const data = (await resT.json()) as any;
-                  activeTargets = data.count ?? (Array.isArray(data.tracks) ? data.tracks.length : 0);
+                if (resH.ok) {
+                  const h = (await resH.json()) as any;
+                  const configured = Array.isArray(h.sources) ? h.sources.filter((s: any) => s.configured) : [];
+                  const lines = configured.map((s: any) => {
+                    const icon = s.state === "LIVE" ? "🟢" : s.state === "AVAILABLE" ? "🔵" : s.state === "DEGRADED" ? "🟡" : "🔴";
+                    return `• \`${s.name}\`: ${icon} ${s.state} (${s.lastRecordsCount ?? 0} зап. · ${s.lastLatencyMs ?? 0} мс)`;
+                  });
+                  statusText =
+                    `⚙️ *Фактичний статус ядра Eye Radar*\n\n` +
+                    `📡 Активних записів на карті: *${h.tracks ?? 0}*\n` +
+                    `🟢 Живих сканерів: *${h.summary?.liveSources ?? 0}* · Стан: *${h.summary?.overallHealth ?? "UNKNOWN"}*\n` +
+                    `🐘 Neon PostgreSQL: *${h.database?.ok ? `OK (${h.database.latencyMs} мс)` : "OFFLINE"}*\n` +
+                    `💾 Пам'ять ядра: *${h.watchdog?.memoryMb ?? "?"} MB*\n` +
+                    `🗑️ Автовидалення повідомлень: *активне (15 хв / 6 год / /clean)*\n\n` +
+                    `*Підключені сканери:*\n` +
+                    (lines.join("\n") || "• немає даних");
                 }
               } catch {}
-
-              const statusText =
-                `⚙️ *Статус ядра Eye Radar*\n\n` +
-                `🛰️ Хмара: *Render (24/7 Ingestion & Fusion)*\n` +
-                `🐘 База даних: *Neon PostgreSQL (Queue & Checkpoints)*\n` +
-                `⚡ Webhook & Mini App: *Vercel Edge*\n` +
-                `📡 Активні повітряні цілі: *${activeTargets}*\n` +
-                `🗑️ Черга автовидалення: *6 годин (Neon Active)*\n\n` +
-                `• alerts.in.ua: 🟢 OK\n` +
-                `• public.osint (ПС ЗСУ / ДСНС): 🟢 OK\n` +
-                `• airplanes.live / adsb.lol: 🟢 OK\n` +
-                `• open-meteo: 🟢 OK`;
 
               await sendBotMessage(chatId, statusText, {
                 parse_mode: "Markdown",
                 reply_markup: {
-                  inline_keyboard: [
-                    [
-                      {
-                        text: "🗺️ Відкрити радар",
-                        web_app: { url: `${webAppUrl}?v=4.2.0` }
-                      }
-                    ]
-                  ]
+                  inline_keyboard: [[{ text: "🗺️ Відкрити радар", web_app: { url: `${webAppUrl}?v=4.3.0` } }]]
                 },
-                ttlMs: SIX_HOURS_MS
+                ttlMs: EPHEMERAL_TTL_MS,
+                category: "ephemeral",
+                dedupKey: "cmd:status"
               });
             }
           }
 
-          // Command: /alerts (gated by Ukraine verification)
+          // Command: /alerts (real live active oblasts from /api/alerts)
           else if (text.startsWith("/alerts")) {
             const verified = await isChatVerifiedInUkraine(chatId);
             if (!verified) {
               await sendUkraineVerificationPrompt(chatId);
             } else {
-              const alertsText =
-                `🔔 *Поточний статус повітряних тривог*\n\n` +
-                `Усі актуальні сектори тривоги, лінія фронту та вектори руху цілей синхронізуються на інтерактивній карті в реальному часі.`;
+              let alertsText = "⚠️ *Стан офіційних тривог тимчасово недоступний* (це НЕ відбій — перевіряйте офіційні канали ДСНС).";
+              try {
+                const resA = await fetch("https://eye-radar.onrender.com/api/alerts", {
+                  signal: AbortSignal.timeout(4500)
+                });
+                if (resA.ok) {
+                  const data = (await resA.json()) as any;
+                  const active = Array.isArray(data.alerts) ? data.alerts.filter((a: any) => a.active).map((a: any) => a.name) : [];
+                  if (active.length === 0 && data.status === "fresh") {
+                    alertsText = `🟢 *Офіційні повітряні тривоги відсутні*\n_Джерело: ${data.source || "alerts.in.ua"}_`;
+                  } else if (active.length > 0) {
+                    alertsText =
+                      `🚨 *Офіційні повітряні тривоги (${active.length}):*\n` +
+                      active.slice(0, 22).map((n: string) => `• ${n}`).join("\n") +
+                      `\n\n_Джерело: ${data.source || "alerts.in.ua"} · статус: ${data.status || "fresh"}_`;
+                  }
+                }
+              } catch {}
 
               await sendBotMessage(chatId, alertsText, {
                 parse_mode: "Markdown",
                 reply_markup: {
-                  inline_keyboard: [
-                    [
-                      {
-                        text: "🗺️ Переглянути карту тривог",
-                        web_app: { url: `${webAppUrl}?v=4.2.0` }
-                      }
-                    ]
-                  ]
+                  inline_keyboard: [[{ text: "🗺️ Переглянути карту тривог", web_app: { url: `${webAppUrl}?v=4.3.0` } }]]
                 },
-                ttlMs: SIX_HOURS_MS
+                ttlMs: EPHEMERAL_TTL_MS,
+                category: "ephemeral",
+                dedupKey: "cmd:alerts"
               });
             }
           }
