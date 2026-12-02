@@ -54,7 +54,21 @@ export const useWsRadar = (
   trustScore: number,
   flags: string[]
 ) => {
-  const [packets, setPackets] = useState<TrackPacket[]>([]);
+  const [packets, setPackets] = useState<TrackPacket[]>(() => {
+    try {
+      if (typeof sessionStorage !== "undefined") {
+        const raw = sessionStorage.getItem("eye-radar-tracks-v1");
+        if (raw) {
+          const parsed = JSON.parse(raw) as { ts?: number; tracks?: TrackPacket[] };
+          if (parsed?.ts && Date.now() - parsed.ts < 3 * 60_000 && Array.isArray(parsed.tracks) && parsed.tracks.length > 0) {
+            trackStore.replaceSnapshot(parsed.tracks);
+            return parsed.tracks;
+          }
+        }
+      }
+    } catch {}
+    return [];
+  });
   const [impacts, setImpacts] = useState<ImpactEvent[]>([]);
   const [uncertaintyEvents, setUncertaintyEvents] = useState<ClientUncertaintyEvent[]>([]);
   const [connectionState, setConnectionState] = useState<"idle" | "connecting" | "open" | "closed">(
@@ -196,11 +210,11 @@ export const useWsRadar = (
 
     const fetchEndpointWithCloudFallback = async (path: string): Promise<Response | null> => {
       try {
-        const res = await fetch(path, { signal: AbortSignal.timeout(4000) });
+        const res = await fetch(path, { signal: AbortSignal.timeout(12_000) });
         if (res.ok) return res;
       } catch {}
       try {
-        const res2 = await fetch(`${CLOUD_API_BASE}${path}`, { signal: AbortSignal.timeout(4500) });
+        const res2 = await fetch(`${CLOUD_API_BASE}${path}`, { signal: AbortSignal.timeout(12_000) });
         if (res2.ok) return res2;
       } catch {}
       return null;
@@ -242,6 +256,9 @@ export const useWsRadar = (
             ]);
             trackStore.replaceSnapshot(converted);
             throttledSetPackets(converted, true);
+            try {
+              sessionStorage.setItem("eye-radar-tracks-v1", JSON.stringify({ ts: Date.now(), tracks: converted }));
+            } catch {}
           }
         } catch {}
       }
@@ -294,6 +311,7 @@ export const useWsRadar = (
           reconnectDelayRef.current = 1500;
           lastWsFrameAtRef.current = Date.now();
           setConnectionState("open");
+          void pollFallback(true);
         };
 
         socket.onclose = () => {

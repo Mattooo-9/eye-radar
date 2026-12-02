@@ -1537,16 +1537,29 @@ export const syncUkraineAlerts = (
   } catch {}
 };
 
-let cachedDeepStateFrontlineGeoJSON: any | null = null;
+let cachedDeepStateFrontlineGeoJSON: any | null = (() => {
+  try {
+    if (typeof sessionStorage !== "undefined") {
+      const raw = sessionStorage.getItem("eye-radar-frontline-v1");
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed?.ts && Date.now() - parsed.ts < 15 * 60_000 && parsed.geojson?.features?.length > 0) {
+          return parsed.geojson;
+        }
+      }
+    }
+  } catch {}
+  return null;
+})();
 let deepStateFetchStarted = false;
 
 const loadLiveDeepStateFrontline = (map: maplibregl.Map) => {
-  if (cachedDeepStateFrontlineGeoJSON || deepStateFetchStarted) return;
+  if (deepStateFetchStarted) return;
   deepStateFetchStarted = true;
-  fetch("/api/frontline", { signal: AbortSignal.timeout(6000) })
+  fetch("/api/frontline", { signal: AbortSignal.timeout(12_000) })
     .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
     .catch(() =>
-      fetch("https://eye-radar.onrender.com/api/frontline", { signal: AbortSignal.timeout(6000) }).then((r) =>
+      fetch("https://eye-radar.onrender.com/api/frontline", { signal: AbortSignal.timeout(12_000) }).then((r) =>
         r.ok ? r.json() : null
       )
     )
@@ -1554,11 +1567,16 @@ const loadLiveDeepStateFrontline = (map: maplibregl.Map) => {
       if (data?.ok && data.geojson?.type === "FeatureCollection" && Array.isArray(data.geojson.features) && data.geojson.features.length > 0) {
         cachedDeepStateFrontlineGeoJSON = data.geojson;
         try {
+          sessionStorage.setItem("eye-radar-frontline-v1", JSON.stringify({ ts: Date.now(), geojson: data.geojson }));
+        } catch {}
+        try {
           const src = map.getSource("ukraine-occupied-zone") as maplibregl.GeoJSONSource | undefined;
           if (src && typeof src.setData === "function") {
             src.setData(cachedDeepStateFrontlineGeoJSON);
           }
         } catch {}
+      } else {
+        deepStateFetchStarted = false;
       }
     })
     .catch(() => {
@@ -2737,10 +2755,11 @@ export const MapView = memo(({
         ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
 
         const now = Date.now();
-        // FPS throttling for ALL tiers — LOW 20fps, NORMAL 30fps, HIGH 60fps
-        // Use setTimeout remainder instead of spinning RAF every 16ms wasting CPU
+        // Native 60/120 FPS camera-locked rendering while panning/zooming (zero rubber-banding/stiffness);
+        // apply tier FPS throttling ONLY while the map camera is stationary.
+        const isCameraActive = map.isMoving() || map.isZooming() || map.isRotating();
         const delta = now - lastFrameTimeRef.current;
-        if (delta < tierCfg.frameBudgetMs) {
+        if (!isCameraActive && delta < tierCfg.frameBudgetMs) {
           if (isLoopRunning) {
             const remainMs = Math.max(1, tierCfg.frameBudgetMs - delta);
             throttleTimerId = window.setTimeout(() => {

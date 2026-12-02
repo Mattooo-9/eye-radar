@@ -512,13 +512,17 @@ export class PublicOsintFeedSource {
 
             const place = findCityInText(reg.regionName);
             if (!place || !isControlledUkraineLocation(place.lat, place.lon)) continue;
-            // Cross-verify against official alerts.in.ua oblast state so cleared oblasts NEVER show ghost targets
-            if (freshestAlert.type === "AIR" && !this.isPlaceInActiveOblast(place, now)) continue;
+            // Cross-verify District/State AIR alerts against official alerts.in.ua oblast state so cleared oblasts NEVER show ghost targets.
+            // Keep localized Community alerts (e.g., м. Нікополь) independent since frontline communities often alarm separately from whole oblasts.
+            if (freshestAlert.type === "AIR" && reg.regionType !== "Community" && !this.isPlaceInActiveOblast(place, now)) {
+              continue;
+            }
 
             const existingForCity = byCityName.get(place.nameUk);
             const preferCandidate =
               !existingForCity ||
               (reg.regionType === "Community" && existingForCity.reg.regionType !== "Community") ||
+              (reg.regionType === "State" && existingForCity.reg.regionType === "District") ||
               freshestTs > existingForCity.freshestTs;
             if (preferCandidate) {
               byCityName.set(place.nameUk, { reg, freshestAlert, freshestTs, place });
@@ -530,10 +534,10 @@ export class PublicOsintFeedSource {
             (b) => now - b.publishedAt <= 45 * 60 * 1000
           );
 
-          // Spatial deduplication (>= 45 km between distinct active district sectors)
+          // Priority ordering: localized ARTILLERY/URBAN > major State cities (м. Харків, м. Київ, м. Запоріжжя) & Community > District, then freshest first
           const sortedByFreshness = Array.from(byCityName.values()).sort((a, b) => {
-            const aSpec = a.freshestAlert.type !== "AIR" ? 1 : 0;
-            const bSpec = b.freshestAlert.type !== "AIR" ? 1 : 0;
+            const aSpec = a.freshestAlert.type !== "AIR" ? 2 : a.reg.regionType !== "District" ? 1 : 0;
+            const bSpec = b.freshestAlert.type !== "AIR" ? 2 : b.reg.regionType !== "District" ? 1 : 0;
             if (aSpec !== bSpec) return bSpec - aSpec;
             return b.freshestTs - a.freshestTs;
           });
@@ -553,19 +557,19 @@ export class PublicOsintFeedSource {
             alertType: d.freshestAlert.type
           }));
 
-          // During a simultaneous nationwide MiG-31K blanket alarm, keep max 6 widely-spaced strategic hubs
-          // instead of hallucinating 18 cloned icons across quiet oblasts; normal localized waves keep up to 16 sectors.
-          const maxSectors = isBlanketNationwide ? 6 : 16;
+          // During a simultaneous nationwide MiG-31K blanket alarm, keep max 8 widely-spaced strategic hubs;
+          // during active regional attacks, keep up to 22 distinct active districts (>= 26 km separation) so Kharkiv, Boryspil, Obukhiv, Bila Tserkva all display accurately.
+          const maxSectors = isBlanketNationwide ? 8 : 22;
           const activeDistricts: ResolvedDistrictThreat[] = [];
           for (const candidate of sortedByFreshness) {
             if (activeDistricts.length >= maxSectors) break;
             const isLocalizedFrontlineThreat =
               candidate.freshestAlert.type === "ARTILLERY" || candidate.freshestAlert.type === "URBAN_FIGHTS";
             const minSeparationM = isBlanketNationwide
-              ? 120_000
+              ? 110_000
               : isLocalizedFrontlineThreat
-              ? 32_000
-              : 48_000;
+              ? 20_000
+              : 26_000;
             const tooClose = activeDistricts.some(
               (kept) =>
                 haversineMeters(kept.place.lat, kept.place.lon, candidate.place.lat, candidate.place.lon) <
@@ -802,66 +806,22 @@ export class PublicOsintFeedSource {
                 rawTitle;
 
               const title = decodeXmlEntities(rawTitle);
-              const linkUrl = decodeXmlEntities(block.match(/<link>([\s\S]*?)<\/link>/i)?.[1] || "");
               if (!title || title.length < 10) continue;
               if (!/тривог|бпла|шахед|ракет|каб|вибух|ппо|повітрян|обстріл|дрон|атак|удар/i.test(title)) {
                 continue;
               }
 
-              // If this is a live Air Force trajectory chronology page on 24tv.ua, extract timestamped trajectory dispatches
-              if (
-                linkUrl.startsWith("https://24tv.ua/") &&
-                /де летять|атакує Україну|рух дронів|рух бпла|реактивними дронами/i.test(title)
-              ) {
-                try {
-                  const pageRes = await fetch(linkUrl, {
-                    headers: { "User-Agent": "EyeRadar/2.0 (Civil Airspace Awareness; Non-Telegram)" },
-                    signal: AbortSignal.timeout(4500)
-                  });
-                  if (pageRes.ok) {
-                    const html = await pageRes.text();
-                    const plain = html
-                      .replace(/<script[\s\S]*?<\/script>/gi, "")
-                      .replace(/<style[\s\S]*?<\/style>/gi, "")
-                      .replace(/<[^>]+>/g, "\n");
-                    const lines = plain
-                      .split("\n")
-                      .map((l) => decodeXmlEntities(l))
-                      .filter(Boolean);
-                    const freshDispatches: Array<{ text: string; publishedAt: number }> = [];
-                    for (let idx = 0; idx < lines.length - 1; idx++) {
-                      const tmMatch = lines[idx].match(/^(\d{2}):(\d{2}),\s*\d+\s+[а-яіїєґ]+$/i);
-                      if (tmMatch) {
-                        const msgLine = lines[idx + 1];
-                        if (
-                          msgLine &&
-                          msgLine.length >= 12 &&
-                          msgLine.length <= 220 &&
-                          /бпла|шахед|ракет|каб|швидкісн|ціль|курсом|напрямку/i.test(msgLine)
-                        ) {
-                          freshDispatches.push({
-                            text: msgLine,
-                            publishedAt: now - freshDispatches.length * 30_000
-                          });
-                        }
-                      }
-                    }
-                    if (freshDispatches.length > 0) {
-                      this.cachedChronologyDispatches = freshDispatches.slice(0, 6);
-                    }
-                  }
-                } catch {}
-              }
-
               const pubTs = Date.parse(decodeXmlEntities(rawPubDate));
-              const effectiveTs = Number.isFinite(pubTs) ? pubTs : now;
+              if (!Number.isFinite(pubTs)) continue;
+              const effectiveTs = pubTs;
               if (now - effectiveTs > 12 * 3600 * 1000) continue;
 
-              // Extract fresh (< 35 min) explicit Air Force / trajectory headlines directly into live chronology
+              // Extract ONLY genuinely fresh (<= 25 min, verified RSS <pubDate>) active trajectory dispatches
               if (
-                now - effectiveTs <= 35 * 60 * 1000 &&
+                now - effectiveTs >= 0 &&
+                now - effectiveTs <= 25 * 60 * 1000 &&
                 /бпла|шахед|ракет|каб|швидкісн|курсом на|напрямку|летять на|прямує на|прямують на/i.test(title) &&
-                !/вночі|минулої ночі|вчора|підсумк|збили \d+/i.test(title)
+                !/вночі|минулої ночі|вчора|підсумк|збили \d+|відбій/i.test(title)
               ) {
                 const alreadyCached = this.cachedChronologyDispatches.some((d) => d.text === title);
                 if (!alreadyCached) {
@@ -870,8 +830,8 @@ export class PublicOsintFeedSource {
                     publishedAt: effectiveTs
                   });
                   this.cachedChronologyDispatches = this.cachedChronologyDispatches
-                    .filter((d) => now - d.publishedAt <= 35 * 60 * 1000)
-                    .slice(0, 8);
+                    .filter((d) => now - d.publishedAt <= 25 * 60 * 1000)
+                    .slice(0, 6);
                 }
               }
 
@@ -951,18 +911,29 @@ export class PublicOsintFeedSource {
       );
     }
 
-    // 2.5 Emit active Air Force trajectory dispatches extracted from live web chronology (< 35 min fresh only)
+    // 2.5 Emit active Air Force trajectory dispatches ONLY when genuinely fresh (<= 25 min) AND inside a currently alarmed oblast
+    // Never overwrite/delete real active UkraineAlarm v3 district alerts!
     this.cachedChronologyDispatches = this.cachedChronologyDispatches.filter(
-      (d) => now - d.publishedAt <= 35 * 60 * 1000
+      (d) => now - d.publishedAt <= 25 * 60 * 1000
     );
     for (let dIdx = 0; dIdx < this.cachedChronologyDispatches.length; dIdx++) {
       const disp = this.cachedChronologyDispatches[dIdx];
       const parsedTargets = parseOsintBulletin(disp.text, disp.publishedAt, now);
       for (const pt of parsedTargets) {
         const obs = pt.observation;
-        if (!isInsideUkraineGeo(obs.lat, obs.lon)) continue;
+        if (!isControlledUkraineLocation(obs.lat, obs.lon)) continue;
+        const matchedPlace = findCityInText(disp.text);
+        if (matchedPlace && !this.isPlaceInActiveOblast(matchedPlace, now)) continue;
+        // Skip emitting a duplicate RSS marker if a real live UkraineAlarm v3 district already covers within 28 km
+        const alreadyCoveredByDistrict = Array.from(bestByKey.values()).some(
+          (existingU) =>
+            typeof existingU.lat === "number" &&
+            typeof existingU.lon === "number" &&
+            haversineMeters(obs.lat, obs.lon, existingU.lat, existingU.lon) < 28_000
+        );
+        if (alreadyCoveredByDistrict) continue;
         const isReactive = /реактив/i.test(disp.text);
-        const speedMs = obs.type === "munition" ? 235 : obs.type === "bomb" ? 175 : isReactive ? 115 : 52;
+        const speedMs = obs.type === "munition" ? 210 : obs.type === "bomb" ? 140 : isReactive ? 95 : 48;
         const headDeg = computeInwardThreatHeading(obs.lat, obs.lon, obs.heading);
         const elapsedChronSec = Math.max(0, (now - disp.publishedAt) / 1000);
         const moved = propagateWithinAlertedDistrict(obs.lat, obs.lon, headDeg, speedMs, elapsedChronSec);
@@ -974,18 +945,6 @@ export class PublicOsintFeedSource {
             : "Ударний БпЛА";
         const objId = `${obs.id}-chron-${dIdx}`;
         const postRef = `gov-ps-chron-${dIdx}-${Math.floor(disp.publishedAt / 60000)}`;
-
-        // If a district-level contact in bestByKey is within 45 km of this explicit Air Force trajectory contact, replace it to prevent double icons on the same city
-        for (const [k, existingU] of bestByKey.entries()) {
-          if (
-            k.startsWith("osint-dsns-") &&
-            typeof existingU.lat === "number" &&
-            typeof existingU.lon === "number" &&
-            haversineMeters(liveLat, liveLon, existingU.lat, existingU.lon) < 45_000
-          ) {
-            bestByKey.delete(k);
-          }
-        }
 
         toPersist.push({
           postRef,

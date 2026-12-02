@@ -292,8 +292,8 @@ export const App = () => {
 
     const fetchAlerts = async () => {
       try {
-        const res = await fetch("/api/alerts", { signal: AbortSignal.timeout(5000) }).catch(() =>
-          fetch(CLOUD_ALERTS_FALLBACK_URL, { signal: AbortSignal.timeout(5000) })
+        const res = await fetch("/api/alerts", { signal: AbortSignal.timeout(12_000) }).catch(() =>
+          fetch(CLOUD_ALERTS_FALLBACK_URL, { signal: AbortSignal.timeout(12_000) })
         );
         if (!res || !res.ok) {
           throw new Error(`HTTP ${res?.status ?? 0}`);

@@ -6,8 +6,8 @@ on:
   pull_request:
     branches: [main]
   schedule:
-    # Keep Render worker warm 24/7 & verify live production health every 10 minutes
-    - cron: "*/10 * * * *"
+    # Keep Render worker warm 24/7 (5m cadence stays safely below Render's 15m idle spin-down even under GitHub Actions jitter)
+    - cron: "*/5 * * * *"
   workflow_dispatch:
 
 concurrency:

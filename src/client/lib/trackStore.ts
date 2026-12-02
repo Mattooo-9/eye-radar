@@ -48,11 +48,20 @@ export const isCivilAviation = (packet: TrackPacket): boolean => {
   if (
     model.includes("MIL_") ||
     model.includes("MILITARY") ||
+    model.includes("ВІЙСЬКОВ") ||
+    model.includes("ТРАНСПОРТ") ||
+    model.includes("ДРЛВ") ||
+    model.includes("ТАНКЕР") ||
+    model.includes("РОЗВІДКА") ||
+    model.includes("ВИНИЩУВАЧ") ||
+    model.includes("ГЕЛІКОПТЕР") ||
+    model.includes("ISR") ||
     model.includes("ТАКТИЧН") ||
     model.includes("UA AIRSPACE") ||
     model.includes("RECON") ||
     model.includes("TANKER") ||
     model.includes("AWACS") ||
+    model.includes("PEACE EAGLE") ||
     model.includes("FIGHTER") ||
     model.includes("BOMBER") ||
     model.includes("STRATOTANKER") ||
@@ -66,6 +75,7 @@ export const isCivilAviation = (packet: TrackPacket): boolean => {
     model.includes("C-130") ||
     model.includes("C130") ||
     model.includes("A400") ||
+    model.includes("A-400") ||
     model.includes("ATLAS") ||
     model.includes("C295") ||
     model.includes("C-295") ||
@@ -83,6 +93,7 @@ export const isCivilAviation = (packet: TrackPacket): boolean => {
     model.includes("K35R") ||
     model.includes("KC-") ||
     model.includes("E-3") ||
+    model.includes("E-7") ||
     model.includes("P-8") ||
     model.includes("C-17") ||
     model.includes("RQ-") ||
@@ -108,6 +119,10 @@ export const isCivilAviation = (packet: TrackPacket): boolean => {
     callsign.includes("NATO") ||
     callsign.includes("RCH") ||
     callsign.includes("REACH") ||
+    callsign.includes("BRK") ||
+    callsign.includes("CTM") ||
+    callsign.includes("HVK") ||
+    callsign.includes("MMF") ||
     callsign.includes("ROF") ||
     callsign.includes("BAF") ||
     callsign.includes("GAF") ||
