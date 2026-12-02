@@ -120,22 +120,89 @@ function computeInwardThreatHeading(lat: number, lon: number, explicitHeading?: 
   return Math.round(heading);
 }
 
-function propagateAlongInwardCorridor(
+interface DistrictWaveNode {
+  place: GeoPoint;
+  freshestTs: number;
+  alertType: string;
+}
+
+/**
+ * Computes the empirical threat-wave heading & speed from consecutive district alert activations.
+ * When neighboring districts trigger sequentially (2..45 min apart, 20..240 km distance,
+ * implied kinematics 25..260 m/s), the real observed propagation vector between districts is used
+ * instead of a static geometric fallback.
+ */
+function computeEmpiricalWaveVector(
+  current: DistrictWaveNode,
+  allDistricts: DistrictWaveNode[],
+  defaultSpeedMs: number
+): { headingDeg: number; speedMs: number; upstreamCity?: string } {
+  let bestScore = Infinity;
+  let bestCandidate: { headingDeg: number; speedMs: number; upstreamCity: string } | null = null;
+
+  for (const prev of allDistricts) {
+    if (prev === current) continue;
+    const dtSec = (current.freshestTs - prev.freshestTs) / 1000;
+    if (dtSec < 120 || dtSec > 45 * 60) continue; // 2 min .. 45 min wave progression window
+
+    const distM = haversineMeters(prev.place.lat, prev.place.lon, current.place.lat, current.place.lon);
+    if (distM < 20_000 || distM > 240_000) continue; // 20 km .. 240 km realistic district hop
+
+    const impliedSpeedMs = distM / dtSec;
+    if (impliedSpeedMs < 25 || impliedSpeedMs > 260) continue; // 90..936 km/h aerial corridor
+
+    const bearing = Math.round(calculateBearing(prev.place.lat, prev.place.lon, current.place.lat, current.place.lon));
+    // Exclude vectors pointing directly backward into RF from northern/eastern Ukraine
+    if (current.place.lat > 48.5 && current.place.lon > 30.0 && bearing >= 25 && bearing <= 125) {
+      continue;
+    }
+
+    // Prefer closest spatial + temporal upstream hop matching target kinematics
+    const speedPenalty = Math.abs(impliedSpeedMs - defaultSpeedMs) * 180;
+    const score = distM + dtSec * 15 + speedPenalty;
+    if (score < bestScore) {
+      bestScore = score;
+      const clampedSpeed = Math.round(
+        Math.max(38, Math.min(defaultSpeedMs >= 150 ? 235 : 82, impliedSpeedMs))
+      );
+      bestCandidate = {
+        headingDeg: bearing,
+        speedMs: clampedSpeed,
+        upstreamCity: prev.place.nameUk
+      };
+    }
+  }
+
+  if (bestCandidate) {
+    return bestCandidate;
+  }
+
+  return {
+    headingDeg: computeInwardThreatHeading(current.place.lat, current.place.lon),
+    speedMs: defaultSpeedMs
+  };
+}
+
+/**
+ * Moves a target smoothly along its observed vector strictly WITHIN the actual alerted district
+ * (-4.5 km approach to +5.5 km across the alerted settlement — max 5.5 km from anchor, ZERO 36 km
+ * cross-district drift or teleportation into unalerted towns).
+ */
+function propagateWithinAlertedDistrict(
   anchorLat: number,
   anchorLon: number,
   headingDeg: number,
   speedMs: number,
   elapsedSec: number
 ): { lat: number; lon: number } {
-  // Move smoothly forward along the inward flight vector (from -3 km approach to +33 km pass-through)
-  const cycleDistM = (Math.max(0, elapsedSec) * speedMs) % 36_000;
-  const offsetM = cycleDistM - 3_000;
+  const spanM = 10_000; // -4.5 km .. +5.5 km strictly inside the alerted district
+  const rawProgressM = (Math.max(0, elapsedSec) * Math.min(speedMs, 75)) % spanM;
+  const offsetM = rawProgressM - 4_500;
   const candidate = destinationPoint(anchorLat, anchorLon, headingDeg, offsetM);
   if (isControlledUkraineLocation(candidate.lat, candidate.lon)) {
     return candidate;
   }
-  // If -3km behind anchor touches frontline, move strictly forward (+1km .. +25km) into controlled territory
-  const forwardOnly = destinationPoint(anchorLat, anchorLon, headingDeg, 1_000 + (cycleDistM * 0.65));
+  const forwardOnly = destinationPoint(anchorLat, anchorLon, headingDeg, 500 + rawProgressM * 0.45);
   if (isControlledUkraineLocation(forwardOnly.lat, forwardOnly.lon)) {
     return forwardOnly;
   }
@@ -353,9 +420,8 @@ export class PublicOsintFeedSource {
             }
           }
 
-          // Deduplicate regional blanket alerts: keep at most 1 primary air threat per Oblast
-          // (plus any distinct localized ARTILLERY/URBAN_FIGHTS frontline sector > 70 km apart)
-          // so a regional siren never spawns 7-8 cloned rayon drones around Kyiv or Dnipro.
+          // Spatial deduplication (>= 45 km between distinct active district sectors, up to 18 freshest sectors)
+          // instead of collapsing entire huge oblasts to 1 point (e.g., Kryvyi Rih and Pavlohrad are 170 km apart!).
           const sortedByFreshness = Array.from(byCityName.values()).sort((a, b) => {
             const aSpec = a.freshestAlert.type !== "AIR" ? 1 : 0;
             const bSpec = b.freshestAlert.type !== "AIR" ? 1 : 0;
@@ -363,25 +429,24 @@ export class PublicOsintFeedSource {
             return b.freshestTs - a.freshestTs;
           });
 
+          const allWaveNodes: DistrictWaveNode[] = sortedByFreshness.map((d) => ({
+            place: d.place,
+            freshestTs: d.freshestTs,
+            alertType: d.freshestAlert.type
+          }));
+
           const activeDistricts: ResolvedDistrictThreat[] = [];
-          const primaryByOblast = new Map<string, ResolvedDistrictThreat>();
           for (const candidate of sortedByFreshness) {
-            const oblastKey = (candidate.place.oblast || candidate.place.nameUk).toLowerCase();
-            const existingPrimary = primaryByOblast.get(oblastKey);
-            if (!existingPrimary) {
-              primaryByOblast.set(oblastKey, candidate);
-              activeDistricts.push(candidate);
-              continue;
-            }
-            const distM = haversineMeters(
-              existingPrimary.place.lat,
-              existingPrimary.place.lon,
-              candidate.place.lat,
-              candidate.place.lon
-            );
+            if (activeDistricts.length >= 18) break;
             const isLocalizedFrontlineThreat =
               candidate.freshestAlert.type === "ARTILLERY" || candidate.freshestAlert.type === "URBAN_FIGHTS";
-            if (isLocalizedFrontlineThreat && distM > 70_000) {
+            const minSeparationM = isLocalizedFrontlineThreat ? 30_000 : 45_000;
+            const tooClose = activeDistricts.some(
+              (kept) =>
+                haversineMeters(kept.place.lat, kept.place.lon, candidate.place.lat, candidate.place.lon) <
+                minSeparationM
+            );
+            if (!tooClose) {
               activeDistricts.push(candidate);
             }
           }
@@ -392,29 +457,35 @@ export class PublicOsintFeedSource {
             const isUrban = freshestAlert.type === "URBAN_FIGHTS";
             const trackType: TrackType = isArtillery ? "bomb" : "uav";
             const typeLabel = isArtillery
-              ? "КАБ / Авіаудар"
+              ? "КАБ / Артобстріл"
               : isUrban
-              ? "Бойова ціль ППО"
-              : "Ударний БпЛА";
+              ? "Бойова загроза"
+              : "Повітряна ціль / БпЛА";
             const modelName = `${typeLabel} · ${place.nameUk}`;
             const objectId = `osint-dsns-${reg.regionId}`;
             const postRef = `gov-ua-alarm-${reg.regionId}-${Math.floor(freshestTs / 60000)}`;
-            const textSummary = `${typeLabel} — ${reg.regionName} (радіолокаційний контроль ППО / ДСНС)`;
 
-            const headingDeg = computeInwardThreatHeading(place.lat, place.lon);
-            const regNum = Number(reg.regionId) || 17;
-            const speedMs = isArtillery ? 165 : 52;
-            const profileAltM = isArtillery
-              ? 4800 + (regNum * 190) % 1400
-              : 240 + (regNum * 29) % 140;
+            const defaultSpeedMs = isArtillery ? 165 : 52;
+            const wave = computeEmpiricalWaveVector(
+              { place, freshestTs, alertType: freshestAlert.type },
+              allWaveNodes,
+              defaultSpeedMs
+            );
+            const headingDeg = wave.headingDeg;
+            const speedMs = wave.speedMs;
             const elapsedSec = Math.max(0, (now - freshestTs) / 1000);
-            const movedPos = propagateAlongInwardCorridor(place.lat, place.lon, headingDeg, speedMs, elapsedSec);
+            const movedPos = propagateWithinAlertedDistrict(place.lat, place.lon, headingDeg, speedMs, elapsedSec);
             const liveLat = movedPos.lat;
             const liveLon = movedPos.lon;
+            const ageMin = Math.max(0, Math.round(elapsedSec / 60));
+            const routeNote = wave.upstreamCity
+              ? `хвиля ${wave.upstreamCity} → ${place.nameUk}, курс ${headingDeg}°`
+              : `сектор ${place.nameUk}, розрах. курс ${headingDeg}°`;
+            const textSummary = `${typeLabel} — ${reg.regionName} (${routeNote}, тривога ${ageMin} хв тому)`;
 
             toPersist.push({
               postRef,
-              channel: "gov:РЛС ППО / ДСНС",
+              channel: "gov:ДСНС / ППО (тривоги районів)",
               text: textSummary,
               publishedAt: freshestTs,
               targetType: trackType,
@@ -426,28 +497,28 @@ export class PublicOsintFeedSource {
             });
 
             const unified = createUnifiedObservation({
-              source_id: "gov:РЛС ППО / ДСНС",
+              source_id: "gov:ДСНС / ППО (тривоги районів)",
               source_family: "osint",
               event_id: postRef,
               object_id: objectId,
               observed_at: now,
-              published_at: now,
+              published_at: freshestTs,
               received_at: now,
               lat: liveLat,
               lon: liveLon,
               heading: headingDeg,
               speed: speedMs,
-              altitude: profileAltM,
+              altitude: undefined,
               object_type: trackType,
               model: modelName,
-              callsign: "РЛС ППО",
-              measurement_accuracy: reg.regionType === "Community" ? 4200 : 6500,
-              source_quality: 0.94,
-              confidence: 0.90,
+              callsign: "ДСНС / ППО",
+              measurement_accuracy: reg.regionType === "Community" ? 4000 : 6000,
+              source_quality: wave.upstreamCity ? 0.92 : 0.86,
+              confidence: wave.upstreamCity ? 0.88 : 0.80,
               isSynthetic: false,
               evidence: ["official_air_force_bulletin", "air_defense_osint"],
               threatEvidence: ["official_air_force_bulletin", "air_defense_osint"],
-              provenance: `Радіолокаційний контроль ППО (${reg.regionName}): «${typeLabel} · Курс ${headingDeg}° · Висота ~${profileAltM} м»`
+              provenance: `Офіційна тривога ДСНС/ОВА (${reg.regionName}): «${routeNote} · оновлено ${ageMin} хв тому»`
             });
             bestByKey.set(objectId, unified);
           }
@@ -593,6 +664,24 @@ export class PublicOsintFeedSource {
               const effectiveTs = Number.isFinite(pubTs) ? pubTs : now;
               if (now - effectiveTs > 12 * 3600 * 1000) continue;
 
+              // Extract fresh (< 35 min) explicit Air Force / trajectory headlines directly into live chronology
+              if (
+                now - effectiveTs <= 35 * 60 * 1000 &&
+                /бпла|шахед|ракет|каб|швидкісн|курсом на|напрямку|летять на|прямує на|прямують на/i.test(title) &&
+                !/вночі|минулої ночі|вчора|підсумк|збили \d+/i.test(title)
+              ) {
+                const alreadyCached = this.cachedChronologyDispatches.some((d) => d.text === title);
+                if (!alreadyCached) {
+                  this.cachedChronologyDispatches.unshift({
+                    text: title,
+                    publishedAt: effectiveTs
+                  });
+                  this.cachedChronologyDispatches = this.cachedChronologyDispatches
+                    .filter((d) => now - d.publishedAt <= 35 * 60 * 1000)
+                    .slice(0, 8);
+                }
+              }
+
               const cleanRef = `rss-${feed.id}-${decodeXmlEntities(rawGuid)
                 .replace(/[^a-zA-Z0-9_-]/g, "")
                 .slice(-36)}`;
@@ -649,7 +738,10 @@ export class PublicOsintFeedSource {
       );
     }
 
-    // 2.5 Emit active Air Force trajectory dispatches extracted from live web chronology
+    // 2.5 Emit active Air Force trajectory dispatches extracted from live web chronology (< 35 min fresh only)
+    this.cachedChronologyDispatches = this.cachedChronologyDispatches.filter(
+      (d) => now - d.publishedAt <= 35 * 60 * 1000
+    );
     for (let dIdx = 0; dIdx < this.cachedChronologyDispatches.length; dIdx++) {
       const disp = this.cachedChronologyDispatches[dIdx];
       const parsedTargets = parseOsintBulletin(disp.text, disp.publishedAt, now);
@@ -658,17 +750,9 @@ export class PublicOsintFeedSource {
         if (!isInsideUkraineGeo(obs.lat, obs.lon)) continue;
         const isReactive = /реактив/i.test(disp.text);
         const speedMs = obs.type === "munition" ? 235 : obs.type === "bomb" ? 175 : isReactive ? 115 : 52;
-        const profileAltM =
-          obs.type === "bomb"
-            ? 5400 + (dIdx * 210) % 1100
-            : obs.type === "munition"
-            ? 180 + (dIdx * 35) % 90
-            : isReactive
-            ? 1050 + (dIdx * 120) % 350
-            : 260 + (dIdx * 45) % 120;
         const headDeg = computeInwardThreatHeading(obs.lat, obs.lon, obs.heading);
         const elapsedChronSec = Math.max(0, (now - disp.publishedAt) / 1000);
-        const moved = propagateAlongInwardCorridor(obs.lat, obs.lon, headDeg, speedMs, elapsedChronSec);
+        const moved = propagateWithinAlertedDistrict(obs.lat, obs.lon, headDeg, speedMs, elapsedChronSec);
         const liveLat = moved.lat;
         const liveLon = moved.lon;
         const modelStr =
@@ -711,23 +795,23 @@ export class PublicOsintFeedSource {
             event_id: postRef,
             object_id: objId,
             observed_at: now,
-            published_at: now,
+            published_at: disp.publishedAt,
             received_at: now,
             lat: liveLat,
             lon: liveLon,
             heading: headDeg,
             speed: speedMs,
-            altitude: profileAltM,
+            altitude: undefined,
             object_type: obs.type,
             model: modelStr,
-            callsign: "РЛС ПС ЗСУ",
+            callsign: "ПС ЗСУ",
             measurement_accuracy: 4200,
             source_quality: 0.94,
             confidence: 0.90,
             isSynthetic: false,
             evidence: ["official_air_force_bulletin", "air_defense_osint"],
             threatEvidence: ["official_air_force_bulletin", "air_defense_osint"],
-            provenance: `Повітряні Сили ЗСУ (Радіолокаційна розвідка): «${disp.text} · Курс ${headDeg}° · Висота ~${profileAltM} м»`
+            provenance: `Повітряні Сили ЗСУ (веб-зведення): «${disp.text.slice(0, 140)} · Курс ${headDeg}°»`
           })
         );
       }

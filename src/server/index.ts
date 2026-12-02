@@ -91,7 +91,7 @@ sourceRegistry.setHealthTracker(healthTracker);
 
 // Declare explicit configuration status & realistic freshness windows for every source
 healthTracker.setSourceConfig("adsb.lol", true, undefined, 135_000);
-healthTracker.setSourceConfig("airplanes.live", true, undefined, 75_000);
+healthTracker.setSourceConfig("airplanes.live", true, undefined, 90_000, 8_000);
 healthTracker.setSourceConfig(
   "opensky.live",
   openskyLiveSource.isConfigured(),
@@ -1460,8 +1460,8 @@ const startIsolatedPoller = (
   initTimer.unref();
 };
 
-// 1. Primary Military ADS-B Scanner (opendata.adsb.fi — isolated 16s loop)
-startIsolatedPoller("adsb.fi", 16_000, 100, async () => {
+// 1. Primary Military ADS-B Scanner (opendata.adsb.fi — isolated 22s loop to respect rate limits cleanly)
+startIsolatedPoller("adsb.fi", 22_000, 100, async () => {
   const t0 = Date.now();
   try {
     const flights = await airplanesSource.fetchBorderFlights();

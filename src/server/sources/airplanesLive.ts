@@ -32,11 +32,16 @@ interface AdsbFiResponse {
  */
 export class AirplanesLiveSource {
   private lastFetch = 0;
+  private backoffUntil = 0;
   private cache: Observation[] = [];
 
   async fetchBorderFlights(): Promise<Observation[]> {
     const now = Date.now();
-    if (now - this.lastFetch < 14_000 && this.cache.length > 0) {
+    if (now < this.backoffUntil) {
+      const waitSec = Math.max(1, Math.ceil((this.backoffUntil - now) / 1000));
+      throw new Error(`adsb.fi HTTP 429 (пауза ліміту ${waitSec} с)`);
+    }
+    if (now - this.lastFetch < 18_000 && this.cache.length > 0) {
       return this.cache;
     }
 
@@ -54,11 +59,13 @@ export class AirplanesLiveSource {
     });
 
     if (!res.ok) {
-      throw new Error(
-        res.status === 429
-          ? `adsb.fi HTTP 429 (ліміт запитів)`
-          : `adsb.fi HTTP ${res.status}`
-      );
+      if (res.status === 429) {
+        const retryAfterSec = Number.parseInt(res.headers.get("retry-after") || "", 10);
+        const waitMs = Number.isFinite(retryAfterSec) && retryAfterSec > 0 ? retryAfterSec * 1000 : 25_000;
+        this.backoffUntil = now + Math.min(waitMs, 60_000);
+        throw new Error(`adsb.fi HTTP 429 (пауза ліміту ${Math.round(Math.min(waitMs, 60_000) / 1000)} с)`);
+      }
+      throw new Error(`adsb.fi HTTP ${res.status}`);
     }
 
     const data = (await res.json()) as AdsbFiResponse;
