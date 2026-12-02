@@ -30,12 +30,15 @@ jobs:
               const a = await fetch("https://eye-radar.vercel.app/api/alerts", { signal: AbortSignal.timeout(20000) });
               if (!a.ok) throw new Error("Vercel /api/alerts HTTP " + a.status);
               const aj = await a.json();
+              const c = await fetch("https://eye-radar.onrender.com/api/cron/cleanup-messages", { signal: AbortSignal.timeout(15000) });
+              const cj = c.ok ? await c.json() : null;
               console.log("KEEPALIVE OK:", {
                 sha: String(hj.releaseSha || "dev").slice(0, 7),
                 memMb: hj.watchdog?.memoryMb,
                 dbMs: hj.database?.latencyMs,
                 alertsStatus: aj.status,
-                alertsCount: aj.count
+                alertsCount: aj.count,
+                deletedBotMessages: cj?.deleted ?? 0
               });
             })().catch((e) => { console.error(e); process.exit(1); });
           '

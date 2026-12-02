@@ -139,13 +139,20 @@ async function sendFullAccessLaunchMessage(chatId: number, token: string, webApp
 
   const primaryBtn = {
     text: "🛰️ ВІДКРИТИ EYE RADAR",
-    web_app: { url: `${webAppUrl}?v=4.3.0&ts=${Date.now()}` }
+    web_app: { url: `${webAppUrl}?v=4.4.0&ts=${Date.now()}` }
   };
 
   await sendBotMessage(chatId, launchText, {
     parse_mode: "Markdown",
     reply_markup: {
-      inline_keyboard: [[primaryBtn]]
+      inline_keyboard: [
+        [primaryBtn],
+        [
+          { text: "🔔 Тривоги", callback_data: "cmd_alerts" },
+          { text: "⚙️ Статус", callback_data: "cmd_status" },
+          { text: "🧹 Очистити чат", callback_data: "cmd_clean" }
+        ]
+      ]
     },
     category: "main_menu",
     dedupKey: "main_menu"
@@ -318,12 +325,14 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
             });
           }
 
-          // Command: /start or /radar (gated by Ukraine verification)
+          // Command: /start or /radar (gated by Ukraine verification; cleans old clutter & updates single main_menu in-place)
           else if (text.startsWith("/start") || text.startsWith("/radar")) {
             const verified = await isChatVerifiedInUkraine(chatId);
             if (!verified) {
               await sendUkraineVerificationPrompt(chatId);
             } else {
+              // Purge stale non-menu bot clutter so /start always leaves one spotless menu
+              await messageDeletionService.purgeChatMessages(chatId, undefined, false);
               await sendFullAccessLaunchMessage(chatId, token, webAppUrl);
             }
           }
@@ -407,36 +416,42 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
             }
           }
 
-          // Command: /briefing (gated by Ukraine verification)
+          // Command: /briefing (live situational briefing + 15-min auto-delete)
           else if (text.startsWith("/briefing")) {
             const verified = await isChatVerifiedInUkraine(chatId);
             if (!verified) {
               await sendUkraineVerificationPrompt(chatId);
             } else {
-              const briefingText =
-                `📊 *Оперативне тактичне AI-зведення*\n\n` +
-                `Постійний моніторинг повітряного простору активний. Відкрийте радар для перегляду оперативної обстановки.`;
+              let briefingText =
+                `📊 *Оперативне тактичне зведення*\n\n` +
+                `Постійний моніторинг повітряного простору активний. Відкрийте радар для перегляду актуальної обстановки.`;
+              try {
+                const resB = await fetch("https://eye-radar.onrender.com/api/ai/briefing", {
+                  signal: AbortSignal.timeout(4500)
+                });
+                if (resB.ok) {
+                  const data = (await resB.json()) as any;
+                  if (typeof data.briefing === "string" && data.briefing.trim().length > 20) {
+                    briefingText = data.briefing.slice(0, 3500);
+                  }
+                }
+              } catch {}
 
               await sendBotMessage(chatId, briefingText, {
                 parse_mode: "Markdown",
                 reply_markup: {
-                  inline_keyboard: [
-                    [
-                      {
-                        text: "🛰️ Відкрити Eye Radar",
-                        web_app: { url: `${webAppUrl}?v=4.2.0` }
-                      }
-                    ]
-                  ]
+                  inline_keyboard: [[{ text: "🛰️ Відкрити Eye Radar", web_app: { url: `${webAppUrl}?v=4.4.0` } }]]
                 },
-                ttlMs: SIX_HOURS_MS
+                ttlMs: EPHEMERAL_TTL_MS,
+                category: "ephemeral",
+                dedupKey: "cmd:briefing"
               });
             }
           }
         }
       }
 
-      // 2. Handle Callback Queries
+      // 2. Handle Callback Queries (inline buttons: alerts, status, clean)
       if (update.callback_query) {
         const cb = update.callback_query;
         const cbId = cb.id;
@@ -449,13 +464,58 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
           body: JSON.stringify({ callback_query_id: cbId })
         }).catch(() => {});
 
-        if (chatId && data === "cmd_status") {
+        if (chatId && data === "cmd_clean") {
+          const purged = await messageDeletionService.purgeChatMessages(chatId);
+          await sendBotMessage(
+            chatId,
+            `🧹 Очищено *${purged}* повідомлень бота. Це сповіщення зникне через 5 сек.`,
+            { parse_mode: "Markdown", ttlMs: 5_000, category: "ephemeral" }
+          );
+        } else if (chatId && data === "cmd_alerts") {
           const verified = await isChatVerifiedInUkraine(chatId);
           if (!verified) {
             await sendUkraineVerificationPrompt(chatId);
           } else {
-            await sendBotMessage(chatId, "⚙️ Статус системи активний. Відкрийте Mini App.", {
-              ttlMs: SIX_HOURS_MS
+            let alertsText = "⚠️ *Стан офіційних тривог тимчасово недоступний* (це НЕ відбій).";
+            try {
+              const resA = await fetch("https://eye-radar.onrender.com/api/alerts", { signal: AbortSignal.timeout(4500) });
+              if (resA.ok) {
+                const d = (await resA.json()) as any;
+                const active = Array.isArray(d.alerts) ? d.alerts.filter((a: any) => a.active).map((a: any) => a.name) : [];
+                alertsText = active.length > 0
+                  ? `🚨 *Офіційні повітряні тривоги (${active.length}):*\n` + active.slice(0, 22).map((n: string) => `• ${n}`).join("\n")
+                  : `🟢 *Офіційні повітряні тривоги відсутні*`;
+              }
+            } catch {}
+            await sendBotMessage(chatId, alertsText, {
+              parse_mode: "Markdown",
+              ttlMs: EPHEMERAL_TTL_MS,
+              category: "ephemeral",
+              dedupKey: "cmd:alerts"
+            });
+          }
+        } else if (chatId && data === "cmd_status") {
+          const verified = await isChatVerifiedInUkraine(chatId);
+          if (!verified) {
+            await sendUkraineVerificationPrompt(chatId);
+          } else {
+            let statusText = "⚙️ *Ядро Eye Radar активне.*";
+            try {
+              const resH = await fetch("https://eye-radar.onrender.com/health", { signal: AbortSignal.timeout(4500) });
+              if (resH.ok) {
+                const h = (await resH.json()) as any;
+                statusText =
+                  `⚙️ *Статус Eye Radar*\n` +
+                  `📡 Цілей/секторів: *${h.tracks ?? 0}*\n` +
+                  `🟢 Живих сканерів: *${h.summary?.liveSources ?? 0}* (${h.summary?.overallHealth ?? "OK"})\n` +
+                  `🗑️ Автовидалення: *активне (15 хв / 6 год / 🧹 Очистити чат)*`;
+              }
+            } catch {}
+            await sendBotMessage(chatId, statusText, {
+              parse_mode: "Markdown",
+              ttlMs: EPHEMERAL_TTL_MS,
+              category: "ephemeral",
+              dedupKey: "cmd:status"
             });
           }
         }

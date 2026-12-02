@@ -1785,10 +1785,10 @@ const main = async (): Promise<void> => {
     );
   }, 5_000).unref();
 
-  // 5. Unified background lifecycle processor: Telegram message auto-deletion (10s) + DB/filesystem self-cleaning sweep (5m)
+  // 5. Unified background lifecycle processor: Telegram message auto-deletion (5s) + DB/filesystem self-cleaning sweep (5m)
   setInterval(() => {
     void messageDeletionService.processPendingDeletions(botManager.getBotInstance()?.telegram);
-  }, 10_000).unref();
+  }, 5_000).unref();
 
   setTimeout(() => {
     void lifecycleCleanupService.runCleanupSweep();
