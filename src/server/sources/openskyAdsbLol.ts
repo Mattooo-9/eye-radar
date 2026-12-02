@@ -37,24 +37,17 @@ interface AdsbResponse {
 export class OpenskyAdsbLolSource {
   private lastFetch = 0;
   private cache: UnifiedObservation[] = [];
-  private endpointIdx = 0;
 
   async fetchFlightObservations(): Promise<UnifiedObservation[]> {
     const now = Date.now();
-    if (now - this.lastFetch < 16_000 && this.cache.length > 0) {
+    if (now - this.lastFetch < 14_000 && this.cache.length > 0) {
       return this.cache;
     }
 
     const obsMap = new Map<string, UnifiedObservation>();
 
-    // Rotate 1 single endpoint per poll cycle to avoid adsb.lol HTTP 429 rate-limiting
-    const adsbEndpoints = [
-      "https://api.adsb.lol/v2/mil",
-      "https://api.adsb.lol/v2/point/48.8/31.2/250",
-      "https://api.adsb.lol/v2/point/49.5/25.5/250"
-    ];
-    const url = adsbEndpoints[this.endpointIdx % adsbEndpoints.length];
-    this.endpointIdx += 1;
+    // Poll dedicated military/state transponder endpoint directly (1 single call per cycle -> zero 429, consistent coverage)
+    const url = "https://api.adsb.lol/v2/mil";
 
     const res = await fetch(url, {
       headers: {
@@ -97,6 +90,7 @@ export class OpenskyAdsbLolSource {
       const altM = typeof a.alt_baro === "number" ? Math.round(a.alt_baro * 0.3048) : undefined;
       const accuracy = a.nac_p && a.nac_p >= 9 ? 30 : a.nac_p && a.nac_p >= 7 ? 100 : 350;
       const objectId = flight ? `adsb-${flight}` : `adsb-${hex}`;
+      const seenAgeSec = Math.max(0, Math.min(2, a.seen_pos ?? 0));
 
       obsMap.set(
         objectId,
@@ -105,7 +99,7 @@ export class OpenskyAdsbLolSource {
           source_family: "adsb",
           event_id: `adsb-${hex}-${now}`,
           object_id: objectId,
-          observed_at: now - (a.seen_pos ?? 0) * 1000,
+          observed_at: now - seenAgeSec * 1000,
           lat: a.lat,
           lon: a.lon,
           speed: speedMs,

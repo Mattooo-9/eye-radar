@@ -86,6 +86,7 @@ const DEFAULT_KNOWN_SOURCES = [
   "alerts.in.ua",
   "open-meteo",
   "nasa-firms",
+  "deepstate.frontline",
   "earth-observation",
   "simulator",
   "local.sdr",

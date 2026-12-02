@@ -1515,6 +1515,35 @@ export const syncUkraineAlerts = (
   } catch {}
 };
 
+let cachedDeepStateFrontlineGeoJSON: any | null = null;
+let deepStateFetchStarted = false;
+
+const loadLiveDeepStateFrontline = (map: maplibregl.Map) => {
+  if (cachedDeepStateFrontlineGeoJSON || deepStateFetchStarted) return;
+  deepStateFetchStarted = true;
+  fetch("/api/frontline", { signal: AbortSignal.timeout(6000) })
+    .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
+    .catch(() =>
+      fetch("https://eye-radar.onrender.com/api/frontline", { signal: AbortSignal.timeout(6000) }).then((r) =>
+        r.ok ? r.json() : null
+      )
+    )
+    .then((data) => {
+      if (data?.ok && data.geojson?.type === "FeatureCollection" && Array.isArray(data.geojson.features) && data.geojson.features.length > 0) {
+        cachedDeepStateFrontlineGeoJSON = data.geojson;
+        try {
+          const src = map.getSource("ukraine-occupied-zone") as maplibregl.GeoJSONSource | undefined;
+          if (src && typeof src.setData === "function") {
+            src.setData(cachedDeepStateFrontlineGeoJSON);
+          }
+        } catch {}
+      }
+    })
+    .catch(() => {
+      deepStateFetchStarted = false;
+    });
+};
+
 const syncUkraineBorders = (map: maplibregl.Map, showFrontline = true) => {
   if (!map || !(map as any).style) return;
   try {
@@ -1534,13 +1563,17 @@ const syncUkraineBorders = (map: maplibregl.Map, showFrontline = true) => {
       try { map.removeSource("world-borders"); } catch {}
     }
 
-    // 1. Shaded Temporarily Occupied Territory zone behind the Frontline (ЛБЗ)
+    // 1. Live DeepStateMap Occupied & Gray Combat Zones (instant fallback to baseline geometry until API resolves)
     if (!map.getSource("ukraine-occupied-zone")) {
       map.addSource("ukraine-occupied-zone", {
         type: "geojson",
-        data: getOccupiedZoneGeoJSON()
+        data: cachedDeepStateFrontlineGeoJSON || getOccupiedZoneGeoJSON()
       });
+    } else if (cachedDeepStateFrontlineGeoJSON) {
+      const src = map.getSource("ukraine-occupied-zone") as maplibregl.GeoJSONSource;
+      src.setData(cachedDeepStateFrontlineGeoJSON);
     }
+    loadLiveDeepStateFrontline(map);
 
     if (!map.getLayer("frontline-occupied-fill")) {
       map.addLayer({
@@ -1548,8 +1581,41 @@ const syncUkraineBorders = (map: maplibregl.Map, showFrontline = true) => {
         type: "fill",
         source: "ukraine-occupied-zone",
         paint: {
-          "fill-color": "#7f1d1d",
-          "fill-opacity": 0.14
+          "fill-color": [
+            "match",
+            ["get", "zone"],
+            "contested",
+            "#94a3b8",
+            "cadlr_crimea",
+            "#881337",
+            "#7f1d1d"
+          ],
+          "fill-opacity": [
+            "match",
+            ["get", "zone"],
+            "contested",
+            0.16,
+            0.16
+          ]
+        }
+      });
+    }
+
+    if (!map.getLayer("frontline-occupied-outline")) {
+      map.addLayer({
+        id: "frontline-occupied-outline",
+        type: "line",
+        source: "ukraine-occupied-zone",
+        paint: {
+          "line-color": [
+            "match",
+            ["get", "zone"],
+            "contested",
+            "#cbd5e1",
+            "#f43f5e"
+          ],
+          "line-width": ["interpolate", ["linear"], ["zoom"], 4, 0.9, 8, 1.5, 12, 2.2],
+          "line-opacity": 0.65
         }
       });
     }
@@ -1592,7 +1658,7 @@ const syncUkraineBorders = (map: maplibregl.Map, showFrontline = true) => {
 
     // Synchronize frontline & occupied zone visibility
     const frontlineVis = showFrontline ? "visible" : "none";
-    for (const id of ["frontline-occupied-fill", "frontline-glow", "frontline-dash"]) {
+    for (const id of ["frontline-occupied-fill", "frontline-occupied-outline", "frontline-glow", "frontline-dash"]) {
       if (map.getLayer(id)) {
         map.setLayoutProperty(id, "visibility", frontlineVis);
       }

@@ -87,6 +87,10 @@
       "destination": "https://eye-radar.onrender.com/api/thermal"
     },
     {
+      "source": "/api/frontline",
+      "destination": "https://eye-radar.onrender.com/api/frontline"
+    },
+    {
       "source": "/api/telemetry",
       "destination": "https://eye-radar.onrender.com/api/telemetry"
     },

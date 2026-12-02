@@ -21,6 +21,7 @@ import { PublicOsintFeedSource } from "./sources/publicOsintFeed.js";
 import { toObservation } from "./domain/unifiedObservation.js";
 import { AlertsInUaSource } from "./sources/alertsInUa.js";
 import { FirmsThermalSource } from "./sources/firmsThermal.js";
+import { DeepStateFrontlineSource } from "./sources/deepstateFrontline.js";
 import { OpenMeteoWindSource } from "./sources/openMeteoWind.js";
 import { SourceHealthTracker } from "./sources/sourceHealth.js";
 import { AdsbUnifiedSource } from "./sources/adsbUnifiedSource.js";
@@ -75,6 +76,7 @@ const MIME_TYPES: Record<string, string> = {
 const trackManager = new TrackManager(sourceRegistry);
 const alertsSource = new AlertsInUaSource();
 const firmsSource = new FirmsThermalSource();
+const frontlineSource = new DeepStateFrontlineSource();
 const windSource = new OpenMeteoWindSource();
 const airplanesSource = new AirplanesLiveSource();
 const openskyLolSource = new OpenskyAdsbLolSource();
@@ -90,10 +92,16 @@ sourceRegistry.setHealthTracker(healthTracker);
 // Declare explicit configuration status & realistic freshness windows for every source
 healthTracker.setSourceConfig("adsb.lol", true, undefined, 75_000);
 healthTracker.setSourceConfig("airplanes.live", true, undefined, 75_000);
-healthTracker.setSourceConfig("opensky.live", true, undefined, 150_000);
+healthTracker.setSourceConfig(
+  "opensky.live",
+  openskyLiveSource.isConfigured(),
+  "Опціональний канал: для хмарного IP потрібна авторизація OPENSKY_USERNAME/PASSWORD (активні adsb.lol та adsb.fi)",
+  150_000
+);
 healthTracker.setSourceConfig("alerts.in.ua", true, undefined, 90_000);
 healthTracker.setSourceConfig("public.osint", true, undefined, 90_000);
 healthTracker.setSourceConfig("nasa-firms", true, undefined, 180_000);
+healthTracker.setSourceConfig("deepstate.frontline", true, undefined, 1_500_000);
 healthTracker.setSourceConfig("open-meteo", true, undefined, 180_000);
 healthTracker.setSourceConfig("sdr.receiver", sdrReceiverSource.isConfigured(), "Локальний SDR-приймач не підключено (не задано SDR_FEED_URL)", 60_000);
 healthTracker.setSourceConfig("ground.sensor", groundSensorSource.isConfigured(), "Наземний сенсор не підключено (не задано GROUND_SENSOR_URL)", 60_000);
@@ -684,7 +692,9 @@ const server = createServer(async (req, res) => {
       { name: "adsb_fi_mil", url: "https://opendata.adsb.fi/api/v2/mil" },
       { name: "opensky_ua", url: "https://opensky-network.org/api/states/all?lamin=44.0&lomin=22.0&lamax=54.0&lomax=42.0" },
       { name: "ubilling_alerts", url: "https://ubilling.net.ua/aerialalerts/" },
+      { name: "alerts_com_ua", url: "https://alerts.com.ua/api/states" },
       { name: "ukrainealarm_v3", url: "https://siren.pp.ua/api/v3/alerts" },
+      { name: "deepstate_frontline", url: "https://deepstatemap.live/api/history/last" },
       { name: "nasa_firms_noaa20", url: "https://firms.modaps.eosdis.nasa.gov/data/active_fire/noaa-20-viirs-c2/csv/J1_VIIRS_C2_Europe_24h.csv" },
       { name: "open_meteo_ua", url: "https://api.open-meteo.com/v1/forecast?latitude=49.44&longitude=32.06&current=wind_speed_10m,wind_direction_10m" }
     ];
@@ -987,6 +997,24 @@ const server = createServer(async (req, res) => {
         count: 0,
         error: err instanceof Error ? err.message : String(err)
       });
+    }
+    return;
+  }
+
+  if (req.method === "GET" && url.pathname === "/api/frontline") {
+    try {
+      const snap = await frontlineSource.fetchFrontline();
+      json(res, 200, { ok: true, ...snap });
+    } catch (err) {
+      const cached = frontlineSource.getCached();
+      if (cached) {
+        json(res, 200, { ok: true, stale: true, ...cached });
+      } else {
+        json(res, 503, {
+          ok: false,
+          error: err instanceof Error ? err.message : String(err)
+        });
+      }
     }
     return;
   }
@@ -1449,8 +1477,8 @@ setInterval(async () => {
     ]);
   }
 
-  // Poll OpenSky Network every 60 seconds (respects anonymous IP quotas & reports HTTP 429 truthfully)
-  if (currentCycle === 1 || currentCycle % 60 === 0) {
+  // Poll OpenSky Network every 60 seconds ONLY when credentials or custom endpoint are configured (avoids anonymous cloud IP HTTP 429)
+  if ((currentCycle === 1 || currentCycle % 60 === 0) && openskyLiveSource.isConfigured()) {
     const tOpenSky = Date.now();
     try {
       const openSkyObs = await openskyLiveSource.fetchTracks();
@@ -1458,12 +1486,24 @@ setInterval(async () => {
       for (const oso of openSkyObs) {
         trackManager.ingest(toObservation(oso));
       }
-      healthTracker.recordSuccess("opensky.live", latency, openSkyObs.length);
       if (openSkyObs.length > 0) {
         sourceRegistry.validateAndActivate("opensky.live", openSkyObs, latency);
+      } else {
+        healthTracker.recordSuccess("opensky.live", latency, 0);
       }
     } catch (err) {
       healthTracker.recordError("opensky.live", err instanceof Error ? err : String(err));
+    }
+  }
+
+  // Poll Live DeepStateMap Frontline & Occupied Zones GeoJSON on cycle 1 and every 10 minutes
+  if (currentCycle === 1 || currentCycle % 600 === 0) {
+    const tFront = Date.now();
+    try {
+      const snap = await frontlineSource.fetchFrontline();
+      healthTracker.recordSuccess("deepstate.frontline", Date.now() - tFront, snap.featureCount, snap.updatedAt);
+    } catch (err) {
+      healthTracker.recordError("deepstate.frontline", err instanceof Error ? err : String(err));
     }
   }
 

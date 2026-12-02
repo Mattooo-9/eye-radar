@@ -32,7 +32,6 @@ interface AdsbFiResponse {
  */
 export class AirplanesLiveSource {
   private lastFetch = 0;
-  private endpointIdx = 0;
   private cache: Observation[] = [];
 
   async fetchBorderFlights(): Promise<Observation[]> {
@@ -43,13 +42,8 @@ export class AirplanesLiveSource {
 
     const obsMap = new Map<string, Observation>();
 
-    // Rotate 1 single adsb.fi endpoint per poll cycle (parallel calls trigger HTTP 429; api.adsb.one is Cloudflare 403-blocked)
-    const adsbFiEndpoints = [
-      "https://opendata.adsb.fi/api/v2/mil",
-      "https://opendata.adsb.fi/api/v2/lat/48.8/lon/31.2/dist/250"
-    ];
-    const url = adsbFiEndpoints[this.endpointIdx % adsbFiEndpoints.length];
-    this.endpointIdx += 1;
+    // Poll dedicated military/state transponder feed directly (1 single call per cycle -> zero 429, steady coverage)
+    const url = "https://opendata.adsb.fi/api/v2/mil";
 
     const res = await fetch(url, {
       headers: {

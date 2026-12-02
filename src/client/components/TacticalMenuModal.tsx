@@ -99,6 +99,7 @@ const SOURCE_LABELS_UK: Record<string, string> = {
   "alerts.in.ua": "Офіційні повітряні тривоги",
   "adsb.lol": "ADS-B.lol (Військові транспондери)",
   "airplanes.live": "ADSB.fi (Військові транспондери)",
+  "deepstate.frontline": "DeepStateMap (Лінія фронту)",
   "opensky.live": "OpenSky Network (ADS-B)",
   "nasa-firms": "NASA FIRMS (Супутник VIIRS)",
   "open-meteo": "Open-Meteo (Вітер / Метео)",
@@ -113,7 +114,7 @@ const PRIMARY_MONITORED_SOURCES = [
   "alerts.in.ua",
   "adsb.lol",
   "airplanes.live",
-  "opensky.live",
+  "deepstate.frontline",
   "nasa-firms",
   "open-meteo"
 ];

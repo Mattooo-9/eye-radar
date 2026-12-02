@@ -76,6 +76,13 @@ export class OpenSkyLiveSource implements Source {
       "https://opensky-network.org/api/states/all?lamin=44.0&lomin=22.0&lamax=54.0&lomax=42.0";
   }
 
+  isConfigured(): boolean {
+    return Boolean(
+      (process.env.OPENSKY_USERNAME && process.env.OPENSKY_PASSWORD) ||
+      process.env.OPENSKY_ENDPOINT
+    );
+  }
+
   async fetchTracks(): Promise<UnifiedObservation[]> {
     const now = Date.now();
     if (now < this.backoffUntil) {

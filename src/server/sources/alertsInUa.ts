@@ -176,7 +176,44 @@ export class AlertsInUaSource {
       errors.push(`ubilling ${err instanceof Error ? err.message : "network error"}`);
     }
 
-    // 3. Secondary Verified Public Civil-Defense Mirror (UkraineAlarm v3 / siren.pp.ua)
+    // 2.5. Secondary Verified Public Aerial Alerts Mirror (alerts.com.ua)
+    try {
+      const response = await fetch("https://alerts.com.ua/api/states", {
+        headers: { "User-Agent": "EyeRadar/2.0 (Civil Airspace Awareness)" },
+        signal: AbortSignal.timeout(4500)
+      });
+      if (response.ok) {
+        const data = (await response.json()) as {
+          states?: Array<{ id: number; name: string; alert: boolean; changed?: string | null }>;
+        };
+        if (Array.isArray(data.states) && data.states.length > 0) {
+          const next = new Map<string, AlertRegion>();
+          for (const st of data.states) {
+            if (st.alert && st.name) {
+              const id = st.name.toLowerCase();
+              const startedAt = parseChangedTimestamp(st.changed);
+              next.set(id, {
+                id,
+                name: st.name,
+                active: true,
+                type: st.name.includes("область") ? "oblast" : "city",
+                updatedAt: now,
+                changedAt: st.changed || undefined,
+                startedAt
+              });
+            }
+          }
+          return this.commitConfirmedAlerts(next, "alerts.com.ua/api/states", now);
+        }
+        errors.push("alerts.com.ua invalid payload");
+      } else {
+        errors.push(`alerts.com.ua HTTP ${response.status}`);
+      }
+    } catch (err) {
+      errors.push(`alerts.com.ua ${err instanceof Error ? err.message : "network error"}`);
+    }
+
+    // 3. Tertiary Verified Public Civil-Defense Mirror (UkraineAlarm v3 / siren.pp.ua)
     try {
       const response = await fetch("https://siren.pp.ua/api/v3/alerts", {
         headers: { "User-Agent": "EyeRadar/2.0 (Civil Airspace Awareness)" },
