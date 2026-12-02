@@ -15,7 +15,7 @@ import { getTierConfig } from "../lib/hardwareBenchmark.js";
 import { trackStore, isCivilAviation, type ClientUncertaintyEvent } from "../lib/trackStore.js";
 import { renderTacticalGlyph } from "../lib/tacticalGlyphs.js";
 import { LOCATIONS } from "./CitySelector";
-import { ensurePmtilesProtocol, resolveMapStyle } from "../lib/mapStyles";
+import { computeAdaptiveMapConfig, ensurePmtilesProtocol, resolveMapStyle } from "../lib/mapStyles";
 
 export type VisionMode = "satellite" | "nvg" | "flir" | "tactical";
 export type SolarMode = "auto" | "day" | "night";
@@ -1305,8 +1305,18 @@ const drawMilitaryCalloutPill = (
  * ALWAYS render cleanly beneath street overlays and city/place labels across every map style.
  */
 const getOverlayLabelAnchor = (map: maplibregl.Map): string | undefined => {
-  if (map.getLayer("reference-roads-layer")) return "reference-roads-layer";
-  if (map.getLayer("reference-labels-layer")) return "reference-labels-layer";
+  const anchorOrder = [
+    "ofm-boundary-admin",
+    "ofm-building-outline",
+    "ofm-roads-minor",
+    "ofm-roads-major",
+    "ofm-places-label",
+    "reference-roads-layer",
+    "reference-labels-layer"
+  ];
+  for (const id of anchorOrder) {
+    if (map.getLayer(id)) return id;
+  }
   const layers = map.getStyle()?.layers;
   if (Array.isArray(layers)) {
     const firstSymbol = layers.find((l) => l.type === "symbol");
@@ -2303,6 +2313,7 @@ export const MapView = memo(({
     const initialCenter: [number, number] = [28.8, 49.2];
     const initialZoom = isMobile ? 4.9 : 5.4;
 
+    const adaptiveCfg = computeAdaptiveMapConfig(performanceTier);
     const map = new maplibregl.Map({
       container: mapContainerRef.current,
       style: resolvedInitial.style,
@@ -2317,11 +2328,12 @@ export const MapView = memo(({
       dragRotate: false,
       touchPitch: false,
       pitchWithRotate: false,
-      antialias: true,
-      pixelRatio: typeof window !== "undefined" ? Math.min(window.devicePixelRatio || 1, performanceTier === "LOW" ? 1.5 : 2) : 1,
+      antialias: adaptiveCfg.antialias,
+      pixelRatio: adaptiveCfg.pixelRatio,
       attributionControl: false,
-      fadeDuration: 120,
-      maxTileCacheSize: performanceTier === "LOW" ? 80 : 180
+      fadeDuration: adaptiveCfg.fadeDuration,
+      refreshExpiredTiles: false,
+      maxTileCacheSize: adaptiveCfg.maxTileCacheSize
     });
 
     mapRef.current = map;
@@ -2622,10 +2634,16 @@ export const MapView = memo(({
     };
   }, []);
 
-  // 2. Switch base map style cleanly via Protomaps/PMTiles + Esri/OpenFreeMap resolver
+  // 2. Switch base map style & adaptive DPR cleanly via Protomaps/PMTiles + Esri/OpenFreeMap GPU Vector resolver
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
+    const adaptive = computeAdaptiveMapConfig(performanceTier);
+    if (typeof (map as any).setPixelRatio === "function") {
+      try {
+        (map as any).setPixelRatio(adaptive.pixelRatio);
+      } catch {}
+    }
     const resolved = resolveMapStyle({
       visionMode,
       performanceTier,

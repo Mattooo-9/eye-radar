@@ -723,6 +723,7 @@ const server = createServer(async (req, res) => {
       watchdog: watchdogHealth,
       monitoring: monitoringSnapshot,
       lifecycle: lifecycleCleanupService.getStats(),
+      deletionQueue: messageDeletionService.getQueueDiagnostics(),
       sequenceId: trackManager.getSequence(),
       uptime: process.uptime(),
       tracks: trackManager.snapshot(false).length,
@@ -1976,9 +1977,24 @@ const main = async (): Promise<void> => {
     void messageDeletionService.processPendingDeletions(botManager.getBotInstance()?.telegram);
   }, 5_000).unref();
 
+  // Register in-memory cache cleaners into centralized self-cleaning sweep
+  lifecycleCleanupService.registerMemoryCleaner("reportRateLimits", (nowTs) => {
+    let removed = 0;
+    for (const [ip, hits] of reportRateLimits.entries()) {
+      const fresh = hits.filter((ts) => nowTs - ts < REPORT_RATE_LIMIT_WINDOW_MS);
+      if (fresh.length === 0) {
+        reportRateLimits.delete(ip);
+        removed += 1;
+      } else {
+        reportRateLimits.set(ip, fresh);
+      }
+    }
+    return removed;
+  });
+
   setTimeout(() => {
     void lifecycleCleanupService.runCleanupSweep();
-  }, 12_000).unref();
+  }, 3_500).unref();
 
   setInterval(() => {
     void lifecycleCleanupService.runCleanupSweep();

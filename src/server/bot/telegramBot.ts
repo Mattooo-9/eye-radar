@@ -788,7 +788,11 @@ export class EyeRadarBotManager {
       console.log("Telegram bot ready for outbound notifications (webhook active on Vercel).");
       if (env.adminId) {
         try {
-          await sendBotMessage(Number(env.adminId), "🟢 Eye Radar cloud worker онлайн (webhook active).", { ttlMs: SIX_HOURS_MS });
+          await sendBotMessage(Number(env.adminId), "🟢 Eye Radar cloud worker онлайн (webhook active).", {
+            ttlMs: EPHEMERAL_TTL_MS,
+            category: "ephemeral",
+            dedupKey: "sys:worker_online"
+          });
         } catch (err) {
           console.log("ℹ️ Повідомлення адміну не надіслано:", (err as Error).message);
         }

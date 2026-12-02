@@ -51,12 +51,14 @@ export interface LifecycleSweepStats {
   lastSweepAt: number | null;
   sweepsRun: number;
   deletedTempRecords: number;
+  deletedDuplicates: number;
   deletedDiagnosticLogs: number;
   deletedAlertHistory: number;
   deletedStaleCheckpoints: number;
   deletedInactivePrefs: number;
   deletedCompletedQueueJobs: number;
   cleanedTempFiles: number;
+  cleanedMemoryEntries: number;
   tableCounts: {
     osintBulletins: number;
     trackSnapshots: number;
@@ -75,16 +77,19 @@ export class LifecycleCleanupService {
   private isSweeping = false;
   private recentAlertHistory: OfficialAlertHistoryEntry[] = [];
   private readonly maxInMemoryAlertHistory = 60;
+  private readonly memoryCleaners = new Map<string, (now: number) => number>();
   private lastStats: LifecycleSweepStats = {
     lastSweepAt: null,
     sweepsRun: 0,
     deletedTempRecords: 0,
+    deletedDuplicates: 0,
     deletedDiagnosticLogs: 0,
     deletedAlertHistory: 0,
     deletedStaleCheckpoints: 0,
     deletedInactivePrefs: 0,
     deletedCompletedQueueJobs: 0,
     cleanedTempFiles: 0,
+    cleanedMemoryEntries: 0,
     tableCounts: {
       osintBulletins: 0,
       trackSnapshots: 0,
@@ -162,8 +167,12 @@ export class LifecycleCleanupService {
     return this.recentAlertHistory.slice(0, clamped);
   }
 
+  registerMemoryCleaner(name: string, fn: (now: number) => number): void {
+    this.memoryCleaners.set(name, fn);
+  }
+
   /**
-   * Executes the centralized database & filesystem self-cleaning sweep according to RETENTION_POLICY.
+   * Executes the centralized database, memory-cache & filesystem self-cleaning sweep according to RETENTION_POLICY.
    * Isolated try/catch blocks ensure failure in any single step never interrupts the system.
    */
   async runCleanupSweep(now = Date.now()): Promise<LifecycleSweepStats> {
@@ -171,16 +180,25 @@ export class LifecycleCleanupService {
     this.isSweeping = true;
 
     let deletedTempRecords = 0;
+    let deletedDuplicates = 0;
     let deletedDiagnosticLogs = 0;
     let deletedAlertHistory = 0;
     let deletedStaleCheckpoints = 0;
     let deletedInactivePrefs = 0;
     let deletedCompletedQueueJobs = 0;
     let cleanedTempFiles = 0;
+    let cleanedMemoryEntries = 0;
 
     try {
       // 1. Clean orphaned local .tmp files in data/ and /tmp
       cleanedTempFiles = this.cleanOrphanedLocalTempFiles(now);
+
+      // 1.5 Clean registered in-memory caches (rate limit maps, stale sector posterior state, etc.)
+      for (const cleaner of this.memoryCleaners.values()) {
+        try {
+          cleanedMemoryEntries += Math.max(0, cleaner(now) || 0);
+        } catch {}
+      }
 
       const pool = getPool();
       if (pool) {
@@ -197,6 +215,13 @@ export class LifecycleCleanupService {
           const r3 = await query(`DELETE FROM radar_events WHERE created_at < $1`, [cutoff24h]);
           const r4 = await query(`DELETE FROM worker_locks WHERE expires_at < $1`, [now]);
           deletedTempRecords = (r1.rowCount ?? 0) + (r2.rowCount ?? 0) + (r3.rowCount ?? 0) + (r4.rowCount ?? 0);
+          // Deduplicate identical (channel, text) OSINT rows while preserving the latest record
+          const rDup = await query(
+            `DELETE FROM osint_bulletins a
+             USING osint_bulletins b
+             WHERE a.ctid < b.ctid AND a.channel = b.channel AND a.text = b.text`
+          );
+          deletedDuplicates = rDup.rowCount ?? 0;
         } catch (err) {
           log.warn({ err: err instanceof Error ? err.message : String(err) }, "Temp records cleanup warning");
         }
@@ -297,12 +322,14 @@ export class LifecycleCleanupService {
         lastSweepAt: now,
         sweepsRun: this.sweepsRun,
         deletedTempRecords,
+        deletedDuplicates,
         deletedDiagnosticLogs,
         deletedAlertHistory,
         deletedStaleCheckpoints,
         deletedInactivePrefs,
         deletedCompletedQueueJobs,
-        cleanedTempFiles
+        cleanedTempFiles,
+        cleanedMemoryEntries
       };
     } finally {
       this.isSweeping = false;

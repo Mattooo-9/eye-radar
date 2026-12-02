@@ -72,4 +72,31 @@ describe('MessageDeletionService (6-hour Auto-Deletion Queue)', () => {
     expect(attempts).toBe(1);
     if (existsSync(testPath)) unlinkSync(testPath);
   });
+
+  it('respects Telegram 429 retry_after without burning retryCount and recovers pending queue across restart', async () => {
+    const testPath = resolve(process.cwd(), 'data', `test_del_5_${Date.now()}.json`);
+    const service1 = new MessageDeletionService(testPath);
+    const now = Date.now();
+    await service1.scheduleDeletion(555000, 9001, -1000, now);
+
+    // Simulate restart by instantiating a fresh service pointing to the same persisted store
+    const service2 = new MessageDeletionService(testPath);
+    expect(service2.getQueueSize()).toBe(1);
+
+    const mock429Telegram = {
+      deleteMessage: async () => {
+        const err: any = new Error("Too Many Requests: retry after 12");
+        err.response = { parameters: { retry_after: 12 } };
+        throw err;
+      }
+    };
+
+    const res = await service2.processPendingDeletions(mock429Telegram, now);
+    expect(res.errors).toBe(1);
+    const job = service2.getJob(555000, 9001);
+    expect(job?.status).toBe('pending');
+    expect(job?.retryCount).toBe(0);
+    expect(job?.deleteAt).toBeGreaterThanOrEqual(now + 12_000);
+    if (existsSync(testPath)) unlinkSync(testPath);
+  });
 });

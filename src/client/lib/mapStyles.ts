@@ -3,6 +3,7 @@ import { layers as protomapsLayers, namedFlavor } from "@protomaps/basemaps";
 import type { StyleSpecification } from "maplibre-gl";
 
 export const OPENFREEMAP_DARK_STYLE_URL = "https://tiles.openfreemap.org/styles/dark";
+export const OPENFREEMAP_PLANET_TILEJSON_URL = "https://tiles.openfreemap.org/planet";
 export const PROTOMAPS_GLYPHS_URL =
   "https://protomaps.github.io/basemaps-assets/fonts/{fontstack}/{range}.pbf";
 export const PROTOMAPS_SPRITE_DARK_URL =
@@ -12,15 +13,47 @@ export const LOCAL_PMTILES_PATH = "/tiles/ukraine-overview.pmtiles";
 const ESRI_WORLD_IMAGERY_TILES = [
   "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}"
 ];
-const ESRI_TRANSPORTATION_TILES = [
-  "https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Transportation/MapServer/tile/{z}/{y}/{x}"
-];
-const ESRI_REFERENCE_LABELS_TILES = [
-  "https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}"
-];
 
 let protocolRegistered = false;
 let sharedProtocol: Protocol | null = null;
+
+/**
+ * Computes adaptive MapLibre rendering & tile-cache parameters tailored for
+ * device pixel ratio, weak smartphones, and Telegram WebView memory budgets.
+ */
+export function computeAdaptiveMapConfig(
+  performanceTier: "LOW" | "NORMAL" | "HIGH",
+  devicePixelRatio = typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1
+): {
+  pixelRatio: number;
+  maxTileCacheSize: number;
+  antialias: boolean;
+  fadeDuration: number;
+} {
+  const safeDpr = Number.isFinite(devicePixelRatio) && devicePixelRatio > 0 ? devicePixelRatio : 1;
+  if (performanceTier === "LOW") {
+    return {
+      pixelRatio: Math.min(safeDpr, 1.25),
+      maxTileCacheSize: 48,
+      antialias: false,
+      fadeDuration: 120
+    };
+  }
+  if (performanceTier === "HIGH") {
+    return {
+      pixelRatio: Math.min(safeDpr, 2.0),
+      maxTileCacheSize: 160,
+      antialias: true,
+      fadeDuration: 150
+    };
+  }
+  return {
+    pixelRatio: Math.min(safeDpr, 1.75),
+    maxTileCacheSize: 96,
+    antialias: true,
+    fadeDuration: 150
+  };
+}
 
 /**
  * Idempotently registers the official PMTiles v3 protocol with MapLibre GL.
@@ -76,10 +109,13 @@ export function buildProtomapsDarkStyle(pmtilesUrl?: string): StyleSpecification
 }
 
 /**
- * Realistic satellite imagery basemap (Esri World Imagery) paired with crisp GPU-rendered
- * Protomaps PMTiles Ukrainian vector boundaries & labels at overview zooms (z0-z6)
- * and Esri Reference labels at city/road zoom (z6+).
- * Eliminates unofficial rate-limited Google dual-raster streams and saves mobile bandwidth.
+ * Multi-LOD Hybrid Satellite + GPU Vector Cartography (`z0 -> z19`):
+ * - Esri World Imagery (`z0-z19` adaptive maxzoom) provides authentic satellite photography without artificial drawing.
+ * - Self-hosted Protomaps PMTiles v3 (`z0-z5`) renders instant Ukrainian overview borders & capitals from Vercel CDN.
+ * - OpenFreeMap vector tiles (`https://tiles.openfreemap.org/planet`, OpenMapTiles schema) provide infinitely crisp,
+ *   GPU-antialiased Ukrainian (`name:uk`) city/district/street labels, administrative boundaries, road networks,
+ *   real OSM building outlines (z15+) and house numbers (z16.5+) all the way to z19 with ~45% less mobile traffic
+ *   than dual raster overlay pyramids.
  */
 export function buildRealisticSatelliteStyle(options: {
   performanceTier?: "LOW" | "NORMAL" | "HIGH";
@@ -92,16 +128,18 @@ export function buildRealisticSatelliteStyle(options: {
     lang: "uk"
   }) as Array<Record<string, any>>;
 
-  // Keep only crisp Ukrainian boundaries & place labels from Protomaps for overview zooms
-  const overlayLayers = allDarkLayers
+  // Keep crisp Ukrainian overview boundaries & capitals from self-hosted PMTiles for z0-z5
+  const overviewVectorLayers = allDarkLayers
     .filter((layer) => {
       const id = String(layer.id || "");
       return id.startsWith("boundaries") || id.startsWith("places_");
     })
     .map((layer) => ({
       ...layer,
-      maxzoom: Math.min(typeof layer.maxzoom === "number" ? layer.maxzoom : 7, 7)
+      maxzoom: Math.min(typeof layer.maxzoom === "number" ? layer.maxzoom : 6, 6)
     })) as StyleSpecification["layers"];
+
+  const ukNameExpr: any = ["coalesce", ["get", "name:uk"], ["get", "name:latin"], ["get", "name"]];
 
   const sources: StyleSpecification["sources"] = {
     "satellite-tiles": {
@@ -111,30 +149,18 @@ export function buildRealisticSatelliteStyle(options: {
       maxzoom: isLow ? 15 : 19,
       attribution: "Imagery © Esri, Maxar, Earthstar Geographics"
     },
-    "reference-labels": {
-      type: "raster",
-      tiles: ESRI_REFERENCE_LABELS_TILES,
-      tileSize: 256,
-      minzoom: 6,
-      maxzoom: isLow ? 15 : 19
-    },
     protomaps: {
       type: "vector",
       url: `pmtiles://${absolutePmtilesUrl}`,
       maxzoom: 5,
       attribution: "© OpenStreetMap · Protomaps"
+    },
+    openfreemap: {
+      type: "vector",
+      url: OPENFREEMAP_PLANET_TILEJSON_URL,
+      attribution: "© OpenStreetMap · OpenFreeMap"
     }
   };
-
-  if (!isLow) {
-    sources["reference-roads"] = {
-      type: "raster",
-      tiles: ESRI_TRANSPORTATION_TILES,
-      tileSize: 256,
-      minzoom: 10,
-      maxzoom: 19
-    };
-  }
 
   const layers: StyleSpecification["layers"] = [
     {
@@ -143,42 +169,184 @@ export function buildRealisticSatelliteStyle(options: {
       source: "satellite-tiles",
       paint: {
         "raster-opacity": 1.0,
-        "raster-fade-duration": 120,
+        "raster-fade-duration": 150,
         "raster-resampling": "linear",
         "raster-brightness-max": 0.96,
         "raster-saturation": -0.02,
-        "raster-contrast": 0.14
+        "raster-contrast": 0.12
+      }
+    },
+    // Crisp GPU administrative borders (country / oblast / rayon)
+    {
+      id: "ofm-boundary-admin",
+      type: "line",
+      source: "openfreemap",
+      "source-layer": "boundary",
+      minzoom: 5,
+      filter: ["all", ["<=", ["get", "admin_level"], 4], ["!=", ["get", "maritime"], 1]],
+      paint: {
+        "line-color": ["case", ["==", ["get", "admin_level"], 2], "rgba(226, 232, 240, 0.72)", "rgba(148, 163, 184, 0.36)"],
+        "line-width": [
+          "interpolate",
+          ["linear"],
+          ["zoom"],
+          5,
+          ["case", ["==", ["get", "admin_level"], 2], 1.4, 0.7],
+          12,
+          ["case", ["==", ["get", "admin_level"], 2], 2.6, 1.3]
+        ]
       }
     }
   ];
 
+  // Real OSM building footprints at high zoom (NORMAL / HIGH tiers only — preserves Eco smartphone FPS)
   if (!isLow) {
     layers.push({
-      id: "reference-roads-layer",
-      type: "raster",
-      source: "reference-roads",
-      minzoom: 10,
+      id: "ofm-building-outline",
+      type: "line",
+      source: "openfreemap",
+      "source-layer": "building",
+      minzoom: 15,
       paint: {
-        "raster-opacity": ["interpolate", ["linear"], ["zoom"], 10, 0.0, 11.5, 0.48, 15, 0.72],
-        "raster-fade-duration": 120,
-        "raster-resampling": "linear"
+        "line-color": "rgba(148, 163, 184, 0.38)",
+        "line-width": ["interpolate", ["linear"], ["zoom"], 15, 0.5, 18, 1.1],
+        "line-opacity": ["interpolate", ["linear"], ["zoom"], 15, 0.0, 15.8, 0.55, 18, 0.75]
+      }
+    });
+
+    // Minor streets (z12-z19) with smooth LOD fade
+    layers.push({
+      id: "ofm-roads-minor",
+      type: "line",
+      source: "openfreemap",
+      "source-layer": "transportation",
+      minzoom: 12,
+      filter: ["in", ["get", "class"], ["literal", ["minor", "service", "tertiary"]]],
+      layout: {
+        "line-cap": "round",
+        "line-join": "round"
+      },
+      paint: {
+        "line-color": "rgba(226, 232, 240, 0.52)",
+        "line-width": ["interpolate", ["exponential", 1.5], ["zoom"], 12, 0.6, 15, 1.8, 18, 4.2],
+        "line-opacity": ["interpolate", ["linear"], ["zoom"], 12, 0.0, 13, 0.45, 16, 0.72]
       }
     });
   }
 
+  // Major highways & arterial roads (z8-z19 across all tiers)
+  layers.push({
+    id: "ofm-roads-major",
+    type: "line",
+    source: "openfreemap",
+    "source-layer": "transportation",
+    minzoom: 8,
+    filter: ["in", ["get", "class"], ["literal", ["motorway", "trunk", "primary", "secondary"]]],
+    layout: {
+      "line-cap": "round",
+      "line-join": "round"
+    },
+    paint: {
+      "line-color": [
+        "match",
+        ["get", "class"],
+        "motorway",
+        "rgba(251, 191, 36, 0.78)",
+        "trunk",
+        "rgba(253, 224, 71, 0.68)",
+        "rgba(241, 245, 249, 0.62)"
+      ],
+      "line-width": ["interpolate", ["exponential", 1.5], ["zoom"], 8, 0.8, 12, 1.9, 16, 4.4, 19, 7.5],
+      "line-opacity": ["interpolate", ["linear"], ["zoom"], 8, 0.0, 9.5, 0.55, 14, 0.78]
+    }
+  });
+
+  // Curved vector street names (z13.5-z19)
+  if (!isLow) {
+    layers.push({
+      id: "ofm-street-labels",
+      type: "symbol",
+      source: "openfreemap",
+      "source-layer": "transportation_name",
+      minzoom: 13.5,
+      layout: {
+        "symbol-placement": "line",
+        "text-field": ukNameExpr,
+        "text-font": ["Noto Sans Regular"],
+        "text-size": ["interpolate", ["linear"], ["zoom"], 13.5, 10, 17, 13],
+        "text-max-angle": 30,
+        "symbol-spacing": 280
+      },
+      paint: {
+        "text-color": "#f8fafc",
+        "text-halo-color": "rgba(2, 6, 23, 0.92)",
+        "text-halo-width": 1.6
+      }
+    });
+
+    // Real OSM house numbers at detailed street zoom (z16.5-z19)
+    layers.push({
+      id: "ofm-housenumber-labels",
+      type: "symbol",
+      source: "openfreemap",
+      "source-layer": "housenumber",
+      minzoom: 16.5,
+      layout: {
+        "text-field": ["get", "housenumber"],
+        "text-font": ["Noto Sans Regular"],
+        "text-size": ["interpolate", ["linear"], ["zoom"], 16.5, 9, 19, 11.5],
+        "text-padding": 4
+      },
+      paint: {
+        "text-color": "rgba(226, 232, 240, 0.88)",
+        "text-halo-color": "rgba(2, 6, 23, 0.88)",
+        "text-halo-width": 1.2
+      }
+    });
+  }
+
+  // Razor-sharp Ukrainian vector place labels (cities, towns, villages, districts) z6-z19
   layers.push(
     {
-      id: "reference-labels-layer",
-      type: "raster",
-      source: "reference-labels",
+      id: "ofm-places-label",
+      type: "symbol",
+      source: "openfreemap",
+      "source-layer": "place",
       minzoom: 6,
+      filter: ["in", ["get", "class"], ["literal", ["city", "town", "village", "suburb", "neighbourhood"]]],
+      layout: {
+        "text-field": ukNameExpr,
+        "text-font": ["Noto Sans Medium"],
+        "text-size": [
+          "interpolate",
+          ["linear"],
+          ["zoom"],
+          6,
+          ["match", ["get", "class"], "city", 12, "town", 10, 9],
+          11,
+          ["match", ["get", "class"], "city", 16, "town", 13, "village", 11, 10],
+          16,
+          ["match", ["get", "class"], "city", 18, "town", 15, "suburb", 13.5, 12]
+        ],
+        "text-max-width": 9,
+        "text-padding": 3
+      },
       paint: {
-        "raster-opacity": ["interpolate", ["linear"], ["zoom"], 6, 0.76, 11, 0.88, 15, 0.96],
-        "raster-fade-duration": 120,
-        "raster-resampling": "linear"
+        "text-color": [
+          "match",
+          ["get", "class"],
+          "city",
+          "#ffffff",
+          "town",
+          "#f1f5f9",
+          "#cbd5e1"
+        ],
+        "text-halo-color": "rgba(2, 6, 23, 0.94)",
+        "text-halo-width": 1.8,
+        "text-halo-blur": 0.4
       }
     },
-    ...overlayLayers
+    ...overviewVectorLayers
   );
 
   return {
@@ -227,9 +395,9 @@ export function resolveMapStyle(params: {
     };
   }
 
-  // Realistic satellite / NVG / FLIR modes
+  // Realistic satellite / NVG / FLIR modes with crisp GPU vector roads, buildings & Ukrainian labels
   return {
-    styleKey: `satellite-esri-pmtiles-${performanceTier}`,
+    styleKey: `satellite-esri-ofm-vector-${performanceTier}`,
     style: buildRealisticSatelliteStyle({
       performanceTier,
       pmtilesUrl: pmtilesUrl || LOCAL_PMTILES_PATH

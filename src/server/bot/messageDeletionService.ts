@@ -59,6 +59,9 @@ export class MessageDeletionService {
   private localQueue = new Map<string, DeletionJob>();
   private readonly storagePath: string;
   private isProcessing = false;
+  private lastSweepAt: number | null = null;
+  private totalDeleted = 0;
+  private totalErrors = 0;
 
   constructor(customStoragePath?: string) {
     const isVercel = Boolean(process.env.VERCEL);
@@ -158,6 +161,37 @@ export class MessageDeletionService {
           CREATE INDEX IF NOT EXISTS idx_bmdq_chat_dedup ON bot_message_deletion_queue (chat_id, dedup_key) WHERE status = 'pending';
         `);
         this.isPostgresAvailable = true;
+        // Hydrate surviving pending jobs from Neon PostgreSQL into localQueue immediately on startup
+        // so restart recovery restores dedupKey lookup and queue metrics without blind spots.
+        const hydrated = await client.query(
+          `SELECT chat_id as "chatId", message_id as "messageId", sent_at as "sentAt",
+                  delete_at as "deleteAt", created_at as "createdAt", retry_count as "retryCount",
+                  category, dedup_key as "dedupKey", hold_until_clear as "holdUntilClear"
+           FROM bot_message_deletion_queue
+           WHERE status = 'pending'
+           ORDER BY delete_at ASC
+           LIMIT 500`
+        );
+        for (const row of hydrated.rows) {
+          const chatId = Number(row.chatId);
+          const messageId = Number(row.messageId);
+          if (!Number.isFinite(chatId) || !Number.isFinite(messageId)) continue;
+          const key = `${chatId}:${messageId}`;
+          if (!this.localQueue.has(key)) {
+            this.localQueue.set(key, {
+              chatId,
+              messageId,
+              sentAt: row.sentAt ? Number(row.sentAt) : undefined,
+              deleteAt: Number(row.deleteAt),
+              createdAt: Number(row.createdAt || Date.now()),
+              retryCount: Number(row.retryCount || 0),
+              status: "pending",
+              category: (row.category as BotMessageCategory) || "standard",
+              dedupKey: row.dedupKey || undefined,
+              holdUntilClear: Boolean(row.holdUntilClear)
+            });
+          }
+        }
       } finally {
         client.release();
       }
@@ -446,6 +480,11 @@ export class MessageDeletionService {
           }
           if (isNonRetryableTelegramError(errMsg)) {
             success = true;
+          } else if (retryAfterMs !== null) {
+            // Respect Telegram API 429 retry_after cleanly WITHOUT consuming a failure retry slot
+            errorCount++;
+            job.lastError = errMsg;
+            job.deleteAt = now + retryAfterMs + 500;
           } else {
             errorCount++;
             job.retryCount = (job.retryCount || 0) + 1;
@@ -454,7 +493,7 @@ export class MessageDeletionService {
             if (job.retryCount >= RETENTION_POLICY.BOT_MAX_RETRY_COUNT) {
               job.status = "failed";
             } else {
-              job.deleteAt = now + (retryAfterMs ?? 1000 * Math.pow(2, job.retryCount));
+              job.deleteAt = now + 1000 * Math.pow(2, job.retryCount);
             }
           }
         }
@@ -494,6 +533,9 @@ export class MessageDeletionService {
         }
       }
       this.persistLocalStore();
+      this.lastSweepAt = now;
+      this.totalDeleted += deletedCount;
+      this.totalErrors += errorCount;
     } finally {
       this.isProcessing = false;
     }
@@ -583,6 +625,22 @@ export class MessageDeletionService {
   getJob(chatId: number, messageId: number): DeletionJob | undefined {
     return this.localQueue.get(`${chatId}:${messageId}`);
   }
+
+  getQueueDiagnostics(): {
+    pendingLocal: number;
+    postgresAvailable: boolean;
+    lastSweepAt: number | null;
+    totalDeleted: number;
+    totalErrors: number;
+  } {
+    return {
+      pendingLocal: this.getQueueSize(),
+      postgresAvailable: this.isPostgresAvailable,
+      lastSweepAt: this.lastSweepAt,
+      totalDeleted: this.totalDeleted,
+      totalErrors: this.totalErrors
+    };
+  }
 }
 
 export const messageDeletionService = new MessageDeletionService();
@@ -653,6 +711,12 @@ export async function sendBotMessage(
           return { ok: true, messageId: existingMsgId, updatedInPlace: true };
         }
         if (editData.description?.toLowerCase().includes("message is not modified")) {
+          await messageDeletionService.scheduleDeletion(numericChatId, existingMsgId, {
+            ttlMs: options?.ttlMs,
+            category,
+            dedupKey,
+            holdUntilClear
+          });
           return { ok: true, messageId: existingMsgId, updatedInPlace: true };
         }
         // If message was deleted by user, mark old record completed and send a new message below

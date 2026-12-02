@@ -4,8 +4,10 @@ import { describe, expect, it } from "vitest";
 import { PMTiles } from "pmtiles";
 import {
   OPENFREEMAP_DARK_STYLE_URL,
+  OPENFREEMAP_PLANET_TILEJSON_URL,
   buildProtomapsDarkStyle,
   buildRealisticSatelliteStyle,
+  computeAdaptiveMapConfig,
   resolveMapStyle
 } from "../client/lib/mapStyles.js";
 
@@ -23,7 +25,7 @@ describe("Stage 4 — Protomaps / PMTiles Basemap Optimization", () => {
     expect(serialized).toContain("name:uk");
   });
 
-  it("builds a realistic Esri + Protomaps PMTiles satellite style without unofficial Google tiles", () => {
+  it("builds a hybrid Esri + OpenFreeMap GPU vector + Protomaps PMTiles satellite style without unofficial Google tiles", () => {
     const normalStyle = buildRealisticSatelliteStyle({ performanceTier: "NORMAL" });
     const lowStyle = buildRealisticSatelliteStyle({ performanceTier: "LOW" });
     const serialized = JSON.stringify(normalStyle);
@@ -32,15 +34,30 @@ describe("Stage 4 — Protomaps / PMTiles Basemap Optimization", () => {
     expect(serialized).not.toContain("mt1.google.com");
     expect(serialized).toContain("server.arcgisonline.com/ArcGIS/rest/services/World_Imagery");
     expect(serialized).toContain("pmtiles://");
+    expect((normalStyle.sources.openfreemap as any)?.url).toBe(OPENFREEMAP_PLANET_TILEJSON_URL);
+    expect(serialized).toContain("name:uk");
     expect((lowStyle.sources["satellite-tiles"] as any).maxzoom).toBe(15);
     expect((normalStyle.sources["satellite-tiles"] as any).maxzoom).toBe(19);
-    expect((normalStyle.sources["reference-roads"] as any)?.tiles?.[0]).toContain("World_Transportation");
-    expect(lowStyle.sources["reference-roads"]).toBeUndefined();
+    // High-detail building footprints, minor streets & house numbers enabled on NORMAL/HIGH, trimmed on LOW smartphones
+    expect(normalStyle.layers.some((l) => l.id === "ofm-building-outline")).toBe(true);
+    expect(normalStyle.layers.some((l) => l.id === "ofm-roads-minor")).toBe(true);
+    expect(normalStyle.layers.some((l) => l.id === "ofm-housenumber-labels")).toBe(true);
+    expect(lowStyle.layers.some((l) => l.id === "ofm-building-outline")).toBe(false);
+    expect(lowStyle.layers.some((l) => l.id === "ofm-roads-minor")).toBe(false);
+
+    // Adaptive DPR & tile-cache budgets cap smartphone memory cleanly
+    const lowCfg = computeAdaptiveMapConfig("LOW", 3);
+    const normCfg = computeAdaptiveMapConfig("NORMAL", 3);
+    const highCfg = computeAdaptiveMapConfig("HIGH", 3);
+    expect(lowCfg.pixelRatio).toBe(1.25);
+    expect(lowCfg.maxTileCacheSize).toBeLessThan(normCfg.maxTileCacheSize);
+    expect(normCfg.maxTileCacheSize).toBeLessThan(highCfg.maxTileCacheSize);
+    expect(highCfg.pixelRatio).toBe(2.0);
   });
 
   it("switches cleanly between realistic satellite, OpenFreeMap vector, custom PMTiles, and offline local PMTiles", () => {
     const sat = resolveMapStyle({ visionMode: "satellite", performanceTier: "NORMAL" });
-    expect(sat.styleKey).toContain("satellite-esri-pmtiles");
+    expect(sat.styleKey).toContain("satellite-esri-ofm-vector");
 
     const tactical = resolveMapStyle({ visionMode: "tactical", performanceTier: "NORMAL" });
     expect(tactical.style).toBe(OPENFREEMAP_DARK_STYLE_URL);
