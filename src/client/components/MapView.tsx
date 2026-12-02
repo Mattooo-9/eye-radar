@@ -2309,9 +2309,9 @@ export const MapView = memo(({
     currentStyleKeyRef.current = resolvedInitial.styleKey;
 
     const isMobile = typeof window !== "undefined" && window.innerWidth < 600;
-    // Operational Theater Viewport: Comprehensive view encompassing Ukraine and western border buffer
-    const initialCenter: [number, number] = [28.8, 49.2];
-    const initialZoom = isMobile ? 4.9 : 5.4;
+    // Operational Theater Viewport: Frame 100% of Ukraine (Lviv to Kharkiv, Dnipro, Zaporizhzhia, Donetsk & Crimea)
+    const initialCenter: [number, number] = isMobile ? [31.3, 48.55] : [31.2, 48.8];
+    const initialZoom = isMobile ? 4.15 : 5.3;
 
     const adaptiveCfg = computeAdaptiveMapConfig(performanceTier);
     const map = new maplibregl.Map({
@@ -3451,7 +3451,10 @@ export const MapView = memo(({
               ctx.stroke();
               ctx.restore();
             }
-            const angleRad = (item.screenHeadingDeg * Math.PI) / 180;
+            const itemHasDirection =
+              item.type !== "unknown" &&
+              (item.isSensor ? item.speedKmh > 0 || item.screenHeadingDeg !== 0 : item.screenHeadingDeg !== 0);
+            const angleRad = itemHasDirection ? (item.screenHeadingDeg * Math.PI) / 180 : 0;
             const sinA = Math.sin(angleRad);
             const cosA = Math.cos(angleRad);
             // setTransform(a,b,c,d,e,f): rotation matrix * dpr, translation to target
@@ -3467,7 +3470,7 @@ export const MapView = memo(({
               isLowTier: isLowTier,
               confidence: item.confidence,
               timeMs: now,
-              hasDirection: item.speedKmh > 0 || item.screenHeadingDeg !== 0,
+              hasDirection: itemHasDirection,
               isSensor: item.isSensor
             });
             ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
@@ -3505,7 +3508,10 @@ export const MapView = memo(({
               ctx.stroke();
               ctx.restore();
             }
-            const angleRad2 = (item.screenHeadingDeg * Math.PI) / 180;
+            const itemHasDirection2 =
+              item.type !== "unknown" &&
+              (item.isSensor ? item.speedKmh > 0 || item.screenHeadingDeg !== 0 : item.screenHeadingDeg !== 0);
+            const angleRad2 = itemHasDirection2 ? (item.screenHeadingDeg * Math.PI) / 180 : 0;
             const sinB = Math.sin(angleRad2);
             const cosB = Math.cos(angleRad2);
             ctx.setTransform(cosB * ratio, sinB * ratio, -sinB * ratio, cosB * ratio, item.targetX * ratio, item.targetY * ratio);
@@ -3520,7 +3526,7 @@ export const MapView = memo(({
               isLowTier: isLowTier,
               confidence: item.confidence,
               timeMs: now,
-              hasDirection: item.speedKmh > 0 || item.screenHeadingDeg !== 0,
+              hasDirection: itemHasDirection2,
               isSensor: item.isSensor
             });
             ctx.setTransform(ratio, 0, 0, ratio, 0, 0);

@@ -33,12 +33,61 @@ const OBLAST_KEY_TO_UK_TITLE: Record<string, string> = {
   zakarpattia: "Закарпатська область"
 };
 
+const STANDING_OCCUPIED_ALERT_KEYS = new Set([
+  "луганська область",
+  "автономна республіка крим",
+  "севастополь",
+  "м. севастополь"
+]);
+
 function normalizeAlertKey(name: string): string {
   const clean = name.trim().toLowerCase().replace(/\s+/g, " ");
   if (clean === "м. київ" || clean === "київ" || clean === "місто київ") return "м. київ";
+  if (clean === "м. севастополь" || clean === "севастополь") return "севастополь";
   if (clean.startsWith("м. запоріжжя")) return "запорізька область";
   if (clean.startsWith("м. харків")) return "харківська область";
   return clean;
+}
+
+/**
+ * Validates that a mirror's state table is actually updating (not frozen for days/weeks
+ * like alerts.com.ua stuck on 2026-11-07) and filters out stale non-occupied regions (>24h old).
+ */
+export function filterFreshAlertsComUaStates(
+  states: Array<{ id: number; name: string; alert: boolean; changed?: string | null }>,
+  now = Date.now()
+): { mirrorFresh: boolean; activeRegions: AlertRegion[] } {
+  let newestChangedTs = 0;
+  for (const st of states) {
+    const ts = parseChangedTimestamp(st.changed);
+    if (ts && ts > newestChangedTs) newestChangedTs = ts;
+  }
+  // If no state in the entire country changed within the last 72h, the mirror is frozen/dead
+  const mirrorFresh = newestChangedTs > 0 && now - newestChangedTs <= 72 * 3600 * 1000;
+  if (!mirrorFresh) {
+    return { mirrorFresh: false, activeRegions: [] };
+  }
+
+  const activeRegions: AlertRegion[] = [];
+  for (const st of states) {
+    if (!st.alert || !st.name) continue;
+    const key = normalizeAlertKey(st.name);
+    const startedAt = parseChangedTimestamp(st.changed);
+    // Reject stale (> 24h) active alerts on controlled territory (e.g. stuck м. Київ)
+    if (!STANDING_OCCUPIED_ALERT_KEYS.has(key) && (!startedAt || now - startedAt > 24 * 3600 * 1000)) {
+      continue;
+    }
+    activeRegions.push({
+      id: key,
+      name: st.name,
+      active: true,
+      type: st.name.includes("область") ? "oblast" : "city",
+      updatedAt: now,
+      changedAt: st.changed || undefined,
+      startedAt
+    });
+  }
+  return { mirrorFresh: true, activeRegions };
 }
 
 function mergeAlertRegion(target: Map<string, AlertRegion>, incoming: AlertRegion): void {
@@ -115,9 +164,15 @@ export class AlertsInUaSource {
   }
 
   private commitConfirmedAlerts(next: Map<string, AlertRegion>, source: string, now: number): AlertRegion[] {
+    const isStandingOccupied = (id: string, region?: AlertRegion): boolean => {
+      if (STANDING_OCCUPIED_ALERT_KEYS.has(normalizeAlertKey(id))) return true;
+      if (region?.startedAt && now - region.startedAt > 30 * 24 * 3600 * 1000) return true;
+      return false;
+    };
+
     if (this.hasBaseline) {
       for (const [id, region] of next.entries()) {
-        if (!this.lastConfirmedAlerts.has(id)) {
+        if (!this.lastConfirmedAlerts.has(id) && !isStandingOccupied(id, region)) {
           void lifecycleCleanupService.recordOfficialAlertTransition({
             oblast: region.name,
             eventType: "alert_start",
@@ -127,7 +182,7 @@ export class AlertsInUaSource {
         }
       }
       for (const [id, prevRegion] of this.lastConfirmedAlerts.entries()) {
-        if (!next.has(id)) {
+        if (!next.has(id) && !isStandingOccupied(id, prevRegion)) {
           void lifecycleCleanupService.recordOfficialAlertTransition({
             oblast: prevRegion.name,
             eventType: "alert_clear",
@@ -200,15 +255,16 @@ export class AlertsInUaSource {
       }
     }
 
-    // 2. Parallel 3-Mirror Official Siren Consensus Fusion:
-    //    Query ubilling.net.ua + alerts.com.ua + siren.pp.ua SIMULTANEOUSLY and fuse confirmed states.
-    //    Eliminates single-mirror blind spots (e.g. missing м. Київ on ubilling or partial-district drops on alerts.com.ua).
+    // 2. Parallel 2-Mirror Official Siren Consensus Fusion:
+    //    Query live ubilling.net.ua + siren.pp.ua SIMULTANEOUSLY and fuse confirmed states.
+    //    alerts.com.ua is NOT unioned into live consensus because it frequently freezes for weeks
+    //    (e.g. stuck м. Київ from 2026-11-07) — it is strictly kept as a freshness-gated last-resort fallback.
     type MirrorResult = { source: string; regions: AlertRegion[] };
 
     const pollUbilling = async (): Promise<MirrorResult> => {
       const response = await fetch("https://ubilling.net.ua/aerialalerts/", {
         headers: { "User-Agent": "EyeRadar/2.0 (Civil Airspace Awareness)" },
-        signal: AbortSignal.timeout(4500)
+        signal: AbortSignal.timeout(6500)
       });
       if (!response.ok) throw new Error(`ubilling HTTP ${response.status}`);
       const data = (await response.json()) as { states?: Record<string, { alertnow: boolean; changed?: string }> };
@@ -217,7 +273,7 @@ export class AlertsInUaSource {
       for (const [regionName, info] of Object.entries(data.states)) {
         if (info.alertnow) {
           regions.push({
-            id: regionName.toLowerCase(),
+            id: normalizeAlertKey(regionName),
             name: regionName,
             active: true,
             type: regionName.includes("область") ? "oblast" : "city",
@@ -233,34 +289,24 @@ export class AlertsInUaSource {
     const pollAlertsComUa = async (): Promise<MirrorResult> => {
       const response = await fetch("https://alerts.com.ua/api/states", {
         headers: { "User-Agent": "EyeRadar/2.0 (Civil Airspace Awareness)" },
-        signal: AbortSignal.timeout(4500)
+        signal: AbortSignal.timeout(5000)
       });
       if (!response.ok) throw new Error(`alerts.com.ua HTTP ${response.status}`);
       const data = (await response.json()) as {
         states?: Array<{ id: number; name: string; alert: boolean; changed?: string | null }>;
       };
       if (!Array.isArray(data.states) || data.states.length === 0) throw new Error("alerts.com.ua invalid payload");
-      const regions: AlertRegion[] = [];
-      for (const st of data.states) {
-        if (st.alert && st.name) {
-          regions.push({
-            id: st.name.toLowerCase(),
-            name: st.name,
-            active: true,
-            type: st.name.includes("область") ? "oblast" : "city",
-            updatedAt: now,
-            changedAt: st.changed || undefined,
-            startedAt: parseChangedTimestamp(st.changed)
-          });
-        }
+      const checked = filterFreshAlertsComUaStates(data.states, now);
+      if (!checked.mirrorFresh) {
+        throw new Error("alerts.com.ua frozen/stale (>72h without any update)");
       }
-      return { source: "alerts.com.ua", regions };
+      return { source: "alerts.com.ua", regions: checked.activeRegions };
     };
 
     const pollSirenPpUa = async (): Promise<MirrorResult> => {
       const response = await fetch("https://siren.pp.ua/api/v3/alerts", {
         headers: { "User-Agent": "EyeRadar/2.0 (Civil Airspace Awareness)" },
-        signal: AbortSignal.timeout(4500)
+        signal: AbortSignal.timeout(6500)
       });
       if (!response.ok) throw new Error(`siren.pp.ua HTTP ${response.status}`);
       const regionsRaw = (await response.json()) as Array<{
@@ -279,7 +325,7 @@ export class AlertsInUaSource {
 
         if (reg.regionType === "State") {
           regions.push({
-            id: reg.regionName.toLowerCase(),
+            id: normalizeAlertKey(reg.regionName),
             name: reg.regionName,
             active: true,
             type: reg.regionName.includes("область") ? "oblast" : "city",
@@ -297,7 +343,7 @@ export class AlertsInUaSource {
             const parentTitle = place?.oblast ? OBLAST_KEY_TO_UK_TITLE[place.oblast.toLowerCase()] : undefined;
             if (parentTitle) {
               regions.push({
-                id: parentTitle.toLowerCase(),
+                id: normalizeAlertKey(parentTitle),
                 name: parentTitle,
                 active: true,
                 type: "oblast",
@@ -312,7 +358,7 @@ export class AlertsInUaSource {
       return { source: "siren.pp.ua", regions };
     };
 
-    const mirrorResults = await Promise.allSettled([pollUbilling(), pollAlertsComUa(), pollSirenPpUa()]);
+    const mirrorResults = await Promise.allSettled([pollUbilling(), pollSirenPpUa()]);
     const succeededSources: string[] = [];
     const fused = new Map<string, AlertRegion>();
 
@@ -324,6 +370,19 @@ export class AlertsInUaSource {
         }
       } else {
         errors.push(res.reason instanceof Error ? res.reason.message : String(res.reason));
+      }
+    }
+
+    // Emergency fallback ONLY when both primary live mirrors fail (still freshness-gated!)
+    if (succeededSources.length === 0) {
+      try {
+        const emergency = await pollAlertsComUa();
+        succeededSources.push(emergency.source);
+        for (const r of emergency.regions) {
+          mergeAlertRegion(fused, r);
+        }
+      } catch (err) {
+        errors.push(err instanceof Error ? err.message : String(err));
       }
     }
 

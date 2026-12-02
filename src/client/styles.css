@@ -883,8 +883,10 @@ body {
 
 .target-card {
   width: min(480px, 100%);
-  max-height: calc(100dvh - 36px);
+  max-height: calc(100dvh - 52px);
   overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(148, 163, 184, 0.35) transparent;
   -webkit-overflow-scrolling: touch;
   background: rgba(15, 23, 42, 0.98);
   backdrop-filter: blur(24px);
@@ -892,10 +894,21 @@ body {
   border-top-right-radius: 20px;
   border: 1px solid rgba(148, 163, 184, 0.25);
   border-bottom: none;
-  padding: 16px 14px max(20px, calc(env(safe-area-inset-bottom, 0px) + 16px)) 14px;
+  padding: 13px 14px max(16px, calc(env(safe-area-inset-bottom, 0px) + 12px)) 14px;
   box-shadow: 0 -10px 40px rgba(0, 0, 0, 0.75);
   animation: slide-up 0.2s ease-out;
   box-sizing: border-box;
+}
+
+.target-card::-webkit-scrollbar,
+.live-threat-list::-webkit-scrollbar {
+  width: 5px;
+}
+
+.target-card::-webkit-scrollbar-thumb,
+.live-threat-list::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.32);
+  border-radius: 999px;
 }
 
 @media (min-width: 640px) {
@@ -3425,6 +3438,15 @@ body {
   background: rgba(255, 255, 255, 0.05);
 }
 
+.tactical-nav-item:focus:not(:focus-visible) {
+  outline: none;
+}
+
+.tactical-nav-item:focus-visible {
+  outline: 1.5px solid rgba(56, 189, 248, 0.8);
+  outline-offset: 1px;
+}
+
 .tactical-nav-item.active {
   background: rgba(2, 132, 199, 0.25);
   border-color: #38bdf8;
@@ -4927,8 +4949,8 @@ body {
 }
 
 .live-threat-panel {
-  width: min(350px, calc(100vw - 28px));
-  max-height: min(360px, 48vh);
+  width: min(375px, calc(100vw - 24px));
+  max-height: min(430px, 56vh);
   display: flex;
   flex-direction: column;
   background: rgba(7, 13, 26, 0.94);

@@ -6,8 +6,10 @@ import {
   computeWindAdjustedAirspeedMs,
   detectBlanketNationwideSiren,
   getSourcePriorityWeight,
+  isActiveAirThreatBulletin,
   resetSectorPosteriorMemory
 } from "../server/core/realDataClassifier.js";
+import { filterFreshAlertsComUaStates } from "../server/sources/alertsInUa.js";
 
 describe("Real-Data Bayesian Multi-Hypothesis Classifier & Cross-Source Corroboration", () => {
   it("classifies military ADS-B transponders accurately by airframe & callsign role", () => {
@@ -238,5 +240,138 @@ describe("Real-Data Bayesian Multi-Hypothesis Classifier & Cross-Source Corrobor
     expect(nextTickNoBulletin.posteriors[0].id).toBe("strike_uav");
     expect(nextTickNoBulletin.modelName).toContain("тип не підтверджено");
     expect(nextTickNoBulletin.inferredHypothesis).toContain("Ударний БпЛА");
+  });
+
+  it("strictly rejects aftermath, Red Cross, diplomatic & commentary news and prevents cross-city contamination or fabricated speeds/headings", () => {
+    resetSectorPosteriorMemory();
+    const now = Date.now();
+
+    // Real production false-positive headlines that MUST be rejected
+    const bogusHeadlines = [
+      "УЧХ допомагав постраждалим через російську атаку по Запоріжжю",
+      "«Це була наша гордість»: у Києві через російську атаку пошкоджена Національна медична бібліотека",
+      "«Це наша відповідь». Посол Німеччини відреагував на російську атаку біля посольства у Києві",
+      "Ворог сіє жах і терор: Криволап розкрив мету ударів по Києву та пояснив полювання на С-400",
+      "У Києві понад пів сотні постраждалих через удари РФ",
+      "Київ атакують реактивні БпЛА: 10 загиблих, серед них 16-річна дівчина, 59 постраждалих (оновлено)",
+      "Росія знову атакує Київ дронами. Є поранені та загиблі (уточнено)"
+    ];
+    for (const headline of bogusHeadlines) {
+      expect(isActiveAirThreatBulletin(headline), `Should reject: ${headline}`).toBe(false);
+    }
+
+    // Genuine active air-defense dispatches that MUST be accepted
+    expect(isActiveAirThreatBulletin("ПС ЗСУ: швидкісна ракета курсом на Харків")).toBe(true);
+    expect(isActiveAirThreatBulletin("Ударні БпЛА наближаються до Києва")).toBe(true);
+    expect(isActiveAirThreatBulletin("Атака дронів на Київ: працює ППО")).toBe(true);
+
+    // 1. Zaporizhzhia siren + Red Cross article MUST stay unconfirmed, speed=0, no fabricated heading
+    const zaporizhzhia = classifyAirThreatSector({
+      sectorKey: "test-zp-redcross",
+      place: { name: "Zaporizhzhia", nameUk: "Запоріжжя", lat: 47.8388, lon: 35.1396, oblast: "Zaporizhzhia" },
+      regionName: "м. Запоріжжя",
+      regionType: "State",
+      alertType: "AIR",
+      freshestTs: now - 10 * 60_000,
+      now,
+      frontlineDistKm: 32,
+      inwardHeadingDeg: 333,
+      waveHeadingDeg: 333,
+      isBlanketNationwideSiren: false,
+      recentBulletins: [
+        {
+          text: "УЧХ допомагав постраждалим через російську атаку по Запоріжжю",
+          publishedAt: now - 5 * 60_000,
+          lat: 47.8388,
+          lon: 35.1396,
+          targetType: "uav",
+          channel: "gov:Інтерфакс-Україна"
+        }
+      ],
+      thermalHotspots: []
+    });
+    expect(zaporizhzhia.trackType).toBe("unknown");
+    expect(zaporizhzhia.modelName).toContain("тип не підтверджено");
+    expect(zaporizhzhia.animationSpeedMs).toBe(0);
+    expect(zaporizhzhia.hasExplicitHeading).toBe(false);
+    expect(zaporizhzhia.headingDeg).toBeUndefined();
+    expect(zaporizhzhia.provenanceSummary).not.toContain("УЧХ");
+
+    // 2. Synelnykove (55 km away from Zaporizhzhia) MUST NOT be contaminated by an active Zaporizhzhia UAV bulletin
+    const synelnykove = classifyAirThreatSector({
+      sectorKey: "test-synelnykove-radius",
+      place: { name: "Synelnykove", nameUk: "Синельникове", lat: 48.318, lon: 35.512, oblast: "Dnipropetrovsk" },
+      regionName: "Синельниківський район",
+      regionType: "District",
+      alertType: "AIR",
+      freshestTs: now - 5 * 60_000,
+      now,
+      frontlineDistKm: 75,
+      inwardHeadingDeg: 7,
+      waveHeadingDeg: 7,
+      isBlanketNationwideSiren: false,
+      recentBulletins: [
+        {
+          text: "Ударні БпЛА курсом на Запоріжжя: працює ППО",
+          publishedAt: now - 3 * 60_000,
+          lat: 47.8388,
+          lon: 35.1396,
+          targetType: "uav",
+          channel: "gov:Суспільне"
+        }
+      ],
+      thermalHotspots: []
+    });
+    expect(synelnykove.trackType).toBe("unknown");
+    expect(synelnykove.modelName).toContain("тип не підтверджено");
+    expect(synelnykove.animationSpeedMs).toBe(0);
+
+    // 3. Nikopol ARTILLERY alert without KAB bulletin stays honestly "Загроза артобстрілу" (not fabricated КАБ/УМПК)
+    const nikopol = classifyAirThreatSector({
+      sectorKey: "test-nikopol-artillery",
+      place: { name: "Nikopol", nameUk: "Нікополь", lat: 47.572, lon: 34.396, oblast: "Dnipropetrovsk" },
+      regionName: "м. Нікополь",
+      regionType: "Community",
+      alertType: "ARTILLERY",
+      freshestTs: now - 8 * 60_000,
+      now,
+      frontlineDistKm: 8,
+      inwardHeadingDeg: 243,
+      waveHeadingDeg: 243,
+      isBlanketNationwideSiren: false,
+      recentBulletins: [],
+      thermalHotspots: []
+    });
+    expect(nikopol.modelName).toBe("Загроза артобстрілу · Нікополь");
+    expect(nikopol.animationSpeedMs).toBe(0);
+    expect(nikopol.hasExplicitHeading).toBe(false);
+  });
+
+  it("rejects frozen alerts.com.ua mirror (25-day stale м. Київ) and stale non-occupied alerts", () => {
+    const now = Date.parse("2026-12-02T21:00:00.000Z");
+
+    // Exact frozen alerts.com.ua snapshot captured in production on 2026-12-02
+    const frozenMirror = filterFreshAlertsComUaStates(
+      [
+        { id: 16, name: "Луганська область", alert: true, changed: "2026-11-02T03:20:31.578Z" },
+        { id: 25, name: "м. Київ", alert: true, changed: "2026-11-07T06:07:25.993Z" }
+      ],
+      now
+    );
+    expect(frozenMirror.mirrorFresh).toBe(false);
+    expect(frozenMirror.activeRegions).toHaveLength(0);
+
+    // Even when mirror is fresh overall, a >24h stale м. Київ entry is rejected while fresh Sumy is kept
+    const partiallyStale = filterFreshAlertsComUaStates(
+      [
+        { id: 16, name: "Луганська область", alert: true, changed: "2026-11-02T03:20:31.578Z" },
+        { id: 25, name: "м. Київ", alert: true, changed: "2026-11-07T06:07:25.993Z" },
+        { id: 20, name: "Сумська область", alert: true, changed: "2026-12-02T20:30:00.000Z" }
+      ],
+      now
+    );
+    expect(partiallyStale.mirrorFresh).toBe(true);
+    expect(partiallyStale.activeRegions.map((r) => r.name)).toContain("Сумська область");
+    expect(partiallyStale.activeRegions.map((r) => r.name)).not.toContain("м. Київ");
   });
 });

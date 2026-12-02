@@ -316,12 +316,37 @@ export function classifyAerialObject(input: ClassificationInput): Classification
     input.claimedType === "bomb" ||
     input.claimedType === "fpv";
 
+  const isTextOsintGlobal =
+    input.sources.some(
+      (s) => s.includes("osint") || s.startsWith("gov:") || s.startsWith("web:") || s === "manual"
+    ) &&
+    !isMeasuredSpeed &&
+    !isMeasuredAltitude;
+
   if (hasCombatEvidence || isCombatClaimed) {
     // 5A. Cruise Missiles / Ballistics
     if (
       input.claimedType === "munition" ||
       threatEvidenceList.some(e => e.includes("missile") || e.includes("ballistic") || e.includes("cruise"))
     ) {
+      if (isTextOsintGlobal) {
+        const classEv = uniqEv(baseEvidence, threatEvidenceList, "osint_text_classification");
+        return {
+          resolvedType: "munition",
+          resolvedModel: input.modelHint || "Ракетна загроза (зведення)",
+          confidence: Math.min(posConf, 0.88),
+          positionConfidence: posConf,
+          classConfidence: 0.84,
+          classEvidence: classEv,
+          threatEvidence: threatEvidenceList,
+          evidence: classEv,
+          propulsion: "unknown",
+          isMeasuredSpeed: false,
+          isMeasuredAltitude: false,
+          speedKmh,
+          estimatedAltitudeM: alt
+        };
+      }
       if (speedKmh > 1200 || threatEvidenceList.some(e => e.includes("ballistic"))) {
         const classEv = uniqEv(baseEvidence, threatEvidenceList, "hyper_high_velocity_ballistic");
         return {
@@ -369,11 +394,29 @@ export function classifyAerialObject(input: ClassificationInput): Classification
       };
     }
 
-    // 5B. Guided Glide Bombs (KAB / UMPK)
+    // 5B. Guided Glide Bombs / Artillery (KAB / UMPK / Artillery)
     if (
       input.claimedType === "bomb" ||
       threatEvidenceList.some(e => e.includes("kab") || e.includes("glide") || e.includes("umpk"))
     ) {
+      if (isTextOsintGlobal) {
+        const classEv = uniqEv(baseEvidence, threatEvidenceList, "osint_text_classification");
+        return {
+          resolvedType: "bomb",
+          resolvedModel: input.modelHint || "Загроза артобстрілу / КАБ",
+          confidence: Math.min(posConf, 0.86),
+          positionConfidence: posConf,
+          classConfidence: 0.84,
+          classEvidence: classEv,
+          threatEvidence: threatEvidenceList,
+          evidence: classEv,
+          propulsion: "unknown",
+          isMeasuredSpeed: false,
+          isMeasuredAltitude: false,
+          speedKmh,
+          estimatedAltitudeM: alt
+        };
+      }
       const classEv = uniqEv(baseEvidence, threatEvidenceList, "aerodynamic_glide_umpk");
       return {
         resolvedType: "bomb",

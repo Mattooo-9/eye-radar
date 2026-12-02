@@ -233,8 +233,42 @@ export function renderTacticalGlyph(
     ctx.lineTo(0, s * 0.78);
     ctx.stroke();
     ctx.restore();
+  } else if (type === "unknown") {
+    // Non-directional verified district air-raid warning beacon / diamond reticle
+    // (NEVER render an unconfirmed district siren as a pointed directional strike drone!)
+    const pulse = 0.5 + 0.5 * Math.sin(timeMs / 420);
+    const r = s * 0.78;
+
+    // Outer pulsing caution ring
+    ctx.beginPath();
+    ctx.arc(0, 0, r * (1.12 + pulse * 0.16), 0, Math.PI * 2);
+    ctx.strokeStyle = "rgba(250, 204, 21, 0.55)";
+    ctx.lineWidth = 1.25;
+    ctx.stroke();
+
+    // Diamond warning shield (symmetric, zero fake heading implication)
+    ctx.fillStyle = "#f59e0b";
+    ctx.strokeStyle = isSelected ? "#ffffff" : "#451a03";
+    ctx.lineWidth = 1.3;
+    ctx.beginPath();
+    ctx.moveTo(0, -r);
+    ctx.lineTo(r, 0);
+    ctx.lineTo(0, r);
+    ctx.lineTo(-r, 0);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Crisp exclamation mark inside diamond
+    ctx.fillStyle = "#0f172a";
+    ctx.beginPath();
+    ctx.roundRect(-s * 0.09, -r * 0.52, s * 0.18, r * 0.62, 1.5);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(0, r * 0.36, s * 0.11, 0, Math.PI * 2);
+    ctx.fill();
   } else {
-    // Default / UAV: Realistic Shahed-136 / Geran-2 delta-wing strike drone silhouette
+    // Confirmed UAV (Geran / Italmas / Gerber / Recon) delta-wing silhouette
     ctx.fillStyle = color;
     ctx.strokeStyle = isSelected ? "#ffffff" : "#450a0a";
     ctx.lineWidth = 1.15;

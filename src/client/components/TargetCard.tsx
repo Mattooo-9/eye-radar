@@ -129,7 +129,7 @@ export const TargetCard = ({
 
   const hasKnownHeading = isSensor
     ? (Number.isFinite(heading) && speed > 0) || liveDiag?.measuredHeading !== undefined
-    : Number.isFinite(heading) && (speed > 0 || liveDiag?.measuredHeading !== undefined);
+    : liveDiag?.measuredHeading !== undefined || (Number.isFinite(heading) && heading !== 0 && speed > 0);
   const headingDesc = getHeadingVectorDescription(
     liveDiag?.measuredHeading ?? heading,
     hasKnownHeading
@@ -245,7 +245,11 @@ export const TargetCard = ({
           <div className="vector-row">
             <div>
               <span className="vector-text">
-                {isSensor ? headingDesc.forwardSummary : `Орієнтовний напрямок хвилі: ${headingDesc.forwardSummary}`}
+                {isSensor
+                  ? headingDesc.forwardSummary
+                  : hasKnownHeading
+                  ? `Напрямок за зведенням: ${headingDesc.forwardSummary}`
+                  : "Напрямок: Невідомо (офіційна тривога району — курс не вказано)"}
               </span>
               {destinationPrediction && (
                 <div className="destination-predicted">

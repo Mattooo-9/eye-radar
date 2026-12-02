@@ -186,11 +186,16 @@ export class TrackManager {
         t.id.startsWith("osint-") ||
         t.id.startsWith("citizen-") ||
         t.evidenceFamilies?.includes("osint");
+      const missingProdProvenance =
+        process.env.NODE_ENV !== "test" &&
+        (!Array.isArray(t.provenanceChain) || t.provenanceChain.length === 0);
       if (
         trackAgeMs > 90_000 ||
         t.isDegraded ||
         hasTelegramProvenance ||
         t.id.startsWith("osint-dsns-") ||
+        t.id.startsWith("osint-consensus-") ||
+        missingProdProvenance ||
         t.model === "Civilian Aircraft" ||
         (typeof t.model === "string" && t.model.includes("аномальний стрибок РЕБ")) ||
         (!isInsideUkraineGeo(t.lat, t.lon) && (isRestoredOsint || getDistanceToUkraineBorderKm(t.lat, t.lon) > 200))
@@ -253,6 +258,29 @@ export class TrackManager {
     if (process.env.NODE_ENV !== "test" && (observation.isSynthetic || observation.source === "simulation" || Boolean(observation.meta?.isSynthetic))) {
       productionObservability.recordObservationRejected("synthetic_observation", 1);
       return null;
+    }
+
+    // Mandatory Provenance Verification Gate (Production):
+    // Reject any non-synthetic production observation without an identifiable origin source;
+    // textual OSINT records must carry an explicit primary-source provenance string.
+    const rawSourceId =
+      (typeof observation.meta?.source_id === "string" ? observation.meta.source_id.trim() : "") ||
+      (typeof observation.source === "string" ? observation.source.trim() : "");
+    if (process.env.NODE_ENV !== "test") {
+      if (!rawSourceId || rawSourceId === "unknown") {
+        productionObservability.recordObservationRejected("missing_provenance_source", 1);
+        return null;
+      }
+      const isOsintSource =
+        observation.source === "osint" ||
+        observation.meta?.source_family === "osint" ||
+        rawSourceId.startsWith("gov:") ||
+        rawSourceId.startsWith("web:");
+      const provText = typeof observation.meta?.provenance === "string" ? observation.meta.provenance.trim() : "";
+      if (isOsintSource && provText.length < 8) {
+        productionObservability.recordObservationRejected("missing_osint_provenance", 1);
+        return null;
+      }
     }
 
     // Evidence Gating: ensure observation evidence types are allowed by source capabilities
@@ -388,6 +416,16 @@ export class TrackManager {
       sourceFamily = observation.meta.source_family as SourceFamily;
     }
 
+    const splitEvidenceTokens = (raw: unknown): string[] => {
+      if (typeof raw === "string") {
+        return raw.split(/;\s*/).map((s) => s.trim()).filter(Boolean);
+      }
+      if (Array.isArray(raw)) {
+        return raw.flatMap((item) => (typeof item === "string" ? item.split(/;\s*/).map((s) => s.trim()).filter(Boolean) : []));
+      }
+      return [];
+    };
+
     const timeConf = typeof (observation.meta as any)?.time_confidence === "number" ? ((observation.meta as any).time_confidence as number) : 1.0;
     const provenanceEntry: ProvenanceRecord = {
       source: typeof observation.meta?.source_id === "string" ? observation.meta.source_id : observation.source,
@@ -397,7 +435,7 @@ export class TrackManager {
       processedAt: now,
       latencyMs: Math.max(0, now - observation.timestamp),
       confidence: Math.round(observation.confidence * (0.8 + 0.2 * timeConf) * 100) / 100,
-      evidence: typeof observation.meta?.evidence === "string" ? [observation.meta.evidence] : [],
+      evidence: splitEvidenceTokens(observation.meta?.evidence),
       provenanceStr: typeof observation.meta?.provenance === "string" ? observation.meta.provenance : undefined,
       isSynthetic
     };
@@ -416,22 +454,23 @@ export class TrackManager {
           : 45;
       const effectiveHeading = observation.heading ?? (isTextReport ? 0 : (imm.headingDeg || 0));
 
-      const rawThreat = (observation.meta as any)?.threatEvidence ?? observation.threatEvidence;
-      const obsThreatEvidence: string[] = typeof rawThreat === "string"
-        ? [rawThreat]
-        : Array.isArray(rawThreat)
-        ? rawThreat
-        : [];
-      const rawEv = (observation.meta as any)?.evidence ?? (observation as any).evidence;
-      if (typeof rawEv === "string" && (
-        rawEv.startsWith("acoustic_") ||
-        rawEv.startsWith("optical_") ||
-        rawEv.startsWith("radar_") ||
-        rawEv.startsWith("threat_") ||
-        rawEv.includes("osint") ||
-        rawEv.includes("air_force")
-      )) {
-        obsThreatEvidence.push(rawEv);
+      const obsThreatEvidence: string[] = splitEvidenceTokens(
+        (observation.meta as any)?.threatEvidence ?? observation.threatEvidence
+      );
+      const obsEvidenceList: string[] = splitEvidenceTokens(
+        (observation.meta as any)?.evidence ?? (observation as any).evidence
+      );
+      for (const tok of obsEvidenceList) {
+        if (
+          tok.startsWith("acoustic_") ||
+          tok.startsWith("optical_") ||
+          tok.startsWith("radar_") ||
+          tok.startsWith("threat_") ||
+          tok.includes("osint") ||
+          tok.includes("air_force")
+        ) {
+          obsThreatEvidence.push(tok);
+        }
       }
 
       const dataCategory = isTextReport ? "osint_message" as const : "sensor_observation" as const;
@@ -446,7 +485,7 @@ export class TrackManager {
         modelHint: typeof observation.meta?.model === "string" ? observation.meta.model : undefined,
         callsign: typeof observation.meta?.callsign === "string" ? observation.meta.callsign : undefined,
         sources: [observation.source],
-        evidence: typeof observation.meta?.evidence === "string" ? [observation.meta.evidence] : undefined,
+        evidence: obsEvidenceList.length > 0 ? obsEvidenceList : undefined,
         threatEvidence: obsThreatEvidence,
         isSynthetic,
         positionConfidence: observation.confidence,
@@ -576,7 +615,7 @@ export class TrackManager {
       ? previous.speed
       : (observation.speed ?? (derivedSpeed > 10 && derivedSpeed < 1100 ? derivedSpeed : (imm.speedMs || previous.speed)));
     const updatedHeading = isTextReportUpdate
-      ? (observation.heading ?? previous.measuredHeading ?? previous.heading ?? 0)
+      ? (observation.heading ?? 0)
       : (isImpossibleJump ? previous.heading : (observation.heading ?? derivedHeading));
 
     const mergedSources = new Set([...previous.sources, observation.source]);
@@ -621,22 +660,23 @@ export class TrackManager {
       updatedUncertainty = imm.uncertaintyRadiusMeters;
     }
 
-    const rawThreat = (observation.meta as any)?.threatEvidence ?? observation.threatEvidence;
-    const obsThreatEvidence: string[] = typeof rawThreat === "string"
-      ? [rawThreat]
-      : Array.isArray(rawThreat)
-      ? rawThreat
-      : [];
-    const rawEv = (observation.meta as any)?.evidence ?? (observation as any).evidence;
-    if (typeof rawEv === "string" && (
-      rawEv.startsWith("acoustic_") ||
-      rawEv.startsWith("optical_") ||
-      rawEv.startsWith("radar_") ||
-      rawEv.startsWith("threat_") ||
-      rawEv.includes("osint") ||
-      rawEv.includes("air_force")
-    )) {
-      obsThreatEvidence.push(rawEv);
+    const obsThreatEvidence: string[] = splitEvidenceTokens(
+      (observation.meta as any)?.threatEvidence ?? observation.threatEvidence
+    );
+    const obsEvTokens: string[] = splitEvidenceTokens(
+      (observation.meta as any)?.evidence ?? (observation as any).evidence
+    );
+    for (const tok of obsEvTokens) {
+      if (
+        tok.startsWith("acoustic_") ||
+        tok.startsWith("optical_") ||
+        tok.startsWith("radar_") ||
+        tok.startsWith("threat_") ||
+        tok.includes("osint") ||
+        tok.includes("air_force")
+      ) {
+        obsThreatEvidence.push(tok);
+      }
     }
 
     const mergedThreatEvidence = Array.from(
@@ -649,7 +689,7 @@ export class TrackManager {
     const isMeasuredSpeedUpdate = observation.meta?.speedIsMeasured !== false && !isTextReportUpdate;
 
     const classification = classifyAerialObject({
-      claimedType: observation.type !== "unknown" ? observation.type : previous.type,
+      claimedType: observation.type !== "unknown" ? observation.type : (isTextReportUpdate ? "unknown" : previous.type),
       speedMs: updatedSpeed,
       measuredSpeed: isMeasuredSpeedUpdate ? (observation.speed ?? previous.measuredSpeed) : undefined,
       altitudeM: isTextReportUpdate ? observation.altitude : (observation.altitude ?? previous.altitude),
@@ -658,8 +698,8 @@ export class TrackManager {
       modelHint: typeof observation.meta?.model === "string" ? observation.meta.model : previous.model,
       callsign: typeof observation.meta?.callsign === "string" ? observation.meta.callsign : previous.callsign,
       sources: Array.from(mergedSources),
-      evidence: previous.evidence,
-      threatEvidence: mergedThreatEvidence,
+      evidence: isTextReportUpdate ? obsEvTokens : previous.evidence,
+      threatEvidence: isTextReportUpdate ? obsThreatEvidence : mergedThreatEvidence,
       isSynthetic: previous.isSynthetic || isSynthetic,
       positionConfidence: updatedConfidence,
       isCorroborated: isMultiFamily || previous.isSynthetic || isSynthetic
@@ -712,7 +752,7 @@ export class TrackManager {
       measuredAltitude: classification.isMeasuredAltitude ? (observation.altitude ?? previous.measuredAltitude) : undefined,
       measuredLat: observation.lat,
       measuredLon: observation.lon,
-      measuredHeading: observation.heading ?? previous.measuredHeading,
+      measuredHeading: isTextReportUpdate ? observation.heading : (observation.heading ?? previous.measuredHeading),
       measuredHistory: updatedHistory,
       evidence: classification.evidence,
       evidenceFamilies: Array.from(mergedFamilies),

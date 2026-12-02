@@ -1,5 +1,5 @@
 import { createUnifiedObservation, type UnifiedObservation } from "../domain/unifiedObservation.js";
-import { destinationPoint, haversineMeters } from "../domain/geo.js";
+import { haversineMeters } from "../domain/geo.js";
 import type { TrackType } from "../domain/types.js";
 import {
   parseOsintBulletin,
@@ -20,9 +20,12 @@ import { query, getPool } from "../db/pool.js";
 import {
   classifyAirThreatSector,
   detectBlanketNationwideSiren,
+  isActiveAirThreatBulletin,
   type CorroboratingBulletin,
   type ThermalCorroborationPoint
 } from "../core/realDataClassifier.js";
+
+export { isActiveAirThreatBulletin };
 
 interface NonTelegramWebFeed {
   id: string;
@@ -57,8 +60,8 @@ const OFFICIAL_WEB_RSS_FEEDS: NonTelegramWebFeed[] = [
     url: "https://espreso.tv/rss"
   },
   {
-    id: "gov:Повітряні Сили (24)",
-    label: "Зведення ПС ЗСУ (Веб-хроніка)",
+    id: "web:24 Канал",
+    label: "24 Канал (Новини)",
     url: "https://24tv.ua/rss/all.xml"
   },
   {
@@ -210,6 +213,8 @@ function computeEmpiricalWaveVector(
 
   for (const prev of allDistricts) {
     if (prev === current) continue;
+    // Never correlate mismatched alert categories (e.g. Zaporizhzhia AIR siren vs Nikopol ARTILLERY alert)
+    if (prev.alertType !== "AIR" || current.alertType !== "AIR") continue;
     const dtSec = (current.freshestTs - prev.freshestTs) / 1000;
     if (dtSec < 120 || dtSec > 45 * 60) continue; // 2 min .. 45 min wave progression window
 
@@ -261,32 +266,6 @@ function computeEmpiricalWaveVector(
     headingDeg: inwardHeading,
     speedMs: defaultSpeedMs
   };
-}
-
-/**
- * Moves a target smoothly along its observed vector strictly WITHIN the actual alerted district
- * (-4.5 km approach to +5.5 km across the alerted settlement — max 5.5 km from anchor, ZERO 36 km
- * cross-district drift or teleportation into unalerted towns).
- */
-function propagateWithinAlertedDistrict(
-  anchorLat: number,
-  anchorLon: number,
-  headingDeg: number,
-  speedMs: number,
-  elapsedSec: number
-): { lat: number; lon: number } {
-  const spanM = 10_000; // -4.5 km .. +5.5 km strictly inside the alerted district
-  const rawProgressM = (Math.max(0, elapsedSec) * Math.min(speedMs, 75)) % spanM;
-  const offsetM = rawProgressM - 4_500;
-  const candidate = destinationPoint(anchorLat, anchorLon, headingDeg, offsetM);
-  if (isControlledUkraineLocation(candidate.lat, candidate.lon)) {
-    return candidate;
-  }
-  const forwardOnly = destinationPoint(anchorLat, anchorLon, headingDeg, 500 + rawProgressM * 0.45);
-  if (isControlledUkraineLocation(forwardOnly.lat, forwardOnly.lon)) {
-    return forwardOnly;
-  }
-  return { lat: anchorLat, lon: anchorLon };
 }
 
 function decodeXmlEntities(raw: string): string {
@@ -389,21 +368,51 @@ export class PublicOsintFeedSource {
   }
 
   /**
-   * Purges any legacy Telegram-sourced bulletins from Neon PostgreSQL on startup
-   * and loads only non-Telegram web/departmental bulletins.
+   * Purges any legacy Telegram-sourced bulletins, mislabeled RSS feeds, aftermath/non-threat news,
+   * and stale mirror-flapping alert history from Neon PostgreSQL on startup,
+   * then loads only strictly validated active air-defense bulletins.
    */
   async hydrateFromDb(): Promise<number> {
     try {
       const pool = getPool();
       if (pool) {
+        // 1. Purge Telegram-sourced and mislabeled 24tv rows
         await query(
           `DELETE FROM osint_bulletins
-           WHERE channel NOT LIKE 'gov:%' AND channel NOT LIKE 'web:%'`
+           WHERE (channel NOT LIKE 'gov:%' AND channel NOT LIKE 'web:%')
+              OR channel = 'gov:Повітряні Сили (24)'`
         );
+        // 2. Purge accumulated aftermath / humanitarian / diplomatic / commentary news from osint_bulletins
+        await query(
+          `DELETE FROM osint_bulletins
+           WHERE text ~* '(учх|червон[а-яіїєґ]* хрест|постраждал|загиб|поранен|пошкоджен|зруйнован|посол|криволап|гордість|бібліотек|відреагував|розкрив|наслідк|через.*атак|через.*удар|внаслідок|унаслідок|оновлено|уточнено|— головне|\\(відео\\)|хвиля запоріжжя)'`
+        );
+        // 3. Purge bogus flapping standing-occupied entries & frozen alerts.com.ua Kyiv entries from official_alert_history
+        await query(
+          `DELETE FROM official_alert_history
+           WHERE lower(oblast) IN ('севастополь', 'м. севастополь', 'автономна республіка крим', 'луганська область')
+              OR (source LIKE '%alerts.com.ua%' AND lower(oblast) LIKE '%київ%')`
+        );
+        // 4. Purge polluted historical snapshots / checkpoints referencing phantom osint-consensus-kyiv or Red Cross aftermath
+        await query(
+          `DELETE FROM track_history_snapshots
+           WHERE tracks_json::text LIKE '%osint-consensus-kyiv%'
+              OR tracks_json::text LIKE '%УЧХ допомагав%'`
+        ).catch(() => {});
       }
       intelligenceStore.clearMemoryBulletins();
       const persisted = await intelligenceStore.loadRecentBulletins(60 * 60 * 1000);
-      return persisted.filter((p) => p.channel.startsWith("gov:") || p.channel.startsWith("web:")).length;
+      // Filter memory cache strictly to valid active air-defense/siren records
+      const clean = persisted.filter(
+        (p) =>
+          (p.channel.startsWith("gov:") || p.channel.startsWith("web:")) &&
+          (p.channel.includes("тривоги районів") || isActiveAirThreatBulletin(p.text))
+      );
+      intelligenceStore.clearMemoryBulletins();
+      if (clean.length > 0) {
+        await intelligenceStore.saveBulletins(clean);
+      }
+      return clean.length;
     } catch {
       return 0;
     }
@@ -683,6 +692,7 @@ export class PublicOsintFeedSource {
 
             const classified = classifyAirThreatSector({
               sectorKey: objectId,
+              sourceOrigin: "ukrainealarm_v3",
               place,
               regionName: reg.regionName,
               regionType: reg.regionType,
@@ -701,16 +711,9 @@ export class PublicOsintFeedSource {
               windVector: this.getWindAt(place.lat, place.lon)
             });
 
-            const elapsedSec = Math.max(0, (now - freshestTs) / 1000);
-            const movedPos = propagateWithinAlertedDistrict(
-              place.lat,
-              place.lon,
-              classified.headingDeg,
-              classified.animationSpeedMs,
-              elapsedSec
-            );
-            const liveLat = movedPos.lat;
-            const liveLon = movedPos.lon;
+            // Stationary verified district anchor (AGENTS.md: speed=0, ZERO fake coordinate drift)
+            const liveLat = place.lat;
+            const liveLon = place.lon;
 
             toPersist.push({
               postRef,
@@ -735,8 +738,8 @@ export class PublicOsintFeedSource {
               received_at: now,
               lat: liveLat,
               lon: liveLon,
-              heading: classified.headingDeg,
-              speed: classified.animationSpeedMs,
+              heading: classified.hasExplicitHeading ? classified.headingDeg : undefined,
+              speed: 0,
               altitude: undefined,
               object_type: classified.trackType,
               model: classified.modelName,
@@ -841,8 +844,8 @@ export class PublicOsintFeedSource {
             received_at: now,
             lat: place.lat,
             lon: place.lon,
-            heading: classified.headingDeg,
-            speed: classified.animationSpeedMs,
+            heading: classified.hasExplicitHeading ? classified.headingDeg : undefined,
+            speed: 0,
             altitude: undefined,
             object_type: classified.trackType,
             model: classified.modelName,
@@ -871,10 +874,12 @@ export class PublicOsintFeedSource {
     }
 
     // 2.2 Multi-Source Consensus Cluster Promotion:
-    //     When >= 2 distinct independent Ukrainian agencies/newsrooms report an active aerial threat for the same city
-    //     within 25 min inside a currently alarmed oblast (e.g. м. Київ), and no UkraineAlarm district sits within 20 km,
-    //     promote a corroborated multi-source sector so the map never misses a confirmed urban attack!
-    const freshBulletins = this.recentCorroboratingBulletins.filter((b) => now - b.publishedAt <= 25 * 60 * 1000);
+    //     STRICT GATE: Only promote when >= 2 distinct independent agencies report a GENUINELY ACTIVE
+    //     in-flight threat (`isActiveAirThreatBulletin`) within 20 min inside a currently alarmed oblast,
+    //     AND no UkraineAlarm district already covers within 20 km.
+    const freshBulletins = this.recentCorroboratingBulletins.filter(
+      (b) => now - b.publishedAt <= 20 * 60 * 1000 && isActiveAirThreatBulletin(b.text)
+    );
     const clustersByCity = new Map<string, { place: GeoPoint; items: CorroboratingBulletin[]; channels: Set<string> }>();
     for (const b of freshBulletins) {
       const matchedCity = findCityInText(b.text);
@@ -916,6 +921,7 @@ export class PublicOsintFeedSource {
 
       const classified = classifyAirThreatSector({
         sectorKey: objectId,
+        sourceOrigin: "multi_source_rss_consensus",
         place: cluster.place,
         regionName: cluster.place.nameUk,
         regionType: "State",
@@ -944,8 +950,8 @@ export class PublicOsintFeedSource {
           received_at: now,
           lat: cluster.place.lat,
           lon: cluster.place.lon,
-          heading: classified.headingDeg,
-          speed: classified.animationSpeedMs,
+          heading: classified.hasExplicitHeading ? classified.headingDeg : undefined,
+          speed: 0,
           altitude: undefined,
           object_type: classified.trackType,
           model: classified.modelName,
@@ -961,10 +967,10 @@ export class PublicOsintFeedSource {
       );
     }
 
-    // 2.5 Emit active Air Force trajectory dispatches ONLY when genuinely fresh (<= 25 min) AND inside a currently alarmed oblast
-    // Never overwrite/delete real active UkraineAlarm v3 district alerts!
+    // 2.5 Emit active trajectory dispatches ONLY when genuinely fresh (<= 20 min), passing strict active-threat filter,
+    // AND inside a currently alarmed oblast — anchored strictly at reported settlement (speed=0, zero fake drift).
     this.cachedChronologyDispatches = this.cachedChronologyDispatches.filter(
-      (d) => now - d.publishedAt <= 25 * 60 * 1000
+      (d) => now - d.publishedAt <= 20 * 60 * 1000 && isActiveAirThreatBulletin(d.text)
     );
     for (let dIdx = 0; dIdx < this.cachedChronologyDispatches.length; dIdx++) {
       const disp = this.cachedChronologyDispatches[dIdx];
@@ -982,17 +988,13 @@ export class PublicOsintFeedSource {
             haversineMeters(obs.lat, obs.lon, existingU.lat, existingU.lon) < 28_000
         );
         if (alreadyCoveredByDistrict) continue;
-        const isReactive = /реактив/i.test(disp.text);
-        const speedMs = obs.type === "munition" ? 210 : obs.type === "bomb" ? 140 : isReactive ? 95 : 48;
-        const headDeg = computeInwardThreatHeading(obs.lat, obs.lon, obs.heading);
-        const elapsedChronSec = Math.max(0, (now - disp.publishedAt) / 1000);
-        const moved = propagateWithinAlertedDistrict(obs.lat, obs.lon, headDeg, speedMs, elapsedChronSec);
-        const liveLat = moved.lat;
-        const liveLon = moved.lon;
+        const liveLat = obs.lat;
+        const liveLon = obs.lon;
+        const explicitHeading = typeof obs.heading === "number" && Number.isFinite(obs.heading) ? Math.round(obs.heading) : undefined;
         const modelStr =
           typeof obs.meta?.model === "string"
             ? `${obs.meta.model}${obs.meta?.cityName ? ` · ${obs.meta.cityName}` : ""}`
-            : "Ударний БпЛА";
+            : "Повітряна ціль (зведення)";
         const objId = `${obs.id}-chron-${dIdx}`;
         const postRef = `gov-ps-chron-${dIdx}-${Math.floor(disp.publishedAt / 60000)}`;
 
@@ -1021,19 +1023,19 @@ export class PublicOsintFeedSource {
             received_at: now,
             lat: liveLat,
             lon: liveLon,
-            heading: headDeg,
-            speed: speedMs,
+            heading: explicitHeading,
+            speed: 0,
             altitude: undefined,
             object_type: obs.type,
             model: modelStr,
-            callsign: "ПС ЗСУ",
+            callsign: "Зведення ППО",
             measurement_accuracy: 4200,
-            source_quality: 0.94,
-            confidence: 0.90,
+            source_quality: 0.90,
+            confidence: 0.84,
             isSynthetic: false,
             evidence: ["official_air_force_bulletin", "air_defense_osint"],
             threatEvidence: ["official_air_force_bulletin", "air_defense_osint"],
-            provenance: `Повітряні Сили ЗСУ (веб-зведення): «${disp.text.slice(0, 140)} · Курс ${headDeg}°»`
+            provenance: `Оперативне зведення ППО: «${disp.text.slice(0, 140)}»${explicitHeading !== undefined ? ` · Напрямок: ${explicitHeading}°` : ""}`
           })
         );
       }
@@ -1178,39 +1180,18 @@ export class PublicOsintFeedSource {
 
             const title = decodeXmlEntities(rawTitle);
             if (!title || title.length < 10) continue;
-            if (!/тривог|бпла|шахед|геран|гербер|ракет|каб|умпк|вибух|ппо|повітрян|обстріл|дрон|атак|удар/i.test(title)) {
-              continue;
-            }
 
             const pubTs = Date.parse(decodeXmlEntities(rawPubDate));
             if (!Number.isFinite(pubTs)) continue;
             const effectiveTs = pubTs;
             if (now - effectiveTs > 12 * 3600 * 1000) continue;
 
-            // Extract ONLY genuinely fresh (<= 25 min, verified RSS <pubDate>) active trajectory dispatches
-            if (
-              now - effectiveTs >= 0 &&
-              now - effectiveTs <= 25 * 60 * 1000 &&
-              /бпла|шахед|геран|ракет|каб|швидкісн|курсом на|напрямку|летять на|прямує на|прямують на/i.test(title) &&
-              !/вночі|минулої ночі|вчора|підсумк|збили \d+|відбій/i.test(title)
-            ) {
-              const alreadyCached = this.cachedChronologyDispatches.some((d) => d.text === title);
-              if (!alreadyCached) {
-                this.cachedChronologyDispatches.unshift({
-                  text: title,
-                  publishedAt: effectiveTs
-                });
-                this.cachedChronologyDispatches = this.cachedChronologyDispatches
-                  .filter((d) => now - d.publishedAt <= 25 * 60 * 1000)
-                  .slice(0, 8);
-              }
-            }
-
             const cleanRef = `rss-${feed.id}-${decodeXmlEntities(rawGuid)
               .replace(/[^a-zA-Z0-9_-]/g, "")
               .slice(-36)}`;
 
-            if (!this.seenImpactRefs.has(cleanRef)) {
+            // Still extract verified impact / interception events from fresh news wires
+            if (!this.seenImpactRefs.has(cleanRef) && now - effectiveTs <= 90 * 60 * 1000) {
               const impact = parseOsintImpact(title, effectiveTs);
               if (impact) {
                 this.seenImpactRefs.add(cleanRef);
@@ -1222,41 +1203,77 @@ export class PublicOsintFeedSource {
               }
             }
 
+            // STRICT ACTIVE-THREAT PROVENANCE GATE:
+            // Only genuinely active in-flight aerial threat / active air-defense headlines may enter
+            // corroboration, trajectory dispatches, or the live air-defense feed.
+            // Strictly excludes Red Cross aid, aftermath/casualty recaps, diplomatic reactions & interviews!
+            if (!isActiveAirThreatBulletin(title)) {
+              continue;
+            }
+
+            const ageMs = now - effectiveTs;
+            if (ageMs < -60_000 || ageMs > 25 * 60 * 1000) {
+              continue;
+            }
+
+            // Extract ONLY genuinely fresh (<= 20 min) active trajectory dispatches
+            if (
+              ageMs <= 20 * 60 * 1000 &&
+              /курсом на|напрямку|летять|летить|прямує|прямують|швидкісн/i.test(title)
+            ) {
+              const alreadyCached = this.cachedChronologyDispatches.some((d) => d.text === title);
+              if (!alreadyCached) {
+                this.cachedChronologyDispatches.unshift({
+                  text: title,
+                  publishedAt: effectiveTs
+                });
+                this.cachedChronologyDispatches = this.cachedChronologyDispatches
+                  .filter((d) => now - d.publishedAt <= 20 * 60 * 1000)
+                  .slice(0, 8);
+              }
+            }
+
             const place = findCityInText(title);
             if (place && isInsideUkraineGeo(place.lat, place.lon)) {
               matchedFeedRecords += 1;
-              const rssTargetType: TrackType = /ракет|баліст|іскандер|кинджал|калібр/i.test(title)
+              const rssTargetType: TrackType = /ракет|баліст|іскандер|кинджал|калібр|міг-31|х-101|х-59|х-69/i.test(title)
                 ? "munition"
-                : /каб|умпк|авіабомб/i.test(title)
+                : /каб|умпк|авіабомб|фаб/i.test(title)
                 ? "bomb"
-                : "uav";
-              const rssModel = /ракет|баліст/i.test(title)
-                ? "Ракетна загроза"
-                : /каб|умпк|авіабомб/i.test(title)
-                ? "КАБ / УМПК"
-                : "Повітряна атака / БпЛА";
+                : /бпла|дрон|шахед|геран|гербер|пароді|італмас|реактив|zala|supercam|орлан|молнія/i.test(title)
+                ? "uav"
+                : "unknown";
+              if (rssTargetType === "unknown") continue;
 
-              if (now - effectiveTs <= 45 * 60 * 1000 && !/вночі|минулої ночі|вчора|підсумк|відбій/i.test(title)) {
-                const parsedRss = parseOsintBulletin(title, effectiveTs, now)[0];
-                const dedupKey = `${feed.id}:${place.nameUk}:${title.slice(0, 48)}`;
-                const exists = this.recentCorroboratingBulletins.some(
-                  (b) => `${b.channel}:${b.text.slice(0, 48)}` === `${feed.id}:${title.slice(0, 48)}`
-                );
-                if (!exists && dedupKey.length > 0) {
-                  this.recentCorroboratingBulletins.unshift({
-                    text: title.slice(0, 220),
-                    publishedAt: effectiveTs,
-                    lat: place.lat,
-                    lon: place.lon,
-                    targetType: parsedRss?.observation.type ?? rssTargetType,
-                    model: (parsedRss?.observation.meta?.model as string) || rssModel,
-                    heading: parsedRss?.observation.heading,
-                    channel: feed.id
-                  });
-                  this.recentCorroboratingBulletins = this.recentCorroboratingBulletins
-                    .filter((b) => now - b.publishedAt <= 45 * 60 * 1000)
-                    .slice(0, 48);
-                }
+              const rssModel =
+                rssTargetType === "munition"
+                  ? "Ракетна загроза"
+                  : rssTargetType === "bomb"
+                  ? "КАБ / УМПК"
+                  : /реактив/i.test(title)
+                  ? "Реактивний БпЛА"
+                  : /гербер|пароді|імітат|розвід|zala|supercam|орлан/i.test(title)
+                  ? "БпЛА-імітатор / розвідник"
+                  : "Активний БпЛА (зведення)";
+
+              const parsedRss = parseOsintBulletin(title, effectiveTs, now)[0];
+              const exists = this.recentCorroboratingBulletins.some(
+                (b) => `${b.channel}:${b.text.slice(0, 48)}` === `${feed.id}:${title.slice(0, 48)}`
+              );
+              if (!exists) {
+                this.recentCorroboratingBulletins.unshift({
+                  text: title.slice(0, 220),
+                  publishedAt: effectiveTs,
+                  lat: place.lat,
+                  lon: place.lon,
+                  targetType: parsedRss?.observation.type && parsedRss.observation.type !== "unknown" ? parsedRss.observation.type : rssTargetType,
+                  model: (parsedRss?.observation.meta?.model as string) || rssModel,
+                  heading: parsedRss?.observation.heading,
+                  channel: feed.id
+                });
+                this.recentCorroboratingBulletins = this.recentCorroboratingBulletins
+                  .filter((b) => now - b.publishedAt <= 25 * 60 * 1000)
+                  .slice(0, 48);
               }
 
               rssPersist.push({

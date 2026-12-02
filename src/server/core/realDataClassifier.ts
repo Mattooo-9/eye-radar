@@ -163,8 +163,34 @@ export interface ThermalCorroborationPoint {
   confidence: number;
 }
 
+const RETROSPECTIVE_OR_NON_THREAT_RE =
+  /постраждал|загиб|поранен|травмован|жертв|завал|допомага|допомог|учх|червон[а-яіїєґ]*\s+хрест|волонтер|благодійн|евакуац|рятувальн|пошкоджен|зруйнован|понівечен|вибит|ліквід|відновл|збитк|наслідк|через\s+[^.,;]{0,40}(?:атак|удар)|внаслідок|унаслідок|після\s+(?:атак|удар)|на\s+місц[яі][а-яіїєґ]*\s+атак|посол|відреагував|розкрив|пояснив|заявив|заявила|розповів|розповіла|прокоментував|попередив|відповість|гордість|бібліотек|музе|театр|посольств|дипустанов|криволап|експерт|аналітик|\(відео\)|\(фото\)|—\s*головне|\(оновлено\)|\(уточнено\)|вночі|минулої|вчора|підсумк|відбій|збили\s+\d+|знищили\s+\d+|відключен|графік|укренерго|дтек|атакували|атакував|вдарили|ударили|вдарила|ударила|обстріляли|обстріляв|приліт|прильот|була|було|були|працював/i;
+
+const EXPLICIT_AIR_WEAPON_RE =
+  /бпла|дрон|шахед|shahed|геран|гербер|пароді|італмас|ракет|баліст|кинджал|калібр|іскандер|х-101|х-59|х-69|каб|умпк|авіабомб|фаб|міг-31|ту-95|ту-22|реактив[а-яіїєґ]*\s+бпла|ударн[а-яіїєґ]*\s+бпла|розвід[а-яіїєґ]*\s+бпла|zala|supercam|орлан|молнія/i;
+
+const ACTIVE_FLIGHT_OR_ENGAGEMENT_RE =
+  /летять|летить|прямує|прямують|курсом|напрямк|рухається|рухаються|фіксуєт|фіксують|загроз|пуск|злетів|зліт|працює\s+ппо|ппо\s+працює|лунають\s+вибух|вибухи\s+[ув]\s|тривог|атакують|атакує|наближа|на\s+підльот|у\s+небі|повітрян[а-яіїєґ]*\s+ціл|швидкісн/i;
+
+/**
+ * Strict empirical provenance gate for news/OSINT bulletins:
+ * Returns true ONLY for genuinely active in-flight aerial threat or live air-defense reports.
+ * Strictly rejects humanitarian aid (УЧХ), post-strike damage/casualty recaps, diplomatic
+ * reactions, expert commentary, past-tense summaries, and all-clear notices.
+ */
+export function isActiveAirThreatBulletin(text: string): boolean {
+  if (!text || text.trim().length < 10) return false;
+  if (RETROSPECTIVE_OR_NON_THREAT_RE.test(text)) return false;
+  return EXPLICIT_AIR_WEAPON_RE.test(text) && ACTIVE_FLIGHT_OR_ENGAGEMENT_RE.test(text);
+}
+
+export function hasExplicitWeaponMention(text: string): boolean {
+  return Boolean(text && EXPLICIT_AIR_WEAPON_RE.test(text));
+}
+
 export interface SectorClassificationInput {
   sectorKey?: string;
+  sourceOrigin?: "ukrainealarm_v3" | "multi_source_rss_consensus";
   place: GeoPoint;
   regionName: string;
   regionType: "State" | "District" | "Community";
@@ -329,7 +355,8 @@ export interface SectorClassificationResult {
   modelName: string;
   inferredHypothesis?: string;
   callsign: string;
-  headingDeg: number;
+  headingDeg?: number;
+  hasExplicitHeading: boolean;
   animationSpeedMs: number;
   uncertaintyRadiusM: number;
   confidence: number;
@@ -418,20 +445,33 @@ export function computeBayesianThreatPosteriors(params: {
 
   for (const sig of bulletinSignals) {
     const txt = sig.text.toLowerCase();
+    // Strictly ignore any retrospective/humanitarian/non-weapon text — NEVER boost weapon posteriors from fallback targetType!
+    if (RETROSPECTIVE_OR_NON_THREAT_RE.test(txt) || !EXPLICIT_AIR_WEAPON_RE.test(txt)) {
+      continue;
+    }
     const w = Math.max(0.35, Math.min(1.6, sig.weight));
-    weights.unconfirmed_sector *= Math.pow(0.24, Math.min(1.2, w));
+    let matchedWeapon = false;
 
-    if (sig.targetType === "munition" || /баліст|іскандер|кинджал|калібр|х-101|х-59|х-69|ракет|міг-31/i.test(txt)) {
+    if (/баліст|іскандер|кинджал|калібр|х-101|х-59|х-69|ракет|міг-31/i.test(txt)) {
       weights.cruise_ballistic *= Math.pow(14.0, w);
-    } else if (sig.targetType === "bomb" || /каб|умпк|авіабомб|фаб/i.test(txt)) {
+      matchedWeapon = true;
+    } else if (/каб|умпк|авіабомб|фаб/i.test(txt)) {
       weights.glide_bomb *= Math.pow(13.0, w);
+      matchedWeapon = true;
     } else if (/реактив|турбореактив/i.test(txt)) {
       weights.jet_uav *= Math.pow(14.0, w);
+      matchedWeapon = true;
     } else if (/гербера|пародія|імітат|хибн|zala|supercam|орлан|розвід/i.test(txt)) {
       weights.decoy_recon_uav *= Math.pow(13.0, w);
+      matchedWeapon = true;
     } else if (/геран|італмас|молнія|ударн.*бпла|дрон|бпла|шахед/i.test(txt)) {
       weights.strike_uav *= Math.pow(10.0, w);
       weights.decoy_recon_uav *= Math.pow(3.2, w);
+      matchedWeapon = true;
+    }
+
+    if (matchedWeapon) {
+      weights.unconfirmed_sector *= Math.pow(0.24, Math.min(1.2, w));
     }
   }
 
@@ -490,6 +530,7 @@ export function detectBlanketNationwideSiren(
 export function classifyAirThreatSector(input: SectorClassificationInput): SectorClassificationResult {
   const {
     sectorKey,
+    sourceOrigin = "ukrainealarm_v3",
     place,
     regionName,
     regionType,
@@ -514,11 +555,14 @@ export function classifyAirThreatSector(input: SectorClassificationInput): Secto
     minute: "2-digit"
   });
 
-  // 1. Deduplicate & resolve contradictions across recent bulletins BEFORE Bayesian inference
+  // 1. Strict provenance & spatial gate (<= 25 min, <= 25 km, active in-flight threat ONLY)
+  //    Prevents aftermath news (Red Cross / damaged buildings) and distant cities (55 km away)
+  //    from contaminating or upgrading unrelated district air-raid sirens.
   const nearbyRaw = recentBulletins.filter(
     (b) =>
-      Math.max(0, (now - b.publishedAt) / 60_000) <= 40 &&
-      haversineMeters(place.lat, place.lon, b.lat, b.lon) <= 75_000
+      isActiveAirThreatBulletin(b.text) &&
+      Math.max(0, (now - b.publishedAt) / 60_000) <= 25 &&
+      haversineMeters(place.lat, place.lon, b.lat, b.lon) <= 25_000
   );
   const deduped = deduplicateBulletins(nearbyRaw, now);
   const contradictionResult = resolveContradictions(deduped);
@@ -586,27 +630,47 @@ export function classifyAirThreatSector(input: SectorClassificationInput): Secto
   const topMeta = HYPOTHESIS_META[top.id];
 
   // STRICT FACT-VS-INFERENCE SEPARATION:
-  // Never promote a generic AIR siren without explicit corroborating bulletin/artillery/blanket-siren evidence
+  // Never promote a generic AIR siren without explicit active corroborating bulletin/artillery/blanket-siren evidence
   // into a claimed specific weapon class (e.g., "Ударний БпЛА (Герань / Італмас)").
-  // Keep factual label honest ("Повітряна тривога (тип не підтверджено)") and expose wave inference separately.
+  // Keep factual label honest ("Повітряна тривога (тип не підтверджено)") and expose hypothesis separately.
+  const hasExplicitBulletinWeapon = matchedChannels.some((m) => hasExplicitWeaponMention(m.bulletin.text));
   const hasExplicitFactualClass =
     alertType === "ARTILLERY" ||
     alertType === "URBAN_FIGHTS" ||
     isBlanketNationwideSiren ||
-    matchedChannels.length > 0;
+    (hasExplicitBulletinWeapon && top.id !== "unconfirmed_sector");
 
-  const factualTrackType: TrackType = hasExplicitFactualClass ? topMeta.trackType : "unknown";
-  const factualLabelUk = hasExplicitFactualClass
-    ? topMeta.labelUk
-    : "Повітряна тривога (тип не підтверджено)";
+  const hasExplicitGlideBombBulletin = matchedChannels.some((m) => /каб|умпк|авіабомб|фаб/i.test(m.bulletin.text));
+  const factualTrackType: TrackType =
+    alertType === "ARTILLERY"
+      ? "bomb"
+      : alertType === "URBAN_FIGHTS"
+      ? "unknown"
+      : hasExplicitFactualClass
+      ? topMeta.trackType
+      : "unknown";
+  const factualLabelUk =
+    alertType === "ARTILLERY" && !hasExplicitGlideBombBulletin
+      ? "Загроза артобстрілу"
+      : alertType === "URBAN_FIGHTS"
+      ? "Загроза вуличних боїв"
+      : isBlanketNationwideSiren && !hasExplicitBulletinWeapon
+      ? "Загальнонаціональна ракетна загроза"
+      : hasExplicitFactualClass
+      ? topMeta.labelUk
+      : "Повітряна тривога (тип не підтверджено)";
   const inferredHypothesis =
     !hasExplicitFactualClass && top.id !== "unconfirmed_sector"
-      ? `${top.labelUk} (${Math.round(top.probability * 100)}% гіпотеза за хвилею)`
+      ? `${top.labelUk} (${Math.round(top.probability * 100)}% гіпотеза)`
       : undefined;
 
   // Mathematical 4-dimensional data quality score (R, F, C, P -> Q)
+  const isOfficialSiren = sourceOrigin === "ukrainealarm_v3";
+  const explicitHeadingMatch = matchedChannels.find(
+    (m) => typeof m.bulletin.heading === "number" && Number.isFinite(m.bulletin.heading)
+  );
   const quality = evaluateMessageQuality({
-    channel: "gov:ukrainealarm_v3",
+    channel: isOfficialSiren ? "gov:ukrainealarm_v3" : (bestBulletin?.channel || "web:consensus"),
     corroboratingChannels: matchedChannels.map((m) => m.bulletin.channel),
     text: bestBulletin?.text || `Офіційна тривога ДСНС/ОВА (${regionName})`,
     publishedAt: freshestTs,
@@ -615,8 +679,8 @@ export function classifyAirThreatSector(input: SectorClassificationInput): Secto
     lon: place.lon,
     targetType: factualTrackType,
     hasExplicitClass: hasExplicitFactualClass,
-    hasExplicitDirection: Boolean(bestBulletin?.heading !== undefined || upstreamCity),
-    isOfficialSiren: true
+    hasExplicitDirection: Boolean(explicitHeadingMatch),
+    isOfficialSiren
   });
   if (maxConflictEntropy > 0) {
     quality.contradictionEntropy = maxConflictEntropy;
@@ -627,15 +691,17 @@ export function classifyAirThreatSector(input: SectorClassificationInput): Secto
   }
 
   const evidence: string[] = [
-    "official_air_force_bulletin",
+    isOfficialSiren ? "official_air_force_bulletin" : "multi_source_rss_consensus",
     "air_defense_osint",
     "bayesian_multi_hypothesis",
     `quality_${Math.round(quality.qualityScore * 100)}pct`,
     `fact_${quality.factStatus}`
   ];
-  const corroboratedBy: string[] = ["ДСНС / ОВА"];
-  let headingDeg = waveHeadingDeg;
-  let callsign = "ДСНС / ППО";
+  const corroboratedBy: string[] = isOfficialSiren ? ["ДСНС / ОВА"] : [];
+  // ZERO fabricated headings: only emit heading when a corroborated active bulletin explicitly states direction
+  let headingDeg: number | undefined = undefined;
+  let hasExplicitHeading = false;
+  let callsign = isOfficialSiren ? "ДСНС / ППО" : "Консенсус ППО";
 
   if (matchedChannels.length > 0) {
     const channelLabels = matchedChannels
@@ -649,17 +715,14 @@ export function classifyAirThreatSector(input: SectorClassificationInput): Secto
     if (matchedChannels.length >= 2) {
       evidence.push("multi_source_consensus");
     }
-    callsign = "ПС ЗСУ / ДСНС";
-    const headingMatch = matchedChannels.find(
-      (m) => typeof m.bulletin.heading === "number" && Number.isFinite(m.bulletin.heading)
-    );
-    if (headingMatch && typeof headingMatch.bulletin.heading === "number") {
-      headingDeg = Math.round(headingMatch.bulletin.heading);
+    callsign = isOfficialSiren ? "ДСНС / Зведення ППО" : `Консенсус (${matchedChannels.length} дж.)`;
+    if (explicitHeadingMatch && typeof explicitHeadingMatch.bulletin.heading === "number") {
+      headingDeg = Math.round(explicitHeadingMatch.bulletin.heading);
+      hasExplicitHeading = true;
     }
   }
-  if (upstreamCity) {
-    const waveKmh = typeof effectiveWaveSpeedMs === "number" ? ` ~${Math.round(effectiveWaveSpeedMs * 3.6)} км/год` : "";
-    corroboratedBy.push(`хвиля ${upstreamCity} → ${place.nameUk}${waveKmh}`);
+  if (upstreamCity && alertType === "AIR") {
+    corroboratedBy.push(`суміжна тривога ${upstreamCity} → ${place.nameUk}`);
     evidence.push(waveCrossOblast && (effectiveWaveSpeedMs ?? 0) >= 165 ? "high_speed_wave_kinematics" : "district_wave_corroborated");
   }
   if (nearThermal) {
@@ -700,13 +763,17 @@ export function classifyAirThreatSector(input: SectorClassificationInput): Secto
 
   const qualityNote = `Якість Q=${Math.round(quality.qualityScore * 100)}% (R=${Math.round(quality.reliability * 100)}%, F=${Math.round(quality.freshness * 100)}%, C=${Math.round(quality.completeness * 100)}%)`;
   const waveNote = bestBulletin
-    ? `зведення: «${bestBulletin.text.slice(0, 80)}»`
+    ? `зведення: «${bestBulletin.text.slice(0, 90)}»`
     : inferredHypothesis
-    ? `фактично: тип не підтверджено (гіпотеза: ${inferredHypothesis})`
-    : `сектор ${place.nameUk}, орієнт. курс ${headingDeg}°`;
+    ? `фактично: тип цілі не підтверджено (гіпотеза: ${inferredHypothesis})`
+    : `сектор ${place.nameUk} · координати за офіційною тривогою району (швидкість і курс не вимірюються)`;
+
+  const originHeader = isOfficialSiren
+    ? `Офіційна тривога ДСНС/ОВА (${regionName}, о ${alertTimeKyiv}, ${ageMin} хв тому)`
+    : `Консенсус оперативних зведень (${regionName}, о ${alertTimeKyiv}, ${ageMin} хв тому)`;
 
   const provenanceSummary =
-    `Офіційна тривога ДСНС/ОВА (${regionName}, о ${alertTimeKyiv}, ${ageMin} хв тому) · ` +
+    `${originHeader} · ` +
     `${qualityNote} · Ймовірність: ${probBreakdown} [${corroboratedBy.join(" + ")}] — ${waveNote}`;
 
   return {
@@ -715,7 +782,9 @@ export function classifyAirThreatSector(input: SectorClassificationInput): Secto
     inferredHypothesis,
     callsign,
     headingDeg,
-    animationSpeedMs: topMeta.animSpeedMs,
+    hasExplicitHeading,
+    // Strictly 0 m/s for textual/siren OSINT records (AGENTS.md: zero fake speed or coordinate drift)
+    animationSpeedMs: 0,
     uncertaintyRadiusM,
     confidence,
     sourceQuality,
