@@ -48,28 +48,49 @@ export class AirplanesLiveSource {
 
     const obsMap = new Map<string, Observation>();
 
-    // Poll dedicated military/state transponder feed directly (1 single call per cycle -> zero 429, steady coverage)
-    const url = "https://opendata.adsb.fi/api/v2/mil";
+    // Poll dedicated military/state transponder feed with automatic fallback to direct Ukraine 250NM radius feed
+    const endpoints = [
+      "https://opendata.adsb.fi/api/v2/mil",
+      "https://opendata.adsb.fi/api/v2/lat/49.0/lon/31.5/dist/250"
+    ];
 
-    const res = await fetch(url, {
-      headers: {
-        "User-Agent": "EyeRadar/2.0 (Civil Airspace Monitor)",
-        Accept: "application/json"
-      },
-      signal: AbortSignal.timeout(7000)
-    });
+    let data: AdsbFiResponse | null = null;
+    let lastErr: Error | null = null;
 
-    if (!res.ok) {
-      if (res.status === 429) {
-        const retryAfterSec = Number.parseInt(res.headers.get("retry-after") || "", 10);
-        const waitMs = Number.isFinite(retryAfterSec) && retryAfterSec > 0 ? retryAfterSec * 1000 : 25_000;
-        this.backoffUntil = now + Math.min(waitMs, 60_000);
-        throw new Error(`adsb.fi HTTP 429 (пауза ліміту ${Math.round(Math.min(waitMs, 60_000) / 1000)} с)`);
+    for (const url of endpoints) {
+      try {
+        const res = await fetch(url, {
+          headers: {
+            "User-Agent": "EyeRadar/2.0 (Civil Airspace Monitor)",
+            Accept: "application/json"
+          },
+          signal: AbortSignal.timeout(10_000)
+        });
+
+        if (!res.ok) {
+          if (res.status === 429) {
+            const retryAfterSec = Number.parseInt(res.headers.get("retry-after") || "", 10);
+            const waitMs = Number.isFinite(retryAfterSec) && retryAfterSec > 0 ? retryAfterSec * 1000 : 25_000;
+            this.backoffUntil = now + Math.min(waitMs, 60_000);
+            throw new Error(`adsb.fi HTTP 429 (пауза ліміту ${Math.round(Math.min(waitMs, 60_000) / 1000)} с)`);
+          }
+          throw new Error(`adsb.fi HTTP ${res.status}`);
+        }
+
+        const rawText = await res.text();
+        data = JSON.parse(rawText) as AdsbFiResponse;
+        break;
+      } catch (err) {
+        lastErr = err instanceof Error ? err : new Error(String(err));
+        if (lastErr.message.includes("HTTP 429")) {
+          break; // Never hammer secondary endpoint during a 429 rate-limit window
+        }
       }
-      throw new Error(`adsb.fi HTTP ${res.status}`);
     }
 
-    const data = (await res.json()) as AdsbFiResponse;
+    if (!data) {
+      throw lastErr || new Error("adsb.fi unreachable");
+    }
     const aircraftList = data.aircraft ?? data.ac ?? [];
     for (const a of aircraftList) {
       if (a.lat === undefined || a.lon === undefined || a.gs === undefined || a.gs <= 25) {

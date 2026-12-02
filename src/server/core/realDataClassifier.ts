@@ -149,6 +149,7 @@ export interface SectorClassificationInput {
   inwardHeadingDeg: number;
   waveHeadingDeg: number;
   waveImpliedSpeedMs?: number;
+  waveCrossOblast?: boolean;
   upstreamCity?: string;
   isBlanketNationwideSiren: boolean;
   recentBulletins: CorroboratingBulletin[];
@@ -170,8 +171,8 @@ export interface SectorClassificationResult {
 }
 
 /**
- * Detects simultaneous nationwide / multi-oblast blanket alarms (e.g., MiG-31K Kinzhal carrier takeoff)
- * where >= 8 distinct oblasts trigger within a tight 120-second burst.
+ * Detects simultaneous nationwide blanket alarms (e.g., MiG-31K Kinzhal carrier takeoff)
+ * where >= 12 distinct oblasts trigger within a tight 90-second burst.
  */
 export function detectBlanketNationwideSiren(
   alerts: Array<{ oblast?: string; freshestTs: number; alertType: string }>,
@@ -180,19 +181,19 @@ export function detectBlanketNationwideSiren(
   const recentAir = alerts.filter(
     (a) => a.alertType === "AIR" && now - a.freshestTs <= 35 * 60 * 1000
   );
-  if (recentAir.length < 8) return false;
+  if (recentAir.length < 12) return false;
 
-  // Group into 120-second buckets to see if >= 8 distinct oblasts triggered together
+  // Group into 90-second buckets to detect simultaneous all-Ukraine takeoff bursts
   const buckets = new Map<number, Set<string>>();
   for (const a of recentAir) {
-    const bKey = Math.floor(a.freshestTs / 120_000);
+    const bKey = Math.floor(a.freshestTs / 90_000);
     for (const k of [bKey - 1, bKey, bKey + 1]) {
       if (!buckets.has(k)) buckets.set(k, new Set());
       buckets.get(k)!.add((a.oblast || "unknown").toLowerCase());
     }
   }
   for (const oblastSet of buckets.values()) {
-    if (oblastSet.size >= 8) return true;
+    if (oblastSet.size >= 12) return true;
   }
   return false;
 }
@@ -213,6 +214,7 @@ export function classifyAirThreatSector(input: SectorClassificationInput): Secto
     frontlineDistKm,
     waveHeadingDeg,
     waveImpliedSpeedMs,
+    waveCrossOblast,
     upstreamCity,
     isBlanketNationwideSiren,
     recentBulletins,
@@ -308,12 +310,12 @@ export function classifyAirThreatSector(input: SectorClassificationInput): Secto
     animationSpeedMs = 180;
     confidence = 0.80;
     evidence.push("nationwide_blanket_siren_classifier");
-  } else if (typeof waveImpliedSpeedMs === "number" && waveImpliedSpeedMs >= 135) {
+  } else if (waveCrossOblast && typeof waveImpliedSpeedMs === "number" && waveImpliedSpeedMs >= 165) {
     trackType = "munition";
     threatTitle = "Швидкісна / ракетна загроза";
     animationSpeedMs = 190;
     confidence = 0.86;
-    corroboratedBy.push("швидкісна хвиля тривог");
+    corroboratedBy.push("міжобласна швидкісна хвиля");
     evidence.push("high_speed_wave_kinematics");
   } else if (upstreamCity) {
     trackType = "uav";

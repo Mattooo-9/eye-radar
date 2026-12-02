@@ -1440,17 +1440,31 @@ const startIsolatedPoller = (
   name: string,
   intervalMs: number,
   initialDelayMs: number,
-  task: () => Promise<void>
+  task: () => Promise<void>,
+  hardTimeoutMs = 20_000
 ): void => {
   let inFlight = false;
   const run = async () => {
     if (inFlight) return;
     inFlight = true;
+    let timeoutHandle: NodeJS.Timeout | undefined;
     try {
-      await task();
+      await Promise.race([
+        task(),
+        new Promise<never>((_, reject) => {
+          timeoutHandle = setTimeout(() => {
+            reject(new Error(`Scanner ${name} timed out after ${hardTimeoutMs}ms`));
+          }, hardTimeoutMs);
+          timeoutHandle.unref();
+        })
+      ]);
     } catch (err) {
       failureMonitor.recordRuntimeError(`poller:${name}`, err);
+      if (name === "adsb.fi") {
+        healthTracker.recordError("airplanes.live", err instanceof Error ? err : String(err));
+      }
     } finally {
+      if (timeoutHandle) clearTimeout(timeoutHandle);
       inFlight = false;
       const timer = setTimeout(run, intervalMs);
       timer.unref();

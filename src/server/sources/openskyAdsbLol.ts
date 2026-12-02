@@ -59,7 +59,7 @@ export class OpenskyAdsbLolSource {
         "User-Agent": "EyeRadar/2.0 (Civil Airspace Monitor)",
         Accept: "application/json"
       },
-      signal: AbortSignal.timeout(5500)
+      signal: AbortSignal.timeout(10_000)
     });
     if (!res.ok) {
       if (res.status === 429) {

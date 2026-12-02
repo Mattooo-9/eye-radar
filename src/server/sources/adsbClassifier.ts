@@ -103,7 +103,7 @@ export function shouldIngestAdsbContact(
   }
   const distKm = getDistanceToUkraineBorderKm(lat, lon);
   return {
-    allowed: distKm <= 200,
+    allowed: distKm <= 300,
     isMil: true,
     isInsideUkraine: false
   };

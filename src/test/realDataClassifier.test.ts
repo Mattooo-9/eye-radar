@@ -46,9 +46,9 @@ describe("Real-Data Multi-Stage Classifier & Cross-Source Corroboration", () => 
 
   it("detects nationwide simultaneous blanket alarms (MiG-31K pattern)", () => {
     const now = Date.now();
-    const blanket = Array.from({ length: 10 }, (_, idx) => ({
+    const blanket = Array.from({ length: 13 }, (_, idx) => ({
       oblast: `Oblast${idx}`,
-      freshestTs: now - 30_000 - idx * 3000,
+      freshestTs: now - 30_000 - idx * 2000,
       alertType: "AIR"
     }));
     expect(detectBlanketNationwideSiren(blanket, now)).toBe(true);

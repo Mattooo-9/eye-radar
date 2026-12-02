@@ -166,12 +166,12 @@ function computeEmpiricalWaveVector(
   current: DistrictWaveNode,
   allDistricts: DistrictWaveNode[],
   defaultSpeedMs: number
-): { headingDeg: number; speedMs: number; impliedSpeedMs?: number; upstreamCity?: string } {
+): { headingDeg: number; speedMs: number; impliedSpeedMs?: number; crossOblast?: boolean; upstreamCity?: string } {
   const inwardHeading = computeInwardThreatHeading(current.place.lat, current.place.lon);
   const currFrontDistKm = getNearestFrontlinePoint(current.place.lat, current.place.lon).distKm;
 
   let bestScore = Infinity;
-  let bestCandidate: { headingDeg: number; impliedSpeedMs: number; upstreamCity: string } | null = null;
+  let bestCandidate: { headingDeg: number; impliedSpeedMs: number; crossOblast: boolean; upstreamCity: string } | null = null;
 
   for (const prev of allDistricts) {
     if (prev === current) continue;
@@ -196,6 +196,9 @@ function computeEmpiricalWaveVector(
       continue;
     }
 
+    const isCrossOblast =
+      Boolean(prev.place.oblast && current.place.oblast && prev.place.oblast.toLowerCase() !== current.place.oblast.toLowerCase()) &&
+      distM >= 100_000;
     const anglePenalty = shortestAngleDiffDeg(bearing, inwardHeading) * 600;
     const score = distM + dtSec * 15 + anglePenalty;
     if (score < bestScore) {
@@ -203,6 +206,7 @@ function computeEmpiricalWaveVector(
       bestCandidate = {
         headingDeg: bearing,
         impliedSpeedMs: Math.round(impliedSpeedMs),
+        crossOblast: isCrossOblast,
         upstreamCity: prev.place.nameUk
       };
     }
@@ -213,6 +217,7 @@ function computeEmpiricalWaveVector(
       headingDeg: bestCandidate.headingDeg,
       speedMs: defaultSpeedMs,
       impliedSpeedMs: bestCandidate.impliedSpeedMs,
+      crossOblast: bestCandidate.crossOblast,
       upstreamCity: bestCandidate.upstreamCity
     };
   }
@@ -599,6 +604,7 @@ export class PublicOsintFeedSource {
               inwardHeadingDeg: inwardHeading,
               waveHeadingDeg: wave.headingDeg,
               waveImpliedSpeedMs: wave.impliedSpeedMs,
+              waveCrossOblast: wave.crossOblast,
               upstreamCity: wave.upstreamCity,
               isBlanketNationwideSiren: isBlanketNationwide,
               recentBulletins: this.recentCorroboratingBulletins,
