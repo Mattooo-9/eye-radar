@@ -10,6 +10,10 @@ import {
   resetSectorPosteriorMemory
 } from "../server/core/realDataClassifier.js";
 import { filterFreshAlertsComUaStates } from "../server/sources/alertsInUa.js";
+import {
+  parseAlertsInUaSitrep,
+  parseEnglishAirForceDirection
+} from "../server/sources/alertsSitrepParser.js";
 
 describe("Real-Data Bayesian Multi-Hypothesis Classifier & Cross-Source Corroboration", () => {
   it("classifies military ADS-B transponders accurately by airframe & callsign role", () => {
@@ -373,5 +377,115 @@ describe("Real-Data Bayesian Multi-Hypothesis Classifier & Cross-Source Corrobor
     expect(partiallyStale.mirrorFresh).toBe(true);
     expect(partiallyStale.activeRegions.map((r) => r.name)).toContain("Сумська область");
     expect(partiallyStale.activeRegions.map((r) => r.name)).not.toContain("м. Київ");
+  });
+
+  it("parses real-time alerts.in.ua/llm Air Force threats and promotes official Yellow (UAV) & Red (Missile) alert levels into real air targets", () => {
+    resetSectorPosteriorMemory();
+    const now = Date.parse("2026-12-02T21:37:14.000Z");
+
+    const sampleSitrep = `# SITREP — UKRAINE AIR RAID WARNING STATUS
+## 4. THREAT ACTIVITY
+
+- **23:34 — attack drones** over m. Sumy (м. Суми) — 🛵 The threat of using UAVs
+
+## 5. INCIDENT REPORTS
+
+NSTR. No explosion or other incident reports in the last 30 minutes.
+
+## 6. LAST THREAT MESSAGES (Повітряні сили ЗСУ / War Monitor)
+
+- **23:31** — Повітряні сили ЗСУ, official ([source](https://t.me/kpszsu/101454)): A jet-powered drone heading toward the city of Zaporizhzhia from the east.
+- **23:25** — Повітряні сили ЗСУ, official ([source](https://t.me/kpszsu/101450)): Launches of guided aerial bombs by enemy tactical aviation against the Zaporizhzhia region.
+
+## 7. NEWS
+NSTR.`;
+
+    const parsed = parseAlertsInUaSitrep(sampleSitrep, now);
+    expect(parsed.activeThreats).toHaveLength(1);
+    expect(parsed.activeThreats[0].place.nameUk).toBe("Суми");
+    expect(parsed.activeThreats[0].trackType).toBe("uav");
+    expect(parsed.activeThreats[0].modelUk).toBe("Ударний БпЛА");
+
+    expect(parsed.airForceMessages).toHaveLength(2);
+    expect(parsed.airForceMessages[0].modelUk).toBe("Реактивний БпЛА");
+    expect(parsed.airForceMessages[0].heading).toBe(270);
+    expect(parsed.airForceMessages[0].rawText).not.toContain("t.me");
+    expect(parseEnglishAirForceDirection("heading toward Kharkiv from the north")).toBe(180);
+
+    // Official Yellow level (UkraineAlarm v3) -> real UAV silhouette (NOT unknown / exclamation mark!)
+    const yellowUav = classifyAirThreatSector({
+      sectorKey: "test-yellow-sumy",
+      place: { name: "Sumy", nameUk: "Суми", lat: 50.9077, lon: 34.7981, oblast: "Sumy" },
+      regionName: "Сумський район",
+      regionType: "District",
+      alertType: "AIR",
+      alertLevel: "Yellow",
+      freshestTs: now - 5 * 60_000,
+      now,
+      frontlineDistKm: 35,
+      inwardHeadingDeg: 235,
+      waveHeadingDeg: 235,
+      isBlanketNationwideSiren: false,
+      recentBulletins: [],
+      thermalHotspots: []
+    });
+    expect(yellowUav.trackType).toBe("uav");
+    expect(yellowUav.modelName).toContain("Ударний БпЛА");
+    expect(yellowUav.animationSpeedMs).toBe(0);
+    expect(yellowUav.headingDeg).toBe(235);
+    expect(yellowUav.hasExplicitHeading).toBe(false);
+
+    // Official Red AIR level -> real Missile silhouette
+    const redMissile = classifyAirThreatSector({
+      sectorKey: "test-red-dnipro",
+      place: { name: "Dnipro", nameUk: "Дніпро", lat: 48.4647, lon: 35.0462, oblast: "Dnipropetrovsk" },
+      regionName: "Дніпровський район",
+      regionType: "District",
+      alertType: "AIR",
+      alertLevel: "Red",
+      freshestTs: now - 2 * 60_000,
+      now,
+      frontlineDistKm: 95,
+      inwardHeadingDeg: 290,
+      waveHeadingDeg: 290,
+      isBlanketNationwideSiren: false,
+      recentBulletins: [],
+      thermalHotspots: []
+    });
+    expect(redMissile.trackType).toBe("munition");
+    expect(redMissile.modelName).toContain("Ракетна загроза");
+
+    // Corroborated by live Air Force §6 jet-drone dispatch -> exact Реактивний БпЛА + explicit 270° heading
+    const zpJet = classifyAirThreatSector({
+      sectorKey: "test-zp-jet",
+      place: { name: "Zaporizhzhia", nameUk: "Запоріжжя", lat: 47.8388, lon: 35.1396, oblast: "Zaporizhzhia" },
+      regionName: "м. Запоріжжя",
+      regionType: "State",
+      alertType: "AIR",
+      alertLevel: "Yellow",
+      freshestTs: now - 4 * 60_000,
+      now,
+      frontlineDistKm: 32,
+      inwardHeadingDeg: 333,
+      waveHeadingDeg: 333,
+      isBlanketNationwideSiren: false,
+      recentBulletins: [
+        {
+          text: parsed.airForceMessages[0].rawText,
+          publishedAt: parsed.airForceMessages[0].publishedAt,
+          lat: parsed.airForceMessages[0].place.lat,
+          lon: parsed.airForceMessages[0].place.lon,
+          targetType: parsed.airForceMessages[0].trackType,
+          model: parsed.airForceMessages[0].modelUk,
+          heading: parsed.airForceMessages[0].heading,
+          channel: "gov:ПС ЗСУ / alerts.in.ua"
+        }
+      ],
+      thermalHotspots: []
+    });
+    expect(zpJet.trackType).toBe("uav");
+    expect(zpJet.modelName).toContain("Реактивний БпЛА");
+    expect(zpJet.headingDeg).toBe(270);
+    expect(zpJet.hasExplicitHeading).toBe(true);
   });
 });

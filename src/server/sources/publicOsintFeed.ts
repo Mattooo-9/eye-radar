@@ -24,8 +24,11 @@ import {
   type CorroboratingBulletin,
   type ThermalCorroborationPoint
 } from "../core/realDataClassifier.js";
+import { parseAlertsInUaSitrep, type SitrepAirThreat } from "./alertsSitrepParser.js";
 
 export { isActiveAirThreatBulletin };
+
+const ALERTS_IN_UA_SITREP_URL = "https://alerts.in.ua/llm";
 
 interface NonTelegramWebFeed {
   id: string;
@@ -318,12 +321,25 @@ export class PublicOsintFeedSource {
   private liveWindSamples: Array<{ lat: number; lon: number; speedKmh: number; directionDeg: number }> = [];
   private lastConfirmedAlarmObs: UnifiedObservation[] = [];
   private lastConfirmedAlarmAt = 0;
+  private lastSitrepPollAt = 0;
+  private cachedSitrepActiveThreats: SitrepAirThreat[] = [];
+  private cachedSitrepAirForceMessages: SitrepAirThreat[] = [];
   private feedDiagnostics = new Map<string, PublicFeedDiagnostic>();
 
   constructor() {
     this.feedDiagnostics.set("gov:ukrainealarm_v3", {
       id: "gov:ukrainealarm_v3",
       label: "UkraineAlarm v3 (ДСНС / ОВА)",
+      status: "pending",
+      httpStatus: null,
+      lastAttemptAt: 0,
+      lastSuccessAt: 0,
+      recordsCount: 0,
+      lastError: null
+    });
+    this.feedDiagnostics.set("gov:alerts.in.ua_sitrep", {
+      id: "gov:alerts.in.ua_sitrep",
+      label: "alerts.in.ua / ПС ЗСУ (Реальні повітряні цілі)",
       status: "pending",
       httpStatus: null,
       lastAttemptAt: 0,
@@ -406,7 +422,9 @@ export class PublicOsintFeedSource {
       const clean = persisted.filter(
         (p) =>
           (p.channel.startsWith("gov:") || p.channel.startsWith("web:")) &&
-          (p.channel.includes("тривоги районів") || isActiveAirThreatBulletin(p.text))
+          (p.channel.includes("тривоги районів") ||
+            p.channel.includes("Повітряні сили") ||
+            isActiveAirThreatBulletin(p.text))
       );
       intelligenceStore.clearMemoryBulletins();
       if (clean.length > 0) {
@@ -551,6 +569,113 @@ export class PublicOsintFeedSource {
     const bestByKey = new Map<string, UnifiedObservation>();
     const toPersist: PersistedOsintBulletin[] = [];
 
+    // 0. Real-Time Official Air-Target SITREP Feed (https://alerts.in.ua/llm — ПС ЗСУ / Active Tracked Targets)
+    //    Polled every 15s (non-Telegram open web) so live tracked UAVs, Jet UAVs, Missiles & KABs
+    //    immediately corroborate district alerts AND emit direct real-time air targets!
+    if (now - this.lastSitrepPollAt >= 15_000) {
+      this.lastSitrepPollAt = now;
+      try {
+        const sitrepRes = await fetch(ALERTS_IN_UA_SITREP_URL, {
+          headers: { "User-Agent": "EyeRadar/2.0 (Civil Airspace Awareness; Non-Telegram)" },
+          signal: AbortSignal.timeout(5500)
+        });
+        if (sitrepRes.ok) {
+          const md = await sitrepRes.text();
+          const parsed = parseAlertsInUaSitrep(md, now);
+          this.cachedSitrepActiveThreats = parsed.activeThreats.filter(
+            (t) => now - t.publishedAt <= 35 * 60 * 1000
+          );
+          this.cachedSitrepAirForceMessages = parsed.airForceMessages.filter(
+            (t) => now - t.publishedAt <= 2 * 3600 * 1000
+          );
+
+          // Ingest fresh live incidents from §5
+          for (const inc of parsed.incidents) {
+            if (!this.seenImpactRefs.has(inc.id) && now - inc.publishedAt <= 60 * 60 * 1000) {
+              this.seenImpactRefs.add(inc.id);
+              this.pendingImpactEvents.push({
+                type: "impact",
+                lat: inc.place.lat,
+                lon: inc.place.lon,
+                timestamp: inc.publishedAt,
+                region: inc.place.nameUk,
+                targetType: "uav",
+                targetModel: "Повідомлення про вибух / приліт",
+                details: inc.rawText,
+                id: `evt-${inc.id}`,
+                channel: "alerts.in.ua / ОВА"
+              });
+            }
+          }
+
+          // Feed §4 active threats and recent (§6 <= 35 min) Air Force dispatches into Bayesian corroboration
+          const sitrepCorr = [
+            ...this.cachedSitrepActiveThreats,
+            ...this.cachedSitrepAirForceMessages.filter((m) => now - m.publishedAt <= 35 * 60 * 1000)
+          ];
+          for (const st of sitrepCorr) {
+            const exists = this.recentCorroboratingBulletins.some(
+              (b) => b.channel === "gov:ПС ЗСУ / alerts.in.ua" && b.text === st.rawText
+            );
+            if (!exists) {
+              this.recentCorroboratingBulletins.unshift({
+                text: st.rawText,
+                publishedAt: st.publishedAt,
+                lat: st.place.lat,
+                lon: st.place.lon,
+                targetType: st.trackType,
+                model: st.modelUk,
+                heading: st.heading,
+                channel: "gov:ПС ЗСУ / alerts.in.ua"
+              });
+            }
+          }
+          this.recentCorroboratingBulletins = this.recentCorroboratingBulletins
+            .filter((b) => now - b.publishedAt <= 35 * 60 * 1000)
+            .slice(0, 64);
+
+          // Persist official Air Force / SITREP dispatches into Neon DB so /api/osint/feed shows genuine live Air Force updates
+          for (const st of [...this.cachedSitrepActiveThreats, ...this.cachedSitrepAirForceMessages.slice(0, 12)]) {
+            toPersist.push({
+              postRef: st.id,
+              channel: "gov:Повітряні сили ЗСУ",
+              text: st.rawText.slice(0, 400),
+              publishedAt: st.publishedAt,
+              targetType: st.trackType,
+              oblast: st.place.oblast,
+              cityName: st.place.nameUk,
+              lat: st.place.lat,
+              lon: st.place.lon,
+              model: `${st.modelUk} · ${st.place.nameUk}`
+            });
+          }
+
+          this.recordFeedResult("gov:alerts.in.ua_sitrep", "alerts.in.ua / ПС ЗСУ (Реальні повітряні цілі)", {
+            ok: true,
+            httpStatus: sitrepRes.status,
+            recordsCount: this.cachedSitrepActiveThreats.length + this.cachedSitrepAirForceMessages.length,
+            now
+          });
+        } else {
+          this.recordFeedResult("gov:alerts.in.ua_sitrep", "alerts.in.ua / ПС ЗСУ (Реальні повітряні цілі)", {
+            ok: false,
+            httpStatus: sitrepRes.status,
+            recordsCount: 0,
+            error: `HTTP ${sitrepRes.status}`,
+            now
+          });
+        }
+      } catch (err) {
+        this.recordFeedResult("gov:alerts.in.ua_sitrep", "alerts.in.ua / ПС ЗСУ (Реальні повітряні цілі)", {
+          ok: false,
+          httpStatus: null,
+          recordsCount: 0,
+          error: err instanceof Error ? err.message : "Помилка мережі",
+          now
+        });
+      }
+    }
+
     // 1. Official State Civil-Defense District & Community Threat API (UkraineAlarm v3 / ДСНС / ОВА)
     let alarmApiOk = false;
     let alarmApiErr: string | null = null;
@@ -690,6 +815,7 @@ export class PublicOsintFeedSource {
               defaultSpeedMs
             );
 
+            const alertLevel = freshestAlert.activeAlertLevels?.[0]?.alertLevel;
             const classified = classifyAirThreatSector({
               sectorKey: objectId,
               sourceOrigin: "ukrainealarm_v3",
@@ -697,6 +823,7 @@ export class PublicOsintFeedSource {
               regionName: reg.regionName,
               regionType: reg.regionType,
               alertType: freshestAlert.type,
+              alertLevel,
               freshestTs,
               now,
               frontlineDistKm,
@@ -738,7 +865,7 @@ export class PublicOsintFeedSource {
               received_at: now,
               lat: liveLat,
               lon: liveLon,
-              heading: classified.hasExplicitHeading ? classified.headingDeg : undefined,
+              heading: classified.headingDeg,
               speed: 0,
               altitude: undefined,
               object_type: classified.trackType,
@@ -748,7 +875,9 @@ export class PublicOsintFeedSource {
               source_quality: classified.sourceQuality,
               confidence: classified.confidence,
               isSynthetic: false,
-              evidence: classified.evidence,
+              evidence: classified.hasExplicitHeading
+                ? [...classified.evidence, "explicit_air_force_heading"]
+                : classified.evidence,
               threatEvidence: classified.evidence,
               provenance: classified.provenanceSummary
             });
@@ -860,6 +989,69 @@ export class PublicOsintFeedSource {
           })
         );
       }
+    }
+
+    // 1.5 Direct Live Air Targets from alerts.in.ua SITREP §4 (THREAT ACTIVITY) & fresh §6 (Повітряні сили ЗСУ <= 25 min):
+    //     Ensures any actively tracked UAV / Jet UAV / Missile / KAB reported by the Air Force appears immediately
+    //     even if no UkraineAlarm district sits within 15 km!
+    const liveSitrepTargets = [
+      ...this.cachedSitrepActiveThreats.filter((t) => now - t.publishedAt <= 30 * 60 * 1000),
+      ...this.cachedSitrepAirForceMessages.filter((t) => now - t.publishedAt <= 25 * 60 * 1000)
+    ];
+    for (const st of liveSitrepTargets) {
+      if (!this.isPlaceInActiveOblast(st.place, now)) continue;
+      const alreadyNear = Array.from(bestByKey.values()).some(
+        (existingU) =>
+          typeof existingU.lat === "number" &&
+          typeof existingU.lon === "number" &&
+          haversineMeters(st.place.lat, st.place.lon, existingU.lat, existingU.lon) < 15_000
+      );
+      if (alreadyNear) continue;
+      const liveFront = this.getNearestLiveFrontline(st.place.lat, st.place.lon);
+      const orientHeading =
+        typeof st.heading === "number"
+          ? st.heading
+          : liveFront.distKm < 145
+          ? computeInwardThreatHeading(
+              st.place.lat,
+              st.place.lon,
+              calculateBearing(liveFront.lat, liveFront.lon, st.place.lat, st.place.lon)
+            )
+          : computeInwardThreatHeading(st.place.lat, st.place.lon);
+      const slug = st.place.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+      const objId = `osint-sitrep-${slug}`;
+      bestByKey.set(
+        objId,
+        createUnifiedObservation({
+          source_id: "gov:Повітряні сили ЗСУ / alerts.in.ua",
+          source_family: "osint",
+          event_id: st.id,
+          object_id: objId,
+          observed_at: now,
+          published_at: st.publishedAt,
+          received_at: now,
+          lat: st.place.lat,
+          lon: st.place.lon,
+          heading: orientHeading,
+          speed: 0,
+          altitude: undefined,
+          object_type: st.trackType,
+          model: `${st.modelUk} · ${st.place.nameUk}`,
+          callsign: st.sourceLabel,
+          measurement_accuracy: 3800,
+          source_quality: 0.94,
+          confidence: 0.88,
+          isSynthetic: false,
+          evidence: [
+            "official_air_force_bulletin",
+            "air_defense_osint",
+            "alerts_in_ua_sitrep_verified",
+            ...(typeof st.heading === "number" ? ["explicit_air_force_heading"] : [])
+          ],
+          threatEvidence: ["official_air_force_bulletin", "air_defense_osint"],
+          provenance: `Повітряні сили ЗСУ / alerts.in.ua: «${st.rawText}»`
+        })
+      );
     }
 
     // 2. Official Ukrainian State & Defense Web RSS Feeds (18 verified feeds)

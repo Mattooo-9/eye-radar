@@ -234,38 +234,39 @@ export function renderTacticalGlyph(
     ctx.stroke();
     ctx.restore();
   } else if (type === "unknown") {
-    // Non-directional verified district air-raid warning beacon / diamond reticle
-    // (NEVER render an unconfirmed district siren as a pointed directional strike drone!)
-    const pulse = 0.5 + 0.5 * Math.sin(timeMs / 420);
-    const r = s * 0.78;
+    // Clean military radar target reticle for rare uncategorized air contacts (NO cartoon exclamation mark!)
+    const pulse = 0.5 + 0.5 * Math.sin(timeMs / 360);
+    const r = s * 0.72;
 
-    // Outer pulsing caution ring
+    // Pulsing outer radar acquisition ring
     ctx.beginPath();
-    ctx.arc(0, 0, r * (1.12 + pulse * 0.16), 0, Math.PI * 2);
-    ctx.strokeStyle = "rgba(250, 204, 21, 0.55)";
-    ctx.lineWidth = 1.25;
+    ctx.arc(0, 0, r * (1.15 + pulse * 0.18), 0, Math.PI * 2);
+    ctx.strokeStyle = "rgba(245, 158, 11, 0.55)";
+    ctx.lineWidth = 1.2;
     ctx.stroke();
 
-    // Diamond warning shield (symmetric, zero fake heading implication)
-    ctx.fillStyle = "#f59e0b";
-    ctx.strokeStyle = isSelected ? "#ffffff" : "#451a03";
+    // Inner tactical target ring + 4 cardinal crosshair ticks
+    ctx.beginPath();
+    ctx.arc(0, 0, r * 0.62, 0, Math.PI * 2);
+    ctx.fillStyle = "rgba(245, 158, 11, 0.28)";
+    ctx.fill();
+    ctx.strokeStyle = isSelected ? "#ffffff" : "#fbbf24";
+    ctx.lineWidth = 1.4;
+    ctx.stroke();
+
+    ctx.strokeStyle = "#fde68a";
     ctx.lineWidth = 1.3;
     ctx.beginPath();
-    ctx.moveTo(0, -r);
-    ctx.lineTo(r, 0);
-    ctx.lineTo(0, r);
-    ctx.lineTo(-r, 0);
-    ctx.closePath();
-    ctx.fill();
+    ctx.moveTo(0, -r); ctx.lineTo(0, -r * 0.45);
+    ctx.moveTo(0, r); ctx.lineTo(0, r * 0.45);
+    ctx.moveTo(-r, 0); ctx.lineTo(-r * 0.45, 0);
+    ctx.moveTo(r, 0); ctx.lineTo(r * 0.45, 0);
     ctx.stroke();
 
-    // Crisp exclamation mark inside diamond
-    ctx.fillStyle = "#0f172a";
+    // Center radar contact dot
+    ctx.fillStyle = "#f59e0b";
     ctx.beginPath();
-    ctx.roundRect(-s * 0.09, -r * 0.52, s * 0.18, r * 0.62, 1.5);
-    ctx.fill();
-    ctx.beginPath();
-    ctx.arc(0, r * 0.36, s * 0.11, 0, Math.PI * 2);
+    ctx.arc(0, 0, s * 0.17, 0, Math.PI * 2);
     ctx.fill();
   } else {
     // Confirmed UAV (Geran / Italmas / Gerber / Recon) delta-wing silhouette

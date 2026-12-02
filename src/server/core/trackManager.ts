@@ -538,7 +538,9 @@ export class TrackManager {
         measuredAltitude: classification.isMeasuredAltitude ? observation.altitude : undefined,
         measuredLat: observation.lat,
         measuredLon: observation.lon,
-        measuredHeading: observation.heading,
+        measuredHeading: isTextReport
+          ? (obsEvidenceList.includes("explicit_air_force_heading") ? observation.heading : undefined)
+          : observation.heading,
         measuredHistory: [[observation.lat, observation.lon, observation.timestamp]],
         evidence: classification.evidence,
         evidenceFamilies: [sourceFamily],
@@ -752,7 +754,9 @@ export class TrackManager {
       measuredAltitude: classification.isMeasuredAltitude ? (observation.altitude ?? previous.measuredAltitude) : undefined,
       measuredLat: observation.lat,
       measuredLon: observation.lon,
-      measuredHeading: isTextReportUpdate ? observation.heading : (observation.heading ?? previous.measuredHeading),
+      measuredHeading: isTextReportUpdate
+        ? (obsEvTokens.includes("explicit_air_force_heading") ? observation.heading : undefined)
+        : (observation.heading ?? previous.measuredHeading),
       measuredHistory: updatedHistory,
       evidence: classification.evidence,
       evidenceFamilies: Array.from(mergedFamilies),

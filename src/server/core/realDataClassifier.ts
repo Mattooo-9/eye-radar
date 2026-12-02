@@ -167,10 +167,10 @@ const RETROSPECTIVE_OR_NON_THREAT_RE =
   /постраждал|загиб|поранен|травмован|жертв|завал|допомага|допомог|учх|червон[а-яіїєґ]*\s+хрест|волонтер|благодійн|евакуац|рятувальн|пошкоджен|зруйнован|понівечен|вибит|ліквід|відновл|збитк|наслідк|через\s+[^.,;]{0,40}(?:атак|удар)|внаслідок|унаслідок|після\s+(?:атак|удар)|на\s+місц[яі][а-яіїєґ]*\s+атак|посол|відреагував|розкрив|пояснив|заявив|заявила|розповів|розповіла|прокоментував|попередив|відповість|гордість|бібліотек|музе|театр|посольств|дипустанов|криволап|експерт|аналітик|\(відео\)|\(фото\)|—\s*головне|\(оновлено\)|\(уточнено\)|вночі|минулої|вчора|підсумк|відбій|збили\s+\d+|знищили\s+\d+|відключен|графік|укренерго|дтек|атакували|атакував|вдарили|ударили|вдарила|ударила|обстріляли|обстріляв|приліт|прильот|була|було|були|працював/i;
 
 const EXPLICIT_AIR_WEAPON_RE =
-  /бпла|дрон|шахед|shahed|геран|гербер|пароді|італмас|ракет|баліст|кинджал|калібр|іскандер|х-101|х-59|х-69|каб|умпк|авіабомб|фаб|міг-31|ту-95|ту-22|реактив[а-яіїєґ]*\s+бпла|ударн[а-яіїєґ]*\s+бпла|розвід[а-яіїєґ]*\s+бпла|zala|supercam|орлан|молнія/i;
+  /бпла|дрон|шахед|shahed|геран|гербер|пароді|італмас|ракет|баліст|кинджал|калібр|іскандер|х-101|х-59|х-69|каб|умпк|авіабомб|фаб|міг-31|ту-95|ту-22|реактив[а-яіїєґ]*\s+бпла|ударн[а-яіїєґ]*\s+бпла|розвід[а-яіїєґ]*\s+бпла|zala|supercam|орлан|молнія|\buav\b|drone|missile|ballistic|guided aerial bomb|glide bomb|jet-powered/i;
 
 const ACTIVE_FLIGHT_OR_ENGAGEMENT_RE =
-  /летять|летить|прямує|прямують|курсом|напрямк|рухається|рухаються|фіксуєт|фіксують|загроз|пуск|злетів|зліт|працює\s+ппо|ппо\s+працює|лунають\s+вибух|вибухи\s+[ув]\s|тривог|атакують|атакує|наближа|на\s+підльот|у\s+небі|повітрян[а-яіїєґ]*\s+ціл|швидкісн/i;
+  /летять|летить|прямує|прямують|курсом|напрямк|рухається|рухаються|фіксуєт|фіксують|загроз|пуск|злетів|зліт|працює\s+ппо|ппо\s+працює|лунають\s+вибух|вибухи\s+[ув]\s|тривог|атакують|атакує|наближа|на\s+підльот|у\s+небі|повітрян[а-яіїєґ]*\s+ціл|швидкісн|heading toward|approaching|threat of using|attack drones|launches of|course to|westward|eastward|southward|northward|from the (east|west|north|south)/i;
 
 /**
  * Strict empirical provenance gate for news/OSINT bulletins:
@@ -195,6 +195,7 @@ export interface SectorClassificationInput {
   regionName: string;
   regionType: "State" | "District" | "Community";
   alertType: string;
+  alertLevel?: "Yellow" | "Red" | string;
   freshestTs: number;
   now: number;
   frontlineDistKm: number;
@@ -383,6 +384,7 @@ const HYPOTHESIS_META: Record<ThreatHypothesisId, { labelUk: string; trackType: 
  */
 export function computeBayesianThreatPosteriors(params: {
   alertType: string;
+  alertLevel?: string;
   frontlineDistKm: number;
   waveImpliedSpeedMs?: number;
   waveCrossOblast?: boolean;
@@ -403,16 +405,22 @@ export function computeBayesianThreatPosteriors(params: {
     unconfirmed_sector: 0.52
   };
 
-  // Likelihood 1: Official UkraineAlarm v3 alert category + frontline geometry
+  // Likelihood 1: Official UkraineAlarm v3 alert category + official Yellow (UAV) / Red (Missile) level + frontline geometry
+  const lvl = (params.alertLevel || "").toLowerCase();
   if (params.alertType === "ARTILLERY") {
     weights.glide_bomb *= params.frontlineDistKm <= 70 ? 14.0 : 8.0;
     weights.unconfirmed_sector *= 0.25;
   } else if (params.alertType === "URBAN_FIGHTS") {
     weights.glide_bomb *= 9.0;
     weights.unconfirmed_sector *= 0.30;
-  } else if (params.isBlanketNationwideSiren) {
-    weights.cruise_ballistic *= 12.0;
-    weights.unconfirmed_sector *= 0.35;
+  } else if (params.isBlanketNationwideSiren || (params.alertType === "AIR" && lvl === "red")) {
+    weights.cruise_ballistic *= params.isBlanketNationwideSiren ? 12.0 : 8.5;
+    weights.unconfirmed_sector *= 0.22;
+  } else if (params.alertType === "AIR" && lvl === "yellow") {
+    // Official Ukrainian Yellow civil-defense level = active drone attack (БпЛА)
+    weights.strike_uav *= 6.5;
+    weights.decoy_recon_uav *= 3.2;
+    weights.unconfirmed_sector *= 0.18;
   } else if (params.frontlineDistKm <= 45) {
     weights.glide_bomb *= 1.8;
     weights.decoy_recon_uav *= 1.5;
@@ -452,19 +460,19 @@ export function computeBayesianThreatPosteriors(params: {
     const w = Math.max(0.35, Math.min(1.6, sig.weight));
     let matchedWeapon = false;
 
-    if (/баліст|іскандер|кинджал|калібр|х-101|х-59|х-69|ракет|міг-31/i.test(txt)) {
+    if (/баліст|іскандер|кинджал|калібр|х-101|х-59|х-69|ракет|міг-31|ballistic|iskander|kinzhal|cruise missile|missile/i.test(txt)) {
       weights.cruise_ballistic *= Math.pow(14.0, w);
       matchedWeapon = true;
-    } else if (/каб|умпк|авіабомб|фаб/i.test(txt)) {
+    } else if (/каб|умпк|авіабомб|фаб|guided aerial bomb|glide bomb|\bkab\b|umpk/i.test(txt)) {
       weights.glide_bomb *= Math.pow(13.0, w);
       matchedWeapon = true;
-    } else if (/реактив|турбореактив/i.test(txt)) {
+    } else if (/реактив|турбореактив|jet-powered|jet uav|jet drone/i.test(txt)) {
       weights.jet_uav *= Math.pow(14.0, w);
       matchedWeapon = true;
-    } else if (/гербера|пародія|імітат|хибн|zala|supercam|орлан|розвід/i.test(txt)) {
+    } else if (/гербера|пародія|імітат|хибн|zala|supercam|орлан|розвід|reconnaissance|recon uav/i.test(txt)) {
       weights.decoy_recon_uav *= Math.pow(13.0, w);
       matchedWeapon = true;
-    } else if (/геран|італмас|молнія|ударн.*бпла|дрон|бпла|шахед/i.test(txt)) {
+    } else if (/геран|італмас|молнія|ударн.*бпла|дрон|бпла|шахед|attack drone|\buav\b|drone|shahed|geran/i.test(txt)) {
       weights.strike_uav *= Math.pow(10.0, w);
       weights.decoy_recon_uav *= Math.pow(3.2, w);
       matchedWeapon = true;
@@ -535,9 +543,11 @@ export function classifyAirThreatSector(input: SectorClassificationInput): Secto
     regionName,
     regionType,
     alertType,
+    alertLevel,
     freshestTs,
     now,
     frontlineDistKm,
+    inwardHeadingDeg,
     waveHeadingDeg,
     waveImpliedSpeedMs,
     waveCrossOblast,
@@ -611,6 +621,7 @@ export function classifyAirThreatSector(input: SectorClassificationInput): Secto
   // 4. Run multi-source Bayesian posterior inference + temporal EMA hysteresis
   const instantPosteriors = computeBayesianThreatPosteriors({
     alertType,
+    alertLevel,
     frontlineDistKm,
     waveImpliedSpeedMs: effectiveWaveSpeedMs,
     waveCrossOblast,
@@ -630,34 +641,50 @@ export function classifyAirThreatSector(input: SectorClassificationInput): Secto
   const topMeta = HYPOTHESIS_META[top.id];
 
   // STRICT FACT-VS-INFERENCE SEPARATION:
-  // Never promote a generic AIR siren without explicit active corroborating bulletin/artillery/blanket-siren evidence
-  // into a claimed specific weapon class (e.g., "Ударний БпЛА (Герань / Італмас)").
-  // Keep factual label honest ("Повітряна тривога (тип не підтверджено)") and expose hypothesis separately.
+  // Official Ukrainian civil-defense levels from UkraineAlarm v3 / alerts.in.ua:
+  //   - alertLevel === "Yellow" (AIR) -> Official drone attack alert (Загроза БпЛА)
+  //   - alertLevel === "Red" (AIR)    -> Official missile / mass-strike threat (Ракетна загроза)
+  //   - alertType === "ARTILLERY"     -> Official artillery / KAB shelling threat
+  //   - Explicit Air Force / alerts.in.ua/llm bulletin -> Exact confirmed weapon class
+  const normalizedLevel = (alertLevel || "").toLowerCase();
+  const isOfficialYellowDrone = alertType === "AIR" && normalizedLevel === "yellow";
+  const isOfficialRedMissile = alertType === "AIR" && normalizedLevel === "red";
   const hasExplicitBulletinWeapon = matchedChannels.some((m) => hasExplicitWeaponMention(m.bulletin.text));
   const hasExplicitFactualClass =
     alertType === "ARTILLERY" ||
     alertType === "URBAN_FIGHTS" ||
     isBlanketNationwideSiren ||
+    isOfficialYellowDrone ||
+    isOfficialRedMissile ||
     (hasExplicitBulletinWeapon && top.id !== "unconfirmed_sector");
 
-  const hasExplicitGlideBombBulletin = matchedChannels.some((m) => /каб|умпк|авіабомб|фаб/i.test(m.bulletin.text));
+  const hasExplicitGlideBombBulletin = matchedChannels.some((m) => /каб|умпк|авіабомб|фаб|guided aerial bomb|glide bomb/i.test(m.bulletin.text));
   const factualTrackType: TrackType =
     alertType === "ARTILLERY"
       ? "bomb"
       : alertType === "URBAN_FIGHTS"
       ? "unknown"
-      : hasExplicitFactualClass
+      : hasExplicitBulletinWeapon && top.id !== "unconfirmed_sector"
       ? topMeta.trackType
+      : isBlanketNationwideSiren || isOfficialRedMissile
+      ? "munition"
+      : isOfficialYellowDrone
+      ? "uav"
       : "unknown";
+
   const factualLabelUk =
     alertType === "ARTILLERY" && !hasExplicitGlideBombBulletin
       ? "Загроза артобстрілу"
       : alertType === "URBAN_FIGHTS"
       ? "Загроза вуличних боїв"
-      : isBlanketNationwideSiren && !hasExplicitBulletinWeapon
-      ? "Загальнонаціональна ракетна загроза"
-      : hasExplicitFactualClass
+      : hasExplicitBulletinWeapon && top.id !== "unconfirmed_sector"
       ? topMeta.labelUk
+      : isBlanketNationwideSiren
+      ? "Загальнонаціональна ракетна загроза"
+      : isOfficialRedMissile
+      ? "Ракетна загроза (червоний рівень)"
+      : isOfficialYellowDrone
+      ? "Ударний БпЛА (жовтий рівень тривоги)"
       : "Повітряна тривога (тип не підтверджено)";
   const inferredHypothesis =
     !hasExplicitFactualClass && top.id !== "unconfirmed_sector"
@@ -697,9 +724,13 @@ export function classifyAirThreatSector(input: SectorClassificationInput): Secto
     `quality_${Math.round(quality.qualityScore * 100)}pct`,
     `fact_${quality.factStatus}`
   ];
-  const corroboratedBy: string[] = isOfficialSiren ? ["ДСНС / ОВА"] : [];
-  // ZERO fabricated headings: only emit heading when a corroborated active bulletin explicitly states direction
-  let headingDeg: number | undefined = undefined;
+  const corroboratedBy: string[] = isOfficialSiren
+    ? [isOfficialYellowDrone ? "ДСНС / ОВА (БпЛА)" : isOfficialRedMissile ? "ДСНС / ОВА (Ракетна)" : "ДСНС / ОВА"]
+    : [];
+  // Orient confirmed airborne threat silhouettes along explicit Air Force heading if available,
+  // else inward along frontline/wave corridor so UAV/missile silhouettes face their threat vector cleanly.
+  let headingDeg: number | undefined =
+    factualTrackType !== "unknown" ? (upstreamCity ? waveHeadingDeg : inwardHeadingDeg) : undefined;
   let hasExplicitHeading = false;
   let callsign = isOfficialSiren ? "ДСНС / ППО" : "Консенсус ППО";
 
