@@ -104,15 +104,56 @@ async function fetchOpenSkyUkraine(): Promise<{ upstream: string; totalGlobal: n
   return { upstream: "opensky-network.org", totalGlobal: (data.states ?? []).length, ac };
 }
 
+async function fetchAdsbFiMil(): Promise<{ upstream: string; totalGlobal: number; ac: RelayAircraft[] }> {
+  const r = await fetch("https://opendata.adsb.fi/api/v2/mil", {
+    headers: {
+      "User-Agent": "EyeRadar/2.0 (Civil Airspace Awareness; Cached Relay)",
+      Accept: "application/json"
+    },
+    signal: AbortSignal.timeout(4_200)
+  });
+  if (!r.ok) throw new Error(`adsb.fi HTTP ${r.status}`);
+  const data = (await r.json()) as { ac?: any[]; aircraft?: any[] };
+  const raw = data.ac ?? data.aircraft ?? [];
+  const ac: RelayAircraft[] = [];
+  for (const a of raw) {
+    if (!inTheaterBox(a?.lat, a?.lon)) continue;
+    if (typeof a.gs !== "number" || a.gs <= 20) continue;
+    ac.push({
+      hex: String(a.hex || "").toLowerCase(),
+      flight: typeof a.flight === "string" ? a.flight.trim() : undefined,
+      r: typeof a.r === "string" ? a.r : undefined,
+      t: typeof a.t === "string" ? a.t : undefined,
+      desc: typeof a.desc === "string" ? a.desc : undefined,
+      alt_baro: a.alt_baro,
+      gs: a.gs,
+      track: typeof a.track === "number" ? a.track : undefined,
+      lat: a.lat,
+      lon: a.lon,
+      squawk: typeof a.squawk === "string" ? a.squawk : undefined,
+      seen_pos: typeof a.seen_pos === "number" ? a.seen_pos : 0,
+      nac_p: typeof a.nac_p === "number" ? a.nac_p : undefined,
+      mlat: Array.isArray(a.mlat) ? a.mlat : undefined
+    });
+  }
+  return { upstream: "opendata.adsb.fi/api/v2/mil", totalGlobal: raw.length, ac };
+}
+
 export default async function handler(_req: any, res: any) {
   res.setHeader("Content-Type", "application/json; charset=utf-8");
 
   try {
-    // Race both independent networks in parallel; prefer adsb.lol if both succeed, return fastest healthy response
-    const [lolRes, openSkyRes] = await Promise.allSettled([fetchAdsbLolMil(), fetchOpenSkyUkraine()]);
+    // Query 3 independent ADS-B networks in parallel (4.2s budget): adsb.lol + adsb.fi + OpenSky
+    const [lolRes, fiRes, openSkyRes] = await Promise.allSettled([
+      fetchAdsbLolMil(),
+      fetchAdsbFiMil(),
+      fetchOpenSkyUkraine()
+    ]);
     const winner =
       lolRes.status === "fulfilled"
         ? lolRes.value
+        : fiRes.status === "fulfilled"
+        ? fiRes.value
         : openSkyRes.status === "fulfilled"
         ? openSkyRes.value
         : null;

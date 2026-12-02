@@ -48,8 +48,8 @@ export class AirplanesLiveSource {
 
     const obsMap = new Map<string, Observation>();
 
-    // Query BOTH dedicated military transponder feed AND direct Ukraine 250NM radius feed in parallel
-    // (merging all verified contacts so zero military/state aircraft inside or bordering Ukraine are missed)
+    // Query dedicated military transponder feed first, then pace 1.3s before the 250NM Ukraine feed
+    // so opendata.adsb.fi's strict 1 req/sec per-IP burst limit is NEVER tripped.
     const endpoints = [
       "https://opendata.adsb.fi/api/v2/mil",
       "https://opendata.adsb.fi/api/v2/lat/49.0/lon/31.5/dist/250"
@@ -59,8 +59,12 @@ export class AirplanesLiveSource {
     let succeededCount = 0;
     let lastErr: Error | null = null;
 
-    const results = await Promise.allSettled(
-      endpoints.map(async (url) => {
+    for (let idx = 0; idx < endpoints.length; idx++) {
+      if (idx > 0) {
+        await new Promise((r) => setTimeout(r, 1300));
+      }
+      const url = endpoints[idx];
+      try {
         const res = await fetch(url, {
           headers: {
             "User-Agent": "EyeRadar/2.0 (Civil Airspace Monitor)",
@@ -72,25 +76,22 @@ export class AirplanesLiveSource {
         if (!res.ok) {
           if (res.status === 429) {
             const retryAfterSec = Number.parseInt(res.headers.get("retry-after") || "", 10);
-            const waitMs = Number.isFinite(retryAfterSec) && retryAfterSec > 0 ? retryAfterSec * 1000 : 25_000;
-            this.backoffUntil = now + Math.min(waitMs, 60_000);
-            throw new Error(`adsb.fi HTTP 429 (пауза ліміту ${Math.round(Math.min(waitMs, 60_000) / 1000)} с)`);
+            const waitMs = Number.isFinite(retryAfterSec) && retryAfterSec > 0 ? retryAfterSec * 1000 : 15_000;
+            this.backoffUntil = now + Math.min(waitMs, 45_000);
+            throw new Error(`adsb.fi HTTP 429 (пауза ліміту ${Math.round(Math.min(waitMs, 45_000) / 1000)} с)`);
           }
           throw new Error(`adsb.fi HTTP ${res.status}`);
         }
 
         const rawText = await res.text();
-        return JSON.parse(rawText) as AdsbFiResponse;
-      })
-    );
-
-    for (const r of results) {
-      if (r.status === "fulfilled") {
+        const parsed = JSON.parse(rawText) as AdsbFiResponse;
         succeededCount += 1;
-        const list = r.value.aircraft ?? r.value.ac ?? [];
-        aircraftList.push(...list);
-      } else {
-        lastErr = r.reason instanceof Error ? r.reason : new Error(String(r.reason));
+        aircraftList.push(...(parsed.aircraft ?? parsed.ac ?? []));
+      } catch (err) {
+        lastErr = err instanceof Error ? err : new Error(String(err));
+        if (lastErr.message.includes("HTTP 429")) {
+          break;
+        }
       }
     }
 
