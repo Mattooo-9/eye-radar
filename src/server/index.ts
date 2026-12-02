@@ -95,7 +95,7 @@ const healthTracker = new SourceHealthTracker();
 sourceRegistry.setHealthTracker(healthTracker);
 
 // Declare explicit configuration status & realistic freshness windows for every source
-healthTracker.setSourceConfig("adsb.lol", true, undefined, 135_000);
+healthTracker.setSourceConfig("adsb.lol", true, undefined, 135_000, 9_000);
 healthTracker.setSourceConfig("airplanes.live", true, undefined, 90_000, 8_000);
 healthTracker.setSourceConfig(
   "opensky.live",

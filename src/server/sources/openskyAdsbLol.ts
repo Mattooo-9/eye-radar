@@ -51,16 +51,16 @@ export class OpenskyAdsbLolSource {
 
     const obsMap = new Map<string, UnifiedObservation>();
 
-    // Try direct adsb.lol military endpoint first; on HTTP 429 (Render shared cloud IP),
-    // automatically fail over to our edge-cached Vercel ADS-B relay (which queries api.adsb.lol/v2/mil
-    // from an independent IP pool with 30s CDN caching and OpenSky Ukraine fallback).
+    // On Render (where shared cloud egress IPs are rate-limited 429 by api.adsb.lol),
+    // query our fast 30s edge-cached Vercel ADS-B relay FIRST, with direct api.adsb.lol fallback.
     const relayUrl =
       (process.env.ADSB_RELAY_URL || "https://eye-radar.vercel.app/api/adsb/mil").trim();
-    const endpoints = [
-      "https://api.adsb.lol/v2/mil",
-      relayUrl,
-      "https://api.adsb.lol/v2/lat/49.0/lon/31.5/dist/250"
-    ].filter(Boolean);
+    const isRenderCloud = Boolean(process.env.RENDER || process.env.RENDER_SERVICE_ID);
+    const endpoints = (
+      isRenderCloud
+        ? [relayUrl, "https://api.adsb.lol/v2/mil", "https://api.adsb.lol/v2/lat/49.0/lon/31.5/dist/250"]
+        : ["https://api.adsb.lol/v2/mil", relayUrl, "https://api.adsb.lol/v2/lat/49.0/lon/31.5/dist/250"]
+    ).filter(Boolean);
 
     let data: AdsbResponse | null = null;
     let lastErrorMsg = "adsb.lol unreachable";
