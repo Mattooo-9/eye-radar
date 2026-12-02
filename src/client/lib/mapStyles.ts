@@ -206,30 +206,30 @@ export function buildRealisticSatelliteStyle(options: {
       type: "line",
       source: "openfreemap",
       "source-layer": "building",
-      minzoom: 15,
+      minzoom: 14,
       paint: {
-        "line-color": "rgba(148, 163, 184, 0.38)",
-        "line-width": ["interpolate", ["linear"], ["zoom"], 15, 0.5, 18, 1.1],
-        "line-opacity": ["interpolate", ["linear"], ["zoom"], 15, 0.0, 15.8, 0.55, 18, 0.75]
+        "line-color": "rgba(186, 230, 253, 0.58)",
+        "line-width": ["interpolate", ["linear"], ["zoom"], 14, 0.7, 17, 1.35],
+        "line-opacity": ["interpolate", ["linear"], ["zoom"], 14, 0.0, 14.8, 0.65, 17, 0.85]
       }
     });
 
-    // Minor streets (z12-z19) with smooth LOD fade
+    // Minor streets & urban grid (z12-z19) with smooth LOD fade
     layers.push({
       id: "ofm-roads-minor",
       type: "line",
       source: "openfreemap",
       "source-layer": "transportation",
       minzoom: 12,
-      filter: ["in", ["get", "class"], ["literal", ["minor", "service", "tertiary"]]],
+      filter: ["match", ["get", "class"], ["minor", "service", "tertiary", "pedestrian"], true, false],
       layout: {
         "line-cap": "round",
         "line-join": "round"
       },
       paint: {
-        "line-color": "rgba(226, 232, 240, 0.52)",
-        "line-width": ["interpolate", ["exponential", 1.5], ["zoom"], 12, 0.6, 15, 1.8, 18, 4.2],
-        "line-opacity": ["interpolate", ["linear"], ["zoom"], 12, 0.0, 13, 0.45, 16, 0.72]
+        "line-color": "rgba(226, 232, 240, 0.62)",
+        "line-width": ["interpolate", ["exponential", 1.5], ["zoom"], 12, 0.7, 15, 2.0, 18, 4.4],
+        "line-opacity": ["interpolate", ["linear"], ["zoom"], 12, 0.0, 13, 0.55, 16, 0.80]
       }
     });
   }
@@ -241,7 +241,7 @@ export function buildRealisticSatelliteStyle(options: {
     source: "openfreemap",
     "source-layer": "transportation",
     minzoom: 8,
-    filter: ["in", ["get", "class"], ["literal", ["motorway", "trunk", "primary", "secondary"]]],
+    filter: ["match", ["get", "class"], ["motorway", "trunk", "primary", "secondary"], true, false],
     layout: {
       "line-cap": "round",
       "line-join": "round"
@@ -251,56 +251,56 @@ export function buildRealisticSatelliteStyle(options: {
         "match",
         ["get", "class"],
         "motorway",
-        "rgba(251, 191, 36, 0.78)",
+        "rgba(251, 191, 36, 0.84)",
         "trunk",
-        "rgba(253, 224, 71, 0.68)",
-        "rgba(241, 245, 249, 0.62)"
+        "rgba(253, 224, 71, 0.74)",
+        "rgba(241, 245, 249, 0.70)"
       ],
-      "line-width": ["interpolate", ["exponential", 1.5], ["zoom"], 8, 0.8, 12, 1.9, 16, 4.4, 19, 7.5],
-      "line-opacity": ["interpolate", ["linear"], ["zoom"], 8, 0.0, 9.5, 0.55, 14, 0.78]
+      "line-width": ["interpolate", ["exponential", 1.5], ["zoom"], 8, 0.8, 12, 2.0, 16, 4.4, 19, 7.5],
+      "line-opacity": ["interpolate", ["linear"], ["zoom"], 8, 0.0, 9.5, 0.60, 14, 0.82]
     }
   });
 
-  // Curved vector street names (z13.5-z19)
+  // Curved vector street names (z13-z19)
   if (!isLow) {
     layers.push({
       id: "ofm-street-labels",
       type: "symbol",
       source: "openfreemap",
       "source-layer": "transportation_name",
-      minzoom: 13.5,
+      minzoom: 13,
       layout: {
         "symbol-placement": "line",
         "text-field": ukNameExpr,
         "text-font": ["Noto Sans Regular"],
-        "text-size": ["interpolate", ["linear"], ["zoom"], 13.5, 10, 17, 13],
+        "text-size": ["interpolate", ["linear"], ["zoom"], 13, 11, 17, 14],
         "text-max-angle": 30,
-        "symbol-spacing": 280
+        "symbol-spacing": 220
       },
       paint: {
-        "text-color": "#f8fafc",
-        "text-halo-color": "rgba(2, 6, 23, 0.92)",
-        "text-halo-width": 1.6
+        "text-color": "#ffffff",
+        "text-halo-color": "rgba(2, 6, 23, 0.96)",
+        "text-halo-width": 2.0
       }
     });
 
-    // Real OSM house numbers at detailed street zoom (z16.5-z19)
+    // Real OSM house numbers at detailed street zoom (z16-z19)
     layers.push({
       id: "ofm-housenumber-labels",
       type: "symbol",
       source: "openfreemap",
       "source-layer": "housenumber",
-      minzoom: 16.5,
+      minzoom: 16,
       layout: {
         "text-field": ["get", "housenumber"],
         "text-font": ["Noto Sans Regular"],
-        "text-size": ["interpolate", ["linear"], ["zoom"], 16.5, 9, 19, 11.5],
+        "text-size": ["interpolate", ["linear"], ["zoom"], 16, 9.5, 19, 12],
         "text-padding": 4
       },
       paint: {
-        "text-color": "rgba(226, 232, 240, 0.88)",
-        "text-halo-color": "rgba(2, 6, 23, 0.88)",
-        "text-halo-width": 1.2
+        "text-color": "rgba(241, 245, 249, 0.92)",
+        "text-halo-color": "rgba(2, 6, 23, 0.92)",
+        "text-halo-width": 1.4
       }
     });
   }
