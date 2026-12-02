@@ -158,6 +158,8 @@ export function buildRealisticSatelliteStyle(options: {
     openfreemap: {
       type: "vector",
       url: OPENFREEMAP_PLANET_TILEJSON_URL,
+      minzoom: 5,
+      maxzoom: 14,
       attribution: "© OpenStreetMap · OpenFreeMap"
     }
   };
@@ -199,18 +201,18 @@ export function buildRealisticSatelliteStyle(options: {
     }
   ];
 
-  // Real OSM building footprints at high zoom (NORMAL / HIGH tiers only — preserves Eco smartphone FPS)
+  // Real OSM building footprints at high zoom (z13.5 loads lightweight z13 tile in <1s, sharpens seamlessly at z14-z19)
   if (!isLow) {
     layers.push({
       id: "ofm-building-outline",
       type: "line",
       source: "openfreemap",
       "source-layer": "building",
-      minzoom: 14,
+      minzoom: 13.5,
       paint: {
         "line-color": "rgba(186, 230, 253, 0.58)",
-        "line-width": ["interpolate", ["linear"], ["zoom"], 14, 0.7, 17, 1.35],
-        "line-opacity": ["interpolate", ["linear"], ["zoom"], 14, 0.0, 14.8, 0.65, 17, 0.85]
+        "line-width": ["interpolate", ["linear"], ["zoom"], 13.5, 0.55, 17, 1.35],
+        "line-opacity": ["interpolate", ["linear"], ["zoom"], 13.5, 0.0, 14.3, 0.65, 17, 0.85]
       }
     });
 

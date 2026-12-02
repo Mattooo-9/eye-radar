@@ -3236,6 +3236,11 @@ body {
     height: 42px;
   }
   .live-status-pill {
+    padding: 3px;
+    border-radius: 999px;
+    gap: 0;
+  }
+  .live-status-pill .live-text {
     display: none;
   }
   .top-bar-sensor-pill {
