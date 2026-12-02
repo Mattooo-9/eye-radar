@@ -1300,6 +1300,21 @@ const drawMilitaryCalloutPill = (
 };
 
 
+/**
+ * Returns the lowest road/label overlay layer ID so weather, oblast alerts, and frontline polygons
+ * ALWAYS render cleanly beneath street overlays and city/place labels across every map style.
+ */
+const getOverlayLabelAnchor = (map: maplibregl.Map): string | undefined => {
+  if (map.getLayer("reference-roads-layer")) return "reference-roads-layer";
+  if (map.getLayer("reference-labels-layer")) return "reference-labels-layer";
+  const layers = map.getStyle()?.layers;
+  if (Array.isArray(layers)) {
+    const firstSymbol = layers.find((l) => l.type === "symbol");
+    if (firstSymbol?.id) return firstSymbol.id;
+  }
+  return undefined;
+};
+
 const syncWeatherLayer = async (map: maplibregl.Map, visible: boolean) => {
   try {
     if (!map || !map.isStyleLoaded()) return;
@@ -1325,7 +1340,11 @@ const syncWeatherLayer = async (map: maplibregl.Map, visible: boolean) => {
     }
 
     if (!map.getLayer("rainviewer-radar-layer")) {
-      const beforeLayer = map.getLayer("esri-reference-layer") ? "esri-reference-layer" : undefined;
+      const beforeLayer =
+        (map.getLayer("ukraine-oblasts-neutral-outline") ? "ukraine-oblasts-neutral-outline" : undefined) ??
+        (map.getLayer("ukraine-alerts-fill") ? "ukraine-alerts-fill" : undefined) ??
+        (map.getLayer("frontline-occupied-fill") ? "frontline-occupied-fill" : undefined) ??
+        getOverlayLabelAnchor(map);
       map.addLayer(
         {
           id: "rainviewer-radar-layer",
@@ -1410,7 +1429,10 @@ export const syncUkraineAlerts = (
       });
     }
 
-    const beforeLayerId = map.getLayer("frontline-glow") ? "frontline-glow" : undefined;
+    const beforeLayerId =
+      (map.getLayer("frontline-occupied-fill") ? "frontline-occupied-fill" : undefined) ??
+      (map.getLayer("frontline-glow") ? "frontline-glow" : undefined) ??
+      getOverlayLabelAnchor(map);
 
     // 1. Neutral administrative borders across Ukraine
     if (!map.getLayer("ukraine-oblasts-neutral-outline")) {
@@ -1575,49 +1597,57 @@ const syncUkraineBorders = (map: maplibregl.Map, showFrontline = true) => {
     }
     loadLiveDeepStateFrontline(map);
 
+    const frontlineBeforeLayerId = getOverlayLabelAnchor(map);
+
     if (!map.getLayer("frontline-occupied-fill")) {
-      map.addLayer({
-        id: "frontline-occupied-fill",
-        type: "fill",
-        source: "ukraine-occupied-zone",
-        paint: {
-          "fill-color": [
-            "match",
-            ["get", "zone"],
-            "contested",
-            "#94a3b8",
-            "cadlr_crimea",
-            "#881337",
-            "#7f1d1d"
-          ],
-          "fill-opacity": [
-            "match",
-            ["get", "zone"],
-            "contested",
-            0.16,
-            0.16
-          ]
-        }
-      });
+      map.addLayer(
+        {
+          id: "frontline-occupied-fill",
+          type: "fill",
+          source: "ukraine-occupied-zone",
+          paint: {
+            "fill-color": [
+              "match",
+              ["get", "zone"],
+              "contested",
+              "#94a3b8",
+              "cadlr_crimea",
+              "#881337",
+              "#7f1d1d"
+            ],
+            "fill-opacity": [
+              "match",
+              ["get", "zone"],
+              "contested",
+              0.16,
+              0.16
+            ]
+          }
+        },
+        frontlineBeforeLayerId
+      );
     }
 
     if (!map.getLayer("frontline-occupied-outline")) {
-      map.addLayer({
-        id: "frontline-occupied-outline",
-        type: "line",
-        source: "ukraine-occupied-zone",
-        paint: {
-          "line-color": [
-            "match",
-            ["get", "zone"],
-            "contested",
-            "#cbd5e1",
-            "#f43f5e"
-          ],
-          "line-width": ["interpolate", ["linear"], ["zoom"], 4, 0.9, 8, 1.5, 12, 2.2],
-          "line-opacity": 0.65
-        }
-      });
+      map.addLayer(
+        {
+          id: "frontline-occupied-outline",
+          type: "line",
+          source: "ukraine-occupied-zone",
+          paint: {
+            "line-color": [
+              "match",
+              ["get", "zone"],
+              "contested",
+              "#cbd5e1",
+              "#f43f5e"
+            ],
+            "line-width": ["interpolate", ["linear"], ["zoom"], 4, 0.9, 8, 1.5, 12, 2.2],
+            "line-opacity": 0.65
+          }
+        },
+        frontlineBeforeLayerId
+      );
     }
 
     // 2. Tactical Line of Contact / Frontline (ЛБЗ) — clearly visible combat boundary
@@ -1629,31 +1659,37 @@ const syncUkraineBorders = (map: maplibregl.Map, showFrontline = true) => {
     }
 
     if (!map.getLayer("frontline-glow")) {
-      map.addLayer({
-        id: "frontline-glow",
-        type: "line",
-        source: "ukraine-frontline",
-        paint: {
-          "line-color": "#e11d48",
-          "line-width": ["interpolate", ["linear"], ["zoom"], 4, 3.2, 8, 5.2, 12, 7.5],
-          "line-blur": ["interpolate", ["linear"], ["zoom"], 4, 2.2, 8, 3.2, 12, 4.5],
-          "line-opacity": 0.28
-        }
-      });
+      map.addLayer(
+        {
+          id: "frontline-glow",
+          type: "line",
+          source: "ukraine-frontline",
+          paint: {
+            "line-color": "#e11d48",
+            "line-width": ["interpolate", ["linear"], ["zoom"], 4, 3.2, 8, 5.2, 12, 7.5],
+            "line-blur": ["interpolate", ["linear"], ["zoom"], 4, 2.2, 8, 3.2, 12, 4.5],
+            "line-opacity": 0.28
+          }
+        },
+        frontlineBeforeLayerId
+      );
     }
 
     if (!map.getLayer("frontline-dash")) {
-      map.addLayer({
-        id: "frontline-dash",
-        type: "line",
-        source: "ukraine-frontline",
-        paint: {
-          "line-color": "#f43f5e",
-          "line-width": ["interpolate", ["linear"], ["zoom"], 4, 1.4, 8, 2.2, 12, 3.0],
-          "line-dasharray": [3, 2],
-          "line-opacity": 0.82
-        }
-      });
+      map.addLayer(
+        {
+          id: "frontline-dash",
+          type: "line",
+          source: "ukraine-frontline",
+          paint: {
+            "line-color": "#f43f5e",
+            "line-width": ["interpolate", ["linear"], ["zoom"], 4, 1.4, 8, 2.2, 12, 3.0],
+            "line-dasharray": [3, 2],
+            "line-opacity": 0.82
+          }
+        },
+        frontlineBeforeLayerId
+      );
     }
 
     // Synchronize frontline & occupied zone visibility
@@ -2253,7 +2289,7 @@ export const MapView = ({
       center: initialCenter,
       zoom: initialZoom,
       minZoom: 1.5,
-      maxZoom: 18.0,
+      maxZoom: 19.0,
       pitch: 0, // Direct orthographic 2D top-down view (zero parallax perspective drift!)
       bearing: 0,
       maxPitch: 0,
@@ -2262,9 +2298,10 @@ export const MapView = ({
       touchPitch: false,
       pitchWithRotate: false,
       antialias: true,
+      pixelRatio: typeof window !== "undefined" ? Math.min(window.devicePixelRatio || 1, performanceTier === "LOW" ? 1.5 : 2) : 1,
       attributionControl: false,
-      fadeDuration: 0,
-      maxTileCacheSize: 100
+      fadeDuration: 120,
+      maxTileCacheSize: performanceTier === "LOW" ? 80 : 180
     });
 
     mapRef.current = map;
@@ -2486,6 +2523,15 @@ export const MapView = ({
       syncUkraineAlerts(map, activeAlertsRef.current, showAlertsRef.current !== false, alertStatusRef.current !== "fresh");
       const scaleControl = new maplibregl.ScaleControl({ maxWidth: 110, unit: "metric" });
       map.addControl(scaleControl, "bottom-right");
+      triggerInstantRedraw();
+    });
+    map.on("style.load", () => {
+      applyImmediateSolarLighting(map);
+      syncUkraineBorders(map, showFrontlineRef.current !== false);
+      syncUkraineAlerts(map, activeAlertsRef.current, showAlertsRef.current !== false, alertStatusRef.current !== "fresh");
+      if (performanceTierRef.current !== "LOW" && showWeatherRef.current !== false) {
+        void syncWeatherLayer(map, true);
+      }
       triggerInstantRedraw();
     });
     map.on("styledata", () => {

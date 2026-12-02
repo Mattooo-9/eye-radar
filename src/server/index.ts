@@ -98,11 +98,11 @@ healthTracker.setSourceConfig(
   "Опціональний канал: для хмарного IP потрібна авторизація OPENSKY_USERNAME/PASSWORD (активні adsb.lol та adsb.fi)",
   150_000
 );
-healthTracker.setSourceConfig("alerts.in.ua", true, undefined, 90_000);
-healthTracker.setSourceConfig("public.osint", true, undefined, 90_000);
-healthTracker.setSourceConfig("nasa-firms", true, undefined, 180_000);
-healthTracker.setSourceConfig("deepstate.frontline", true, undefined, 1_500_000);
-healthTracker.setSourceConfig("open-meteo", true, undefined, 180_000);
+healthTracker.setSourceConfig("alerts.in.ua", true, undefined, 90_000, 8_000);
+healthTracker.setSourceConfig("public.osint", true, undefined, 90_000, 10_000);
+healthTracker.setSourceConfig("nasa-firms", true, undefined, 180_000, 15_000);
+healthTracker.setSourceConfig("deepstate.frontline", true, undefined, 1_500_000, 15_000);
+healthTracker.setSourceConfig("open-meteo", true, undefined, 180_000, 8_000);
 healthTracker.setSourceConfig("sdr.receiver", sdrReceiverSource.isConfigured(), "Локальний SDR-приймач не підключено (не задано SDR_FEED_URL)", 60_000);
 healthTracker.setSourceConfig("ground.sensor", groundSensorSource.isConfigured(), "Наземний сенсор не підключено (не задано GROUND_SENSOR_URL)", 60_000);
 healthTracker.setSourceConfig("satellite.eo_coords", satelliteCoordSource.isConfigured(), "Оптичний супутниковий канал не підключено (не задано SATELLITE_EO_URL)", 120_000);

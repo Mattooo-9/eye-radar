@@ -54,6 +54,7 @@ interface SourceInternalStats {
   configured: boolean;
   configReason?: string;
   maxStaleMs: number;
+  maxLatencyMs: number;
   lastAttemptAt: number;
   lastSuccess: number;
   lastObservedAt: number;
@@ -112,7 +113,10 @@ export class SourceHealthTracker {
     return this.calculateState(s, now);
   }
 
-  registerSource(name: string, options?: { configured?: boolean; configReason?: string; maxStaleMs?: number }): void {
+  registerSource(
+    name: string,
+    options?: { configured?: boolean; configReason?: string; maxStaleMs?: number; maxLatencyMs?: number }
+  ): void {
     const existing = this.sources.get(name);
     if (!existing) {
       this.sources.set(name, {
@@ -120,6 +124,7 @@ export class SourceHealthTracker {
         configured: options?.configured ?? true,
         configReason: options?.configReason,
         maxStaleMs: options?.maxStaleMs ?? 75_000,
+        maxLatencyMs: options?.maxLatencyMs ?? 5_000,
         lastAttemptAt: 0,
         lastSuccess: 0,
         lastObservedAt: 0,
@@ -137,11 +142,18 @@ export class SourceHealthTracker {
       if (options.configured !== undefined) existing.configured = options.configured;
       if (options.configReason !== undefined) existing.configReason = options.configReason;
       if (options.maxStaleMs !== undefined) existing.maxStaleMs = options.maxStaleMs;
+      if (options.maxLatencyMs !== undefined) existing.maxLatencyMs = options.maxLatencyMs;
     }
   }
 
-  setSourceConfig(name: string, configured: boolean, configReason?: string, maxStaleMs?: number): void {
-    this.registerSource(name, { configured, configReason, maxStaleMs });
+  setSourceConfig(
+    name: string,
+    configured: boolean,
+    configReason?: string,
+    maxStaleMs?: number,
+    maxLatencyMs?: number
+  ): void {
+    this.registerSource(name, { configured, configReason, maxStaleMs, maxLatencyMs });
   }
 
   recordSuccess(
@@ -155,6 +167,7 @@ export class SourceHealthTracker {
       name,
       configured: true,
       maxStaleMs: 75_000,
+      maxLatencyMs: 5_000,
       lastAttemptAt: 0,
       lastSuccess: 0,
       lastObservedAt: 0,
@@ -205,6 +218,7 @@ export class SourceHealthTracker {
       name,
       configured: true,
       maxStaleMs: 75_000,
+      maxLatencyMs: 5_000,
       lastAttemptAt: 0,
       lastSuccess: 0,
       lastObservedAt: 0,
@@ -241,7 +255,7 @@ export class SourceHealthTracker {
     if (
       s.consecutiveErrors >= 1 ||
       s.errorCount >= 3 ||
-      s.lastLatencyMs > 5000 ||
+      s.lastLatencyMs > s.maxLatencyMs ||
       timeCalibrationService.isTimingDegraded(s.name)
     ) {
       return "DEGRADED";
@@ -274,7 +288,7 @@ export class SourceHealthTracker {
     }
     if (state === "DEGRADED") {
       if (s.lastError) return `Помилка оновлення: ${s.lastError}`;
-      if (s.lastLatencyMs > 5000) return `Висока затримка відповіді (${s.lastLatencyMs} мс)`;
+      if (s.lastLatencyMs > s.maxLatencyMs) return `Висока затримка відповіді (${s.lastLatencyMs} мс)`;
       return "Деградація синхронізації джерела";
     }
     if (s.lastError) {

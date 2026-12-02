@@ -66,6 +66,7 @@ export const useWsRadar = (
   );
   const socketRef = useRef<WebSocket | null>(null);
   const reconnectTimerRef = useRef<number | null>(null);
+  const reconnectDelayRef = useRef<number>(1500);
   const pollTimerRef = useRef<number | null>(null);
   const workerRef = useRef<Worker | null>(null);
   const fallbackTracksMap = useRef<Map<string, CompactTrackPacket>>(new Map());
@@ -290,16 +291,22 @@ export const useWsRadar = (
 
         socket.onopen = () => {
           if (unmounted) return;
+          reconnectDelayRef.current = 1500;
+          lastWsFrameAtRef.current = Date.now();
           setConnectionState("open");
         };
 
         socket.onclose = () => {
           if (unmounted) return;
           setConnectionState("closed");
-          // Exponential backoff: double the wait time up to a max of 30 seconds
-          const prev = reconnectTimerRef.current ?? 3000;
-          const next = Math.min(prev * 2, 30000);
-          reconnectTimerRef.current = window.setTimeout(connect, next);
+          if (reconnectTimerRef.current) {
+            clearTimeout(reconnectTimerRef.current);
+            reconnectTimerRef.current = null;
+          }
+          // True exponential backoff: 1.5s -> 3s -> 6s -> 12s -> capped at 15s
+          const delay = reconnectDelayRef.current;
+          reconnectDelayRef.current = Math.min(delay * 2, 15_000);
+          reconnectTimerRef.current = window.setTimeout(connect, delay);
         };
 
         socket.onerror = () => {
@@ -391,6 +398,11 @@ export const useWsRadar = (
               } else if (kind === 3 && Array.isArray(payload)) {
                 trackStore.setUncertaintyEvents(payload);
                 setUncertaintyEvents(payload);
+              } else if (kind === 9 && parsed[3] !== "pong") {
+                // Reply to server heartbeat ping so the connection stays alive permanently
+                if (socketRef.current?.readyState === WebSocket.OPEN) {
+                  socketRef.current.send(JSON.stringify([9, Number(parsed[1]) || Date.now(), "pong"]));
+                }
               }
             } catch {}
           }
@@ -418,8 +430,28 @@ export const useWsRadar = (
       }
     };
 
+    const handleOnline = () => {
+      if (unmounted) return;
+      reconnectDelayRef.current = 1500;
+      if (reconnectTimerRef.current) {
+        clearTimeout(reconnectTimerRef.current);
+        reconnectTimerRef.current = null;
+      }
+      if (!socketRef.current || socketRef.current.readyState !== WebSocket.OPEN) {
+        try {
+          socketRef.current?.close();
+        } catch {}
+        socketRef.current = null;
+        void connect();
+      }
+      void pollFallback(true);
+    };
+
     if (typeof document !== "undefined") {
       document.addEventListener("visibilitychange", handleVisibilityChange);
+    }
+    if (typeof window !== "undefined") {
+      window.addEventListener("online", handleOnline);
     }
 
     void connect();
@@ -445,6 +477,9 @@ export const useWsRadar = (
       unmounted = true;
       if (typeof document !== "undefined") {
         document.removeEventListener("visibilitychange", handleVisibilityChange);
+      }
+      if (typeof window !== "undefined") {
+        window.removeEventListener("online", handleOnline);
       }
       if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
       if (pollTimerRef.current) clearInterval(pollTimerRef.current);

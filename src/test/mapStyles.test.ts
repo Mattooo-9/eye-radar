@@ -32,8 +32,10 @@ describe("Stage 4 — Protomaps / PMTiles Basemap Optimization", () => {
     expect(serialized).not.toContain("mt1.google.com");
     expect(serialized).toContain("server.arcgisonline.com/ArcGIS/rest/services/World_Imagery");
     expect(serialized).toContain("pmtiles://");
-    expect((lowStyle.sources["satellite-tiles"] as any).maxzoom).toBe(12);
-    expect((normalStyle.sources["satellite-tiles"] as any).maxzoom).toBe(17);
+    expect((lowStyle.sources["satellite-tiles"] as any).maxzoom).toBe(15);
+    expect((normalStyle.sources["satellite-tiles"] as any).maxzoom).toBe(19);
+    expect((normalStyle.sources["reference-roads"] as any)?.tiles?.[0]).toContain("World_Transportation");
+    expect(lowStyle.sources["reference-roads"]).toBeUndefined();
   });
 
   it("switches cleanly between realistic satellite, OpenFreeMap vector, custom PMTiles, and offline local PMTiles", () => {

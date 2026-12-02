@@ -12,6 +12,9 @@ export const LOCAL_PMTILES_PATH = "/tiles/ukraine-overview.pmtiles";
 const ESRI_WORLD_IMAGERY_TILES = [
   "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}"
 ];
+const ESRI_TRANSPORTATION_TILES = [
+  "https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Transportation/MapServer/tile/{z}/{y}/{x}"
+];
 const ESRI_REFERENCE_LABELS_TILES = [
   "https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}"
 ];
@@ -100,59 +103,90 @@ export function buildRealisticSatelliteStyle(options: {
       maxzoom: Math.min(typeof layer.maxzoom === "number" ? layer.maxzoom : 7, 7)
     })) as StyleSpecification["layers"];
 
+  const sources: StyleSpecification["sources"] = {
+    "satellite-tiles": {
+      type: "raster",
+      tiles: ESRI_WORLD_IMAGERY_TILES,
+      tileSize: 256,
+      maxzoom: isLow ? 15 : 19,
+      attribution: "Imagery © Esri, Maxar, Earthstar Geographics"
+    },
+    "reference-labels": {
+      type: "raster",
+      tiles: ESRI_REFERENCE_LABELS_TILES,
+      tileSize: 256,
+      minzoom: 6,
+      maxzoom: isLow ? 15 : 19
+    },
+    protomaps: {
+      type: "vector",
+      url: `pmtiles://${absolutePmtilesUrl}`,
+      maxzoom: 5,
+      attribution: "© OpenStreetMap · Protomaps"
+    }
+  };
+
+  if (!isLow) {
+    sources["reference-roads"] = {
+      type: "raster",
+      tiles: ESRI_TRANSPORTATION_TILES,
+      tileSize: 256,
+      minzoom: 10,
+      maxzoom: 19
+    };
+  }
+
+  const layers: StyleSpecification["layers"] = [
+    {
+      id: "satellite-tiles-layer",
+      type: "raster",
+      source: "satellite-tiles",
+      paint: {
+        "raster-opacity": 1.0,
+        "raster-fade-duration": 120,
+        "raster-resampling": "linear",
+        "raster-brightness-max": 0.96,
+        "raster-saturation": -0.02,
+        "raster-contrast": 0.14
+      }
+    }
+  ];
+
+  if (!isLow) {
+    layers.push({
+      id: "reference-roads-layer",
+      type: "raster",
+      source: "reference-roads",
+      minzoom: 10,
+      paint: {
+        "raster-opacity": ["interpolate", ["linear"], ["zoom"], 10, 0.0, 11.5, 0.48, 15, 0.72],
+        "raster-fade-duration": 120,
+        "raster-resampling": "linear"
+      }
+    });
+  }
+
+  layers.push(
+    {
+      id: "reference-labels-layer",
+      type: "raster",
+      source: "reference-labels",
+      minzoom: 6,
+      paint: {
+        "raster-opacity": ["interpolate", ["linear"], ["zoom"], 6, 0.76, 11, 0.88, 15, 0.96],
+        "raster-fade-duration": 120,
+        "raster-resampling": "linear"
+      }
+    },
+    ...overlayLayers
+  );
+
   return {
     version: 8,
     glyphs: PROTOMAPS_GLYPHS_URL,
     sprite: PROTOMAPS_SPRITE_DARK_URL,
-    sources: {
-      "satellite-tiles": {
-        type: "raster",
-        tiles: ESRI_WORLD_IMAGERY_TILES,
-        tileSize: 256,
-        maxzoom: isLow ? 12 : 17,
-        attribution: "Imagery © Esri, Maxar, Earthstar Geographics"
-      },
-      "reference-labels": {
-        type: "raster",
-        tiles: ESRI_REFERENCE_LABELS_TILES,
-        tileSize: 256,
-        minzoom: 6,
-        maxzoom: isLow ? 12 : 16
-      },
-      protomaps: {
-        type: "vector",
-        url: `pmtiles://${absolutePmtilesUrl}`,
-        maxzoom: 5,
-        attribution: "© OpenStreetMap · Protomaps"
-      }
-    },
-    layers: [
-      {
-        id: "satellite-tiles-layer",
-        type: "raster",
-        source: "satellite-tiles",
-        paint: {
-          "raster-opacity": 1.0,
-          "raster-fade-duration": 0,
-          "raster-resampling": "linear",
-          "raster-brightness-max": 0.95,
-          "raster-saturation": -0.05,
-          "raster-contrast": 0.12
-        }
-      },
-      {
-        id: "reference-labels-layer",
-        type: "raster",
-        source: "reference-labels",
-        minzoom: 6,
-        paint: {
-          "raster-opacity": 0.62,
-          "raster-fade-duration": 0,
-          "raster-resampling": "linear"
-        }
-      },
-      ...overlayLayers
-    ]
+    sources,
+    layers
   };
 }
 

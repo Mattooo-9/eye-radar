@@ -17,7 +17,7 @@ type ExtendedSession = ClientSession & {
 type IncomingClientMessage =
   | [kind: 0 | 1, userId: string, lat: number, lon: number, accuracy: number, timestamp: number, trustScore?: number, flags?: string]
   | [kind: 8, lastSeq: number] // resume / reconcile request
-  | [kind: 9, clientTimestamp: number]; // ping
+  | [kind: 9, clientTimestamp: number, mode?: "ping" | "pong"]; // ping or pong
 
 interface CachedDelta {
   seq: number;
@@ -77,6 +77,10 @@ export class RadarHub {
       }
 
       socket.on("message", (data) => this.onMessage(socket, data));
+      socket.on("pong", () => {
+        const s = this.sessions.get(socket);
+        if (s) s.lastHeartbeat = Date.now();
+      });
       socket.on("close", () => {
         this.sessions.delete(socket);
       });
@@ -107,16 +111,21 @@ export class RadarHub {
 
   private sendHeartbeat(): void {
     const now = Date.now();
-    const payload = JSON.stringify([9, now, this.currentSeq]);
+    const payload = JSON.stringify([9, now, this.currentSeq, "ping"]);
     for (const [socket, session] of this.sessions.entries()) {
       if (socket.readyState === socket.OPEN) {
-        // Drop client if no response to heartbeat in 30s
-        if (session.lastHeartbeat && now - session.lastHeartbeat > 30_000) {
+        // Drop truly dead client if no WS pong or app heartbeat response in 45s
+        if (session.lastHeartbeat && now - session.lastHeartbeat > 45_000) {
           socket.terminate();
           this.sessions.delete(socket);
           continue;
         }
-        socket.send(payload, { binary: false });
+        try {
+          socket.ping();
+        } catch {}
+        try {
+          socket.send(payload, { binary: false });
+        } catch {}
       }
     }
   }
@@ -280,11 +289,16 @@ export class RadarHub {
 
       session.lastHeartbeat = Date.now();
 
-      // Kind 9: Client Pong
+      // Kind 9: Client Ping / Pong
       if (kind === 9) {
-        const clientSent = parsed[1];
-        const rtt = Date.now() - clientSent;
-        socket.send(JSON.stringify([9, Date.now(), rtt]));
+        const mode = parsed[2];
+        // Client pong replying to our server heartbeat: lastHeartbeat is already refreshed above; do not echo back.
+        if (mode === "pong") {
+          return;
+        }
+        const clientSent = Number(parsed[1]) || Date.now();
+        const rtt = Math.max(0, Date.now() - clientSent);
+        socket.send(JSON.stringify([9, Date.now(), rtt, "pong"]));
         return;
       }
 
