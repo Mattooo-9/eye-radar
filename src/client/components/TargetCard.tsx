@@ -302,7 +302,11 @@ export const TargetCard = ({
             <span className="label">Точність позиції</span>
             <span className="value">{formatUncertainty(uncertaintyRadius)}</span>
             <span className="sub-value">
-              {confidence ? `Довіра джерела: ${Math.round(confidence * 100)}%` : "Оцінка джерела"}
+              {confidence
+                ? isSensor
+                  ? `Сенсор ADS-B: ${Math.round(confidence * 100)}%`
+                  : `Байєсівська оцінка: ${Math.round(confidence * 100)}%`
+                : "Оцінка джерела"}
             </span>
           </div>
         </div>

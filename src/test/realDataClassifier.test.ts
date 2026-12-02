@@ -2,10 +2,11 @@ import { describe, expect, it } from "vitest";
 import {
   classifyAirThreatSector,
   classifyMilitaryTransponder,
+  computeBayesianThreatPosteriors,
   detectBlanketNationwideSiren
 } from "../server/core/realDataClassifier.js";
 
-describe("Real-Data Multi-Stage Classifier & Cross-Source Corroboration", () => {
+describe("Real-Data Bayesian Multi-Hypothesis Classifier & Cross-Source Corroboration", () => {
   it("classifies military ADS-B transponders accurately by airframe & callsign role", () => {
     const awacs = classifyMilitaryTransponder({
       callsign: "HVK42",
@@ -42,6 +43,35 @@ describe("Real-Data Multi-Stage Classifier & Cross-Source Corroboration", () => 
       altitudeM: 16200
     });
     expect(isr.role).toBe("strategic_isr");
+  });
+
+  it("computes valid normalized Bayesian posterior probabilities without outdated Shahed-136 defaults", () => {
+    const posteriors = computeBayesianThreatPosteriors({
+      alertType: "AIR",
+      frontlineDistKm: 120,
+      hasUpstreamWave: false,
+      isBlanketNationwideSiren: false,
+      hasThermalCorroboration: false
+    });
+    const sum = posteriors.reduce((acc, p) => acc + p.probability, 0);
+    expect(sum).toBeCloseTo(1.0, 2);
+    // Isolated district alarm without bulletin/wave stays honestly unconfirmed_sector
+    expect(posteriors[0].id).toBe("unconfirmed_sector");
+    expect(JSON.stringify(posteriors)).not.toContain("Shahed-136");
+
+    // Modern Gerber / Parodiya decoy bulletin shifts posterior to decoy_recon_uav
+    const decoyPosteriors = computeBayesianThreatPosteriors({
+      alertType: "AIR",
+      frontlineDistKm: 90,
+      hasUpstreamWave: true,
+      waveImpliedSpeedMs: 45,
+      isBlanketNationwideSiren: false,
+      bulletinText: "БпЛА типу Гербера / імітатор на Київщині",
+      bulletinTargetType: "uav",
+      hasThermalCorroboration: false
+    });
+    expect(decoyPosteriors[0].id).toBe("decoy_recon_uav");
+    expect(decoyPosteriors[0].probability).toBeGreaterThan(0.5);
   });
 
   it("detects nationwide simultaneous blanket alarms (MiG-31K pattern)", () => {
@@ -91,10 +121,13 @@ describe("Real-Data Multi-Stage Classifier & Cross-Source Corroboration", () => 
     });
 
     expect(res.trackType).toBe("munition");
-    expect(res.modelName).toContain("Ракетна загроза");
+    expect(res.modelName).toContain("Ракетна");
+    expect(res.modelName).not.toContain("Shahed");
     expect(res.corroboratedBy).toContain("NASA FIRMS VIIRS");
+    expect(res.evidence).toContain("bayesian_multi_hypothesis");
     expect(res.evidence).toContain("cross_source_bulletin_corroborated");
     expect(res.evidence).toContain("thermal_viirs_corroborated");
+    expect(res.provenanceSummary).toContain("Ймовірність:");
     expect(res.uncertaintyRadiusM).toBeGreaterThanOrEqual(2500);
   });
 });

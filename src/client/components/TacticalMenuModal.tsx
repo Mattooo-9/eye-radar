@@ -325,7 +325,7 @@ export const TacticalMenuModal: React.FC<TacticalMenuModalProps> = ({
                   onClick={() => onToggleFilter("uav")}
                 >
                   <span className="filter-sym">🔴</span>
-                  <span className="filter-name">БПЛА (Shahed/Розвідка)</span>
+                  <span className="filter-name">БпЛА (Ударні / Імітатори / Розвідка)</span>
                   <span className="filter-count">{uavCount}</span>
                 </button>
 

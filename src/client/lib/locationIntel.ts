@@ -211,7 +211,7 @@ export function getLocationIntel(
   if (hasActiveAlert) {
     if (closestThreat && (closestThreat.type === "uav" || closestThreat.type === "munition") && closestThreat.distanceKm < 35) {
       summaryStatus = "CRITICAL";
-      alertTypeDesc = closestThreat.type === "uav" ? "Загроза ударних БПЛА (Шахед) у секторі" : "Ракетна небезпека / Швидкісна ціль";
+      alertTypeDesc = closestThreat.type === "uav" ? "Загроза ударних БпЛА у секторі" : "Ракетна небезпека / Швидкісна ціль";
     } else {
       summaryStatus = "WARNING";
       alertTypeDesc = "Повітряна тривога в області";

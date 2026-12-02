@@ -130,7 +130,7 @@ export const CitizenReportModal = ({
                   <span className="cat-icon">🔊</span>
                   <div className="cat-info">
                     <strong className="cat-name">Звук «мопеда»</strong>
-                    <span className="cat-sub">Двигун БПЛА Shahed / розвідник</span>
+                    <span className="cat-sub">Двигун ударного БпЛА / розвідник</span>
                   </div>
                 </button>
 

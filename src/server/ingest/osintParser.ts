@@ -168,9 +168,15 @@ function classifyKinematics(effectiveType: TrackType, text: string): {
     };
   }
   if (isExplicitShahed) {
+    const isDecoy = lower.includes("гербера") || lower.includes("пародія") || lower.includes("імітат");
+    const literallyNamedShahed = lower.includes("шахед") || lower.includes("shahed");
     return {
       speed: 0,
-      model: "Shahed / Герань",
+      model: isDecoy
+        ? "БпЛА-імітатор (Гербера / Пародія)"
+        : literallyNamedShahed
+        ? "Ударний БпЛА (Герань / Shahed)"
+        : "Ударний БпЛА (Герань / Італмас)",
       maxAgeMs: 12 * 60 * 1000
     };
   }
