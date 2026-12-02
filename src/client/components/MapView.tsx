@@ -1816,18 +1816,18 @@ const drawSingleFirmsDot = (
   isSelected: boolean
 ) => {
   ctx.save();
-  ctx.fillStyle = isSelected ? "rgba(249, 115, 22, 0.35)" : "rgba(249, 115, 22, 0.12)";
+  ctx.fillStyle = isSelected ? "rgba(249, 115, 22, 0.42)" : "rgba(249, 115, 22, 0.24)";
   ctx.beginPath();
-  ctx.arc(x, y, isSelected ? 9 : 5, 0, Math.PI * 2);
+  ctx.arc(x, y, isSelected ? 10 : 6.5, 0, Math.PI * 2);
   ctx.fill();
 
   ctx.fillStyle = "#f97316";
   ctx.beginPath();
-  ctx.arc(x, y, isSelected ? 4 : 2.8, 0, Math.PI * 2);
+  ctx.arc(x, y, isSelected ? 4.5 : 3.2, 0, Math.PI * 2);
   ctx.fill();
 
-  ctx.strokeStyle = "#fed7aa";
-  ctx.lineWidth = 1;
+  ctx.strokeStyle = "#ffedd5";
+  ctx.lineWidth = 1.1;
   ctx.stroke();
   ctx.restore();
 };
@@ -2334,10 +2334,20 @@ export const MapView = ({
     const handleWindowResize = () => {
       map.resize();
       resizeCanvasSafe();
+      if (renderRef.current) renderRef.current();
     };
 
     window.addEventListener("resize", handleWindowResize);
     window.Telegram?.WebApp?.onEvent?.("viewportChanged", handleWindowResize);
+    let resizeObserver: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== "undefined" && mapContainerRef.current) {
+      resizeObserver = new ResizeObserver(() => {
+        handleWindowResize();
+      });
+      resizeObserver.observe(mapContainerRef.current);
+    }
+    const initResizeTimer = window.setTimeout(handleWindowResize, 220);
+    const initResizeRaf = window.requestAnimationFrame(handleWindowResize);
 
     const triggerInstantRedraw = () => {
       if (renderRef.current) {
@@ -2419,7 +2429,7 @@ export const MapView = ({
       triggerInstantRedraw();
     });
     map.on("idle", () => {
-      if (!map.getLayer("ukraine-alerts-fill")) {
+      if (!map.getLayer("ukraine-alerts-fill") || !map.getLayer("frontline-dash")) {
         syncUkraineBorders(map, showFrontlineRef.current !== false);
         syncUkraineAlerts(map, activeAlertsRef.current, showAlertsRef.current !== false, alertStatusRef.current !== "fresh");
       }
@@ -2467,6 +2477,9 @@ export const MapView = ({
     resizeCanvasSafe();
 
     return () => {
+      window.clearTimeout(initResizeTimer);
+      window.cancelAnimationFrame(initResizeRaf);
+      resizeObserver?.disconnect();
       window.removeEventListener("resize", handleWindowResize);
       window.Telegram?.WebApp?.offEvent?.("viewportChanged", handleWindowResize);
       map.off("click", handleMapClick);

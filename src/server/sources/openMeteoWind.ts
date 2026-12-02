@@ -16,38 +16,28 @@ export class OpenMeteoWindSource {
       return [...this.cache.values()];
     }
 
-    try {
-      // Fetch for Central Ukraine (around Cherkasy / Kyiv)
-      const res = await fetch(
-        "https://api.open-meteo.com/v1/forecast?latitude=49.44&longitude=32.06&current=wind_speed_10m,wind_direction_10m",
-        { signal: AbortSignal.timeout(6000) }
-      );
+    const res = await fetch(
+      "https://api.open-meteo.com/v1/forecast?latitude=49.44&longitude=32.06&current=wind_speed_10m,wind_direction_10m",
+      { signal: AbortSignal.timeout(6000) }
+    );
 
-      if (res.ok) {
-        const data = (await res.json()) as { current?: { wind_speed_10m: number; wind_direction_10m: number } };
-        if (data.current) {
-          const sample: WindSample = {
-            city: "Central Ukraine",
-            speedKmh: data.current.wind_speed_10m,
-            directionDeg: data.current.wind_direction_10m,
-            timestamp: now
-          };
-          this.cache.set("central", sample);
-          this.lastFetch = now;
-          return [sample];
-        }
-      }
-    } catch {
-      // Graceful fallback
+    if (!res.ok) {
+      throw new Error(`Open-Meteo HTTP ${res.status}`);
     }
 
-    // Default seasonal wind
-    const fallback: WindSample = {
+    const data = (await res.json()) as { current?: { wind_speed_10m: number; wind_direction_10m: number } };
+    if (!data.current || typeof data.current.wind_speed_10m !== "number") {
+      throw new Error("Open-Meteo: некоректна відповідь без поточних метеоданих");
+    }
+
+    const sample: WindSample = {
       city: "Central Ukraine",
-      speedKmh: 18,
-      directionDeg: 270, // Westerly
+      speedKmh: data.current.wind_speed_10m,
+      directionDeg: data.current.wind_direction_10m,
       timestamp: now
     };
-    return [fallback];
+    this.cache.set("central", sample);
+    this.lastFetch = now;
+    return [sample];
   }
 }

@@ -65,6 +65,7 @@ export function validateOpenSkyPacket(payload: unknown): boolean {
 export class OpenSkyLiveSource implements Source {
   name = "opensky.live";
   private lastFetch = 0;
+  private backoffUntil = 0;
   private cache: UnifiedObservation[] = [];
   private readonly endpoint: string;
 
@@ -77,91 +78,108 @@ export class OpenSkyLiveSource implements Source {
 
   async fetchTracks(): Promise<UnifiedObservation[]> {
     const now = Date.now();
-    if (now - this.lastFetch < 7000 && this.cache.length > 0) {
+    if (now < this.backoffUntil) {
+      const remainSec = Math.ceil((this.backoffUntil - now) / 1000);
+      throw new Error(`OpenSky HTTP 429: пауза ліміту запитів ще ${remainSec} с (потрібна авторизація OPENSKY_USERNAME/PASSWORD)`);
+    }
+    if (now - this.lastFetch < 45_000 && this.cache.length > 0) {
       return this.cache;
     }
 
-    try {
-      const res = await fetch(this.endpoint, {
-        headers: {
-          "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
-          Accept: "application/json"
-        },
-        signal: AbortSignal.timeout(9000)
-      });
+    const headers: Record<string, string> = {
+      "User-Agent": "EyeRadar/2.0 (Civil Airspace Monitor)",
+      Accept: "application/json"
+    };
+    const user = (process.env.OPENSKY_USERNAME || "").trim();
+    const pass = (process.env.OPENSKY_PASSWORD || "").trim();
+    if (user && pass) {
+      headers.Authorization = `Basic ${Buffer.from(`${user}:${pass}`).toString("base64")}`;
+    }
 
-      if (!res.ok) {
-        return this.cache;
+    const res = await fetch(this.endpoint, {
+      headers,
+      signal: AbortSignal.timeout(9000)
+    });
+
+    if (!res.ok) {
+      if (res.status === 429) {
+        const retryHeader = Number(res.headers.get("x-rate-limit-retry-after-seconds") || res.headers.get("retry-after") || 0);
+        const backoffMs = retryHeader > 0 ? Math.min(retryHeader * 1000, 15 * 60_000) : 180_000;
+        this.backoffUntil = now + backoffMs;
+        throw new Error(
+          `OpenSky HTTP 429: перевищено анонімний ліміт IP (${Math.round(backoffMs / 1000)} с паузи; додайте OPENSKY_USERNAME/PASSWORD)`
+        );
       }
-
-      const payload = (await res.json()) as OpenSkyLivePayload;
-      if (!validateOpenSkyPacket(payload)) {
-        console.warn("⚠️ OpenSkyLiveSource: payload failed empirical packet validation.");
-        return this.cache;
+      if (res.status === 401 || res.status === 403) {
+        throw new Error(`OpenSky HTTP ${res.status}: помилка авторизації API`);
       }
+      throw new Error(`OpenSky HTTP ${res.status}`);
+    }
 
-      const observations: UnifiedObservation[] = [];
-      const pubTime = payload.time ? payload.time * 1000 : now;
+    const payload = (await res.json()) as OpenSkyLivePayload;
+    if (!validateOpenSkyPacket(payload)) {
+      throw new Error("OpenSky: некоректна структура відповіді API");
+    }
 
-      for (const st of payload.states ?? []) {
-        const hex = st[0]?.toLowerCase();
-        const lon = st[5];
-        const lat = st[6];
-        const onGround = st[8];
-        const velocity = st[9];
-        const track = st[10];
-        const alt = st[7];
-        const callsign = (st[1] ?? "").trim();
-        const observedAt = st[3] ? st[3] * 1000 : pubTime;
+    const observations: UnifiedObservation[] = [];
+    const pubTime = payload.time ? payload.time * 1000 : now;
 
-        if (
-          hex &&
-          lat !== null &&
-          lon !== null &&
-          !onGround &&
-          velocity !== null &&
-          velocity > 20 &&
-          lat >= 43 && lat <= 54 && lon >= 22 && lon <= 42
-        ) {
-          const gate = shouldIngestAdsbContact(lat, lon, callsign);
-          if (!gate.allowed) {
-            continue;
-          }
+    for (const st of payload.states ?? []) {
+      const hex = st[0]?.toLowerCase();
+      const lon = st[5];
+      const lat = st[6];
+      const onGround = st[8];
+      const velocity = st[9];
+      const track = st[10];
+      const alt = st[7];
+      const callsign = (st[1] ?? "").trim();
+      const observedAt = st[3] ? st[3] * 1000 : pubTime;
 
-          const assignedModel = gate.isMil ? "Військовий борт (OpenSky)" : "Повітряне судно (OpenSky)";
-
-          observations.push(
-            createUnifiedObservation({
-              source_id: "opensky.live",
-              source_family: "adsb",
-              event_id: `opensky-${hex}-${pubTime}`,
-              object_id: `adsb-${hex}`,
-              observed_at: observedAt,
-              published_at: pubTime,
-              received_at: now,
-              lat,
-              lon,
-              speed: velocity,
-              heading: track !== null ? Math.round(track) : 0,
-              altitude: alt !== null ? Math.round(alt) : undefined,
-              object_type: "aircraft",
-              measurement_accuracy: 150,
-              source_quality: 0.92,
-              confidence: 0.95,
-              evidence: [`hex_${hex}`, `sensor_count_${st[12]?.length ?? 1}`, "opensky_adsb"],
-              provenance: `OpenSky Network Live [${st[2] || "INTL"}]`,
-              callsign: callsign || hex.toUpperCase(),
-              model: assignedModel
-            })
-          );
+      if (
+        hex &&
+        lat !== null &&
+        lon !== null &&
+        !onGround &&
+        velocity !== null &&
+        velocity > 20 &&
+        lat >= 43 && lat <= 54 && lon >= 22 && lon <= 42
+      ) {
+        const gate = shouldIngestAdsbContact(lat, lon, callsign);
+        if (!gate.allowed) {
+          continue;
         }
-      }
 
-      this.cache = observations;
-      this.lastFetch = now;
-      return observations;
-    } catch {
-      return this.cache;
+        const assignedModel = gate.isMil ? "Військовий борт (OpenSky)" : "Повітряне судно (OpenSky)";
+
+        observations.push(
+          createUnifiedObservation({
+            source_id: "opensky.live",
+            source_family: "adsb",
+            event_id: `opensky-${hex}-${pubTime}`,
+            object_id: `adsb-${hex}`,
+            observed_at: observedAt,
+            published_at: pubTime,
+            received_at: now,
+            lat,
+            lon,
+            speed: velocity,
+            heading: track !== null ? Math.round(track) : 0,
+            altitude: alt !== null ? Math.round(alt) : undefined,
+            object_type: "aircraft",
+            measurement_accuracy: 150,
+            source_quality: 0.92,
+            confidence: 0.95,
+            evidence: [`hex_${hex}`, `sensor_count_${st[12]?.length ?? 1}`, "opensky_adsb"],
+            provenance: `OpenSky Network Live [${st[2] || "INTL"}]`,
+            callsign: callsign || hex.toUpperCase(),
+            model: assignedModel
+          })
+        );
+      }
     }
+
+    this.cache = observations;
+    this.lastFetch = now;
+    return observations;
   }
 }

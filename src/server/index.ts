@@ -86,6 +86,24 @@ const localReceiverSource = new LocalReceiverSource();
 const publicOsintSource = new PublicOsintFeedSource();
 const healthTracker = new SourceHealthTracker();
 sourceRegistry.setHealthTracker(healthTracker);
+
+// Declare explicit configuration status & realistic freshness windows for every source
+healthTracker.setSourceConfig("adsb.lol", true, undefined, 75_000);
+healthTracker.setSourceConfig("airplanes.live", true, undefined, 75_000);
+healthTracker.setSourceConfig("opensky.live", true, undefined, 150_000);
+healthTracker.setSourceConfig("alerts.in.ua", true, undefined, 90_000);
+healthTracker.setSourceConfig("public.osint", true, undefined, 90_000);
+healthTracker.setSourceConfig("nasa-firms", true, undefined, 180_000);
+healthTracker.setSourceConfig("open-meteo", true, undefined, 180_000);
+healthTracker.setSourceConfig("sdr.receiver", sdrReceiverSource.isConfigured(), "Локальний SDR-приймач не підключено (не задано SDR_FEED_URL)", 60_000);
+healthTracker.setSourceConfig("ground.sensor", groundSensorSource.isConfigured(), "Наземний сенсор не підключено (не задано GROUND_SENSOR_URL)", 60_000);
+healthTracker.setSourceConfig("satellite.eo_coords", satelliteCoordSource.isConfigured(), "Оптичний супутниковий канал не підключено (не задано SATELLITE_EO_URL)", 120_000);
+healthTracker.setSourceConfig("earth-observation", false, "Провайдер супутникової оптики не налаштовано", 180_000);
+healthTracker.setSourceConfig("local.sdr", false, "Локальний dump1090 вимкнено в хмарному середовищі", 60_000);
+healthTracker.setSourceConfig("simulator", false, "Синтетична симуляція суворо вимкнена у production", 60_000);
+healthTracker.setSourceConfig("manual", true, "Активується при отриманні рапортів очевидців", 300_000);
+healthTracker.setSourceConfig("ukraine-alarm", false, "Вбудовано в public.osint (UkraineAlarm v3)", 90_000);
+healthTracker.setSourceConfig("kyiv-digital", false, "Не підключено (немає офіційного публічного API)", 90_000);
 sourceRegistry.register(
   "airplanes.live",
   "adsb_mlat",
@@ -595,6 +613,7 @@ const server = createServer(async (req, res) => {
         offlineSources
       },
       sources: audit.sources,
+      publicFeeds: publicOsintSource.getFeedDiagnostics(),
       timeCalibration: timeCalibrationService.getAllMetrics()
     });
     return;
@@ -660,10 +679,14 @@ const server = createServer(async (req, res) => {
   if (req.method === "GET" && url.pathname === "/api/diagnostics/sources-test") {
     const results: Record<string, any> = {};
     const testEndpoints = [
-      { name: "adsb_lol_point", url: "https://api.adsb.lol/v2/point/49.0/31.0/500" },
+      { name: "adsb_lol_point", url: "https://api.adsb.lol/v2/point/48.8/31.2/250" },
       { name: "adsb_lol_mil", url: "https://api.adsb.lol/v2/mil" },
       { name: "adsb_fi_mil", url: "https://opendata.adsb.fi/api/v2/mil" },
-      { name: "opensky_ua", url: "https://opensky-network.org/api/states/all?lamin=44.0&lomin=22.0&lamax=54.0&lomax=42.0" }
+      { name: "opensky_ua", url: "https://opensky-network.org/api/states/all?lamin=44.0&lomin=22.0&lamax=54.0&lomax=42.0" },
+      { name: "ubilling_alerts", url: "https://ubilling.net.ua/aerialalerts/" },
+      { name: "ukrainealarm_v3", url: "https://siren.pp.ua/api/v3/alerts" },
+      { name: "nasa_firms_noaa20", url: "https://firms.modaps.eosdis.nasa.gov/data/active_fire/noaa-20-viirs-c2/csv/J1_VIIRS_C2_Europe_24h.csv" },
+      { name: "open_meteo_ua", url: "https://api.open-meteo.com/v1/forecast?latitude=49.44&longitude=32.06&current=wind_speed_10m,wind_direction_10m" }
     ];
     await Promise.allSettled(
       testEndpoints.map(async (ep) => {
@@ -671,25 +694,38 @@ const server = createServer(async (req, res) => {
         try {
           const r = await fetch(ep.url, {
             headers: {
-              "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
-              "Accept": "application/json"
+              "User-Agent": "EyeRadar/2.0 (Civil Airspace Awareness)",
+              "Accept": "application/json,text/csv,text/plain"
             },
-            signal: AbortSignal.timeout(5000)
+            signal: AbortSignal.timeout(6000)
           });
           const text = await r.text();
           let parsedLen = 0;
           try {
             const j = JSON.parse(text);
-            parsedLen = j.total || (j.ac || j.aircraft || j.states || []).length;
-          } catch {}
+            if (Array.isArray(j)) {
+              parsedLen = j.length;
+            } else if (j.states && typeof j.states === "object" && !Array.isArray(j.states)) {
+              parsedLen = Object.values(j.states).filter((s: any) => s?.alertnow).length;
+            } else if (j.current) {
+              parsedLen = 1;
+            } else {
+              parsedLen = j.total || (j.ac || j.aircraft || j.states || []).length;
+            }
+          } catch {
+            if (text.trim().startsWith("latitude,")) {
+              parsedLen = Math.max(0, text.trim().split("\n").length - 1);
+            }
+          }
           results[ep.name] = {
             status: r.status,
+            ok: r.ok,
             latencyMs: Date.now() - t0,
             parsedCount: parsedLen,
             bodySnippet: text.slice(0, 150)
           };
         } catch (e: any) {
-          results[ep.name] = { error: e.message, latencyMs: Date.now() - t0 };
+          results[ep.name] = { ok: false, error: e.message, latencyMs: Date.now() - t0 };
         }
       })
     );
@@ -816,6 +852,7 @@ const server = createServer(async (req, res) => {
       tracksCount: trackManager.snapshot(false).length,
       wsClients: hub.getClientCount(),
       sources: audit.sources,
+      publicFeeds: publicOsintSource.getFeedDiagnostics(),
       summary: {
         ...audit.summary,
         livePositionalSources: livePositional,
@@ -925,14 +962,32 @@ const server = createServer(async (req, res) => {
   }
 
   if (req.method === "GET" && url.pathname === "/api/wind") {
-    const wind = await windSource.fetchWind();
-    json(res, 200, { wind });
+    try {
+      const wind = await windSource.fetchWind();
+      json(res, 200, { ok: true, wind, count: wind.length });
+    } catch (err) {
+      json(res, 503, {
+        ok: false,
+        wind: [],
+        count: 0,
+        error: err instanceof Error ? err.message : String(err)
+      });
+    }
     return;
   }
 
   if (req.method === "GET" && url.pathname === "/api/thermal") {
-    const thermals = await firmsSource.fetchThermalObservations();
-    json(res, 200, { thermals, count: thermals.length });
+    try {
+      const thermals = await firmsSource.fetchThermalObservations();
+      json(res, 200, { ok: true, thermals, count: thermals.length });
+    } catch (err) {
+      json(res, 503, {
+        ok: false,
+        thermals: [],
+        count: 0,
+        error: err instanceof Error ? err.message : String(err)
+      });
+    }
     return;
   }
 
@@ -1354,8 +1409,8 @@ setInterval(async () => {
   const cycleStart = performance.now();
   const now = Date.now();
 
-  // Poll ADS-B open feeds immediately on cycle 1, then every 12 seconds
-  if (currentCycle === 1 || currentCycle % 12 === 0) {
+  // Poll ADS-B open feeds immediately on cycle 1, then every 16 seconds (adsb.lol & adsb.fi rotate 1 endpoint/cycle)
+  if (currentCycle === 1 || currentCycle % 16 === 0) {
     await Promise.allSettled([
       (async () => {
         const tAdsb = Date.now();
@@ -1388,24 +1443,26 @@ setInterval(async () => {
         } catch (err) {
           healthTracker.recordError("airplanes.live", err instanceof Error ? err : String(err));
         }
-      })(),
-      (async () => {
-        const tOpenSky = Date.now();
-        try {
-          const openSkyObs = await openskyLiveSource.fetchTracks();
-          const latency = Date.now() - tOpenSky;
-          for (const oso of openSkyObs) {
-            trackManager.ingest(toObservation(oso));
-          }
-          healthTracker.recordSuccess("opensky.live", latency, openSkyObs.length);
-          if (openSkyObs.length > 0) {
-            sourceRegistry.validateAndActivate("opensky.live", openSkyObs, latency);
-          }
-        } catch (err) {
-          healthTracker.recordError("opensky.live", err instanceof Error ? err : String(err));
-        }
       })()
     ]);
+  }
+
+  // Poll OpenSky Network every 60 seconds (respects anonymous IP quotas & reports HTTP 429 truthfully)
+  if (currentCycle === 1 || currentCycle % 60 === 0) {
+    const tOpenSky = Date.now();
+    try {
+      const openSkyObs = await openskyLiveSource.fetchTracks();
+      const latency = Date.now() - tOpenSky;
+      for (const oso of openSkyObs) {
+        trackManager.ingest(toObservation(oso));
+      }
+      healthTracker.recordSuccess("opensky.live", latency, openSkyObs.length);
+      if (openSkyObs.length > 0) {
+        sourceRegistry.validateAndActivate("opensky.live", openSkyObs, latency);
+      }
+    } catch (err) {
+      healthTracker.recordError("opensky.live", err instanceof Error ? err : String(err));
+    }
   }
 
   // Poll Local / Network SDR Receiver (readsb/dump1090) every 5 seconds
@@ -1476,7 +1533,7 @@ setInterval(async () => {
       trackManager.setActiveAlertOblasts(oblastNames);
       publicOsintSource.setActiveAlertOblasts(oblastNames);
       if (alertMeta.sourceAvailable) {
-        healthTracker.recordSuccess("alerts.in.ua", latency, activeAlerts.length);
+        healthTracker.recordSuccess("alerts.in.ua", latency, activeAlerts.length, alertMeta.lastConfirmedAt ?? undefined);
       } else {
         healthTracker.recordError("alerts.in.ua", alertMeta.lastError || "Official alert source unreachable");
       }
@@ -1485,18 +1542,18 @@ setInterval(async () => {
     }
   }
 
-  // Poll Atmospheric Wind Field every 45 seconds
-  if (currentCycle === 1 || currentCycle % 45 === 0) {
+  // Poll Atmospheric Wind Field every 60 seconds
+  if (currentCycle === 1 || currentCycle % 60 === 0) {
     const t0 = Date.now();
     try {
-      await windSource.fetchWind();
-      healthTracker.recordSuccess("open-meteo", Date.now() - t0, 1);
+      const windSamples = await windSource.fetchWind();
+      healthTracker.recordSuccess("open-meteo", Date.now() - t0, windSamples.length);
     } catch (err) {
       healthTracker.recordError("open-meteo", err instanceof Error ? err : String(err));
     }
   }
 
-  // Poll Official Air Defense & Air Force OSINT Feed ("Очі ППО": kpszsu, tlknewsua, raketa_trevoga, monitorwarr, vanek_nikolaev, war_monitor) every 10 seconds
+  // Poll Official Air Defense & State Civil-Defense Public Feeds (non-Telegram) every 10 seconds
   if (currentCycle === 1 || currentCycle % 10 === 0) {
     const tOsint = Date.now();
     try {
@@ -1528,8 +1585,8 @@ setInterval(async () => {
     }
   }
 
-  // Poll NASA FIRMS Thermal Satellite Observations on cycle 1 and every 15 seconds
-  if (currentCycle === 1 || currentCycle % 15 === 0) {
+  // Poll NASA FIRMS Thermal Satellite Observations (NOAA-20, NOAA-21, Suomi-NPP VIIRS C2) on cycle 1 and every 60 seconds
+  if (currentCycle === 1 || currentCycle % 60 === 0) {
     const t0 = Date.now();
     try {
       const thermals = await firmsSource.fetchThermalObservations();

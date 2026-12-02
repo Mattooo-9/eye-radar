@@ -109,6 +109,27 @@ describe('SourceHealthTracker & Pipeline Telemetry', () => {
     detail = report.sources.find((s) => s.name === 'adsb.test');
     expect(detail?.state).toBe('LIVE');
     expect(detail?.status).toBe('online');
+    expect(detail?.lastRecordsCount).toBe(3);
     expect(report.summary.liveSources).toBe(1);
+  });
+
+  it('immediately removes green LIVE status on the first failing poll and reports exact error reason', () => {
+    const tracker = new SourceHealthTracker();
+    tracker.registerSource('opensky.test');
+    tracker.recordSuccess('opensky.test', 110, 4);
+    expect(tracker.getSourceState('opensky.test')).toBe('LIVE');
+
+    tracker.recordError('opensky.test', new Error('OpenSky HTTP 429: rate limit exceeded'));
+    const report = tracker.getAuditReport();
+    const detail = report.sources.find((s) => s.name === 'opensky.test');
+    expect(detail?.state).toBe('DEGRADED');
+    expect(detail?.consecutiveErrors).toBe(1);
+    expect(detail?.statusReason).toContain('HTTP 429');
+
+    tracker.setSourceConfig('sdr.unconfigured', false, 'Локальний SDR не підключено');
+    const unconf = tracker.getAuditReport().sources.find((s) => s.name === 'sdr.unconfigured');
+    expect(unconf?.state).toBe('OFFLINE');
+    expect(unconf?.configured).toBe(false);
+    expect(unconf?.statusReason).toContain('Локальний SDR');
   });
 });

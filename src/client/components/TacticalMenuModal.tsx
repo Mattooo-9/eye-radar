@@ -65,6 +65,59 @@ interface TacticalMenuModalProps {
   alertsUpdatedAt?: number | null;
 }
 
+interface LiveSourceDiagnostic {
+  name: string;
+  state: "LIVE" | "AVAILABLE" | "DEGRADED" | "OFFLINE";
+  status: "online" | "available" | "degraded" | "offline";
+  configured?: boolean;
+  lastAttemptAt?: number;
+  lastSuccess: number;
+  lastObservedAt: number;
+  lastLatencyMs: number;
+  lastRecordsCount?: number;
+  totalObservations: number;
+  activeTracksHelped: number;
+  errorCount: number;
+  consecutiveErrors?: number;
+  statusReason?: string;
+  lastError?: string;
+}
+
+interface LivePublicFeedDiagnostic {
+  id: string;
+  label: string;
+  status: "live" | "empty" | "error" | "pending";
+  httpStatus: number | null;
+  lastAttemptAt: number;
+  lastSuccessAt: number;
+  recordsCount: number;
+  lastError: string | null;
+}
+
+const SOURCE_LABELS_UK: Record<string, string> = {
+  "public.osint": "Державні зведення ППО / ДСНС",
+  "alerts.in.ua": "Офіційні повітряні тривоги",
+  "adsb.lol": "ADS-B.lol (Військові транспондери)",
+  "airplanes.live": "ADSB.fi (Військові транспондери)",
+  "opensky.live": "OpenSky Network (ADS-B)",
+  "nasa-firms": "NASA FIRMS (Супутник VIIRS)",
+  "open-meteo": "Open-Meteo (Вітер / Метео)",
+  "sdr.receiver": "Локальний SDR-приймач",
+  "ground.sensor": "Наземний радар / акустика",
+  "satellite.eo_coords": "Супутникова оптика EO",
+  "manual": "Рапорти очевидців"
+};
+
+const PRIMARY_MONITORED_SOURCES = [
+  "public.osint",
+  "alerts.in.ua",
+  "adsb.lol",
+  "airplanes.live",
+  "opensky.live",
+  "nasa-firms",
+  "open-meteo"
+];
+
 export const TacticalMenuModal: React.FC<TacticalMenuModalProps> = ({
   isOpen,
   onClose,
@@ -119,12 +172,16 @@ export const TacticalMenuModal: React.FC<TacticalMenuModalProps> = ({
   alertsUpdatedAt = null
 }) => {
   const [activeTab, setActiveTab] = useState<"targets" | "vision" | "layers" | "cities" | "impacts" | "intel">("targets");
+  const [healthLoading, setHealthLoading] = useState(false);
+  const [healthError, setHealthError] = useState<string | null>(null);
   const [liveHealth, setLiveHealth] = useState<{
-    database?: { ok: boolean; latencyMs?: number };
+    database?: { ok: boolean; latencyMs?: number; error?: string };
     intelligenceDb?: { connected: boolean; bulletinsStored: number; snapshotsStored: number };
     osintChannels?: { totalChannels: number; respondingChannels: number; activeBulletins: number };
     watchdog?: { memoryMb?: number; uptimeSeconds?: number };
-    summary?: { overallHealth?: string; livePositionalSources?: string[] };
+    summary?: { overallHealth?: string; livePositionalSources?: string[]; liveSources?: number; degradedSources?: number; offlineSources?: number };
+    sources?: LiveSourceDiagnostic[];
+    publicFeeds?: LivePublicFeedDiagnostic[];
   } | null>(null);
   const [osintFeed, setOsintFeed] = useState<
     Array<{
@@ -144,16 +201,41 @@ export const TacticalMenuModal: React.FC<TacticalMenuModalProps> = ({
   useEffect(() => {
     if (!isOpen || activeTab !== "intel") return;
     let cancelled = false;
-    Promise.all([
-      fetch("/health", { signal: AbortSignal.timeout(4000) }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
-      fetch("/api/osint/feed?limit=15", { signal: AbortSignal.timeout(4000) }).then((r) => (r.ok ? r.json() : null)).catch(() => null)
-    ]).then(([healthData, feedData]) => {
-      if (cancelled) return;
-      if (healthData) setLiveHealth(healthData);
-      if (feedData && Array.isArray(feedData.items)) setOsintFeed(feedData.items);
-    });
+
+    const loadDiagnostics = async () => {
+      setHealthLoading(true);
+      try {
+        const fetchWithCloudFallback = async (path: string) => {
+          try {
+            const r = await fetch(path, { signal: AbortSignal.timeout(4500) });
+            if (r.ok) return await r.json();
+          } catch {}
+          const r2 = await fetch(`https://eye-radar.onrender.com${path}`, { signal: AbortSignal.timeout(5000) });
+          if (!r2.ok) throw new Error(`HTTP ${r2.status}`);
+          return await r2.json();
+        };
+
+        const [healthData, feedData] = await Promise.all([
+          fetchWithCloudFallback("/health"),
+          fetchWithCloudFallback("/api/osint/feed?limit=15").catch(() => null)
+        ]);
+        if (cancelled) return;
+        setLiveHealth(healthData);
+        setHealthError(null);
+        if (feedData && Array.isArray(feedData.items)) setOsintFeed(feedData.items);
+      } catch (err) {
+        if (cancelled) return;
+        setHealthError(err instanceof Error ? err.message : "Немає зв'язку із сервером діагностики");
+      } finally {
+        if (!cancelled) setHealthLoading(false);
+      }
+    };
+
+    void loadDiagnostics();
+    const timer = setInterval(loadDiagnostics, 10_000);
     return () => {
       cancelled = true;
+      clearInterval(timer);
     };
   }, [isOpen, activeTab]);
 
@@ -665,75 +747,159 @@ export const TacticalMenuModal: React.FC<TacticalMenuModalProps> = ({
               </div>
 
               <div className="tactical-section-title" style={{ marginTop: 16 }}>
-                ЖИВА ТЕЛЕМЕТРІЯ СЕНСОРІВ ТА БАЗИ ДАНИХ:
+                ФАКТИЧНИЙ СТАН ДЖЕРЕЛ ДАНИХ ТА СЕРВІСІВ:
               </div>
 
-              <div className="sensors-status-grid">
-                <div className="sensor-card">
-                  <div className="sensor-name">Державні та відомчі зведення</div>
-                  <div className="sensor-status online">
-                    🟢 {liveHealth?.osintChannels?.activeBulletins
-                      ? `${liveHealth.osintChannels.activeBulletins} ЗВЕДЕНЬ АКТИВНО`
-                      : "БЕЗ TELEGRAM-КАНАЛІВ"}
+              {healthError && (
+                <div className="sensor-diag-error-banner">
+                  🔴 Помилка опитування діагностики сервера: {healthError}
+                </div>
+              )}
+
+              {!liveHealth && healthLoading && !healthError && (
+                <div className="sensor-diag-loading">⏳ Перевірка фактичного стану всіх API та БД...</div>
+              )}
+
+              {liveHealth && (
+                <>
+                  <div className="sensors-status-grid">
+                    {PRIMARY_MONITORED_SOURCES.map((sourceKey) => {
+                      const src = liveHealth.sources?.find((s) => s.name === sourceKey);
+                      const label = SOURCE_LABELS_UK[sourceKey] || sourceKey;
+                      const state = src?.state ?? "OFFLINE";
+                      const records = src?.lastRecordsCount ?? 0;
+                      const hasFreshData = state === "LIVE" && records > 0;
+                      const statusCls = hasFreshData
+                        ? "online"
+                        : state === "AVAILABLE"
+                        ? "available"
+                        : state === "DEGRADED"
+                        ? "degraded"
+                        : "offline";
+                      const badgeText = hasFreshData
+                        ? `🟢 АКТИВНО · ${records} зап.`
+                        : state === "AVAILABLE"
+                        ? `🔵 ДОСТУПНО · 0 зап.`
+                        : state === "DEGRADED"
+                        ? `🟠 ПОМИЛКА (${src?.consecutiveErrors ?? src?.errorCount ?? 1})`
+                        : `🔴 НЕДОСТУПНИЙ`;
+                      const updatedStr =
+                        src && src.lastSuccess > 0
+                          ? `${new Date(src.lastSuccess).toLocaleTimeString("uk-UA", {
+                              hour: "2-digit",
+                              minute: "2-digit",
+                              second: "2-digit"
+                            })} (${formatTimeAgo(src.lastSuccess)})`
+                          : "немає успішних оновлень";
+                      const reasonStr =
+                        src?.lastError ||
+                        src?.statusReason ||
+                        (hasFreshData
+                          ? `Відповідь ${src?.lastLatencyMs ?? 0} мс`
+                          : "Немає даних від джерела");
+
+                      return (
+                        <div key={sourceKey} className="sensor-card">
+                          <div className="sensor-name">{label}</div>
+                          <div className={`sensor-status ${statusCls}`}>{badgeText}</div>
+                          <div className="sensor-meta-line">
+                            Оновлено: {updatedStr}
+                            {src && src.activeTracksHelped > 0 ? ` · На карті: ${src.activeTracksHelped}` : ""}
+                          </div>
+                          {(!hasFreshData || src?.lastError) && (
+                            <div className="sensor-reason-line">{reasonStr}</div>
+                          )}
+                        </div>
+                      );
+                    })}
+
+                    <div className="sensor-card">
+                      <div className="sensor-name">Neon PostgreSQL (БД та історія)</div>
+                      <div className={`sensor-status ${liveHealth.database?.ok ? "online" : "offline"}`}>
+                        {liveHealth.database?.ok
+                          ? `🟢 ОНЛАЙН (${liveHealth.database.latencyMs ?? 0} мс)`
+                          : `🔴 ПОМИЛКА БД`}
+                      </div>
+                      <div className="sensor-meta-line">
+                        {liveHealth.intelligenceDb
+                          ? `Зведень у БД: ${liveHealth.intelligenceDb.bulletinsStored} · Знімків: ${liveHealth.intelligenceDb.snapshotsStored}`
+                          : "Статистика БД відсутня"}
+                      </div>
+                      {liveHealth.database?.error && (
+                        <div className="sensor-reason-line">{liveHealth.database.error}</div>
+                      )}
+                    </div>
+
+                    <div className="sensor-card">
+                      <div className="sensor-name">Автономний Воркер (24/7)</div>
+                      <div className={`sensor-status ${liveHealth.watchdog?.memoryMb ? "online" : "offline"}`}>
+                        {liveHealth.watchdog?.memoryMb
+                          ? `🟢 АКТИВНИЙ · ${liveHealth.watchdog.memoryMb} МБ`
+                          : "🔴 НЕМАЄ ДАНИХ ВОРКЕРА"}
+                      </div>
+                      <div className="sensor-meta-line">
+                        {liveHealth.watchdog?.uptimeSeconds !== undefined
+                          ? `Аптайм: ${Math.floor(liveHealth.watchdog.uptimeSeconds / 60)} хв · Цілей: ${totalTrackCount}`
+                          : "Статус watchdog невідомий"}
+                      </div>
+                    </div>
                   </div>
-                </div>
-                <div className="sensor-card">
-                  <div className="sensor-name">Транспондери ADS-B (Україна)</div>
-                  <div className="sensor-status online">
-                    🟢 {liveHealth?.summary?.livePositionalSources?.some((s) => s.includes("adsb") || s.includes("airplanes"))
-                      ? "ОНЛАЙН (4 ДЖЕРЕЛА)"
-                      : "ТРАНСЛЯЦІЯ АКТИВНА"}
-                  </div>
-                </div>
-                <div className="sensor-card">
-                  <div className="sensor-name">alerts.in.ua (Офіційні сирени)</div>
-                  <div
-                    className={`sensor-status ${
-                      alertStatus === "fresh" ? "online" : alertStatus === "stale" ? "degraded" : "offline"
-                    }`}
-                  >
-                    {alertStatus === "fresh"
-                      ? `🟢 ОНЛАЙН (${activeAlerts.length} обл.${
-                          alertsUpdatedAt
-                            ? ` · ${new Date(alertsUpdatedAt).toLocaleTimeString("uk-UA", {
-                                hour: "2-digit",
-                                minute: "2-digit"
-                              })}`
-                            : ""
-                        })`
-                      : alertStatus === "stale"
-                      ? `🟠 НЕ ОНОВЛЕНО (${activeAlerts.length} обл.${
-                          alertsUpdatedAt
-                            ? ` від ${new Date(alertsUpdatedAt).toLocaleTimeString("uk-UA", {
-                                hour: "2-digit",
-                                minute: "2-digit"
-                              })}`
-                            : ""
-                        })`
-                      : "🔴 НЕМАЄ ЗВ'ЯЗКУ (НЕВІДОМО)"}
-                  </div>
-                </div>
-                <div className="sensor-card">
-                  <div className="sensor-name">Neon PostgreSQL (БД та історія)</div>
-                  <div className={`sensor-status ${liveHealth?.database?.ok === false ? "offline" : "online"}`}>
-                    {liveHealth?.database?.ok
-                      ? `🐘 ОНЛАЙН (${liveHealth.database.latencyMs ?? 0} мс)`
-                      : "🐘 ПІДКЛЮЧЕНО"}
-                  </div>
-                </div>
-                <div className="sensor-card">
-                  <div className="sensor-name">NASA FIRMS (Тепловізія)</div>
-                  <div className="sensor-status online">🟢 СУПУТНИК VIIRS</div>
-                </div>
-                <div className="sensor-card">
-                  <div className="sensor-name">Автономний Воркер (24/7)</div>
-                  <div className="sensor-status online">
-                    🟢 {liveHealth?.watchdog?.memoryMb
-                      ? `${liveHealth.watchdog.memoryMb} МБ · ${Math.floor((liveHealth.watchdog.uptimeSeconds ?? 0) / 60)} хв`
-                      : "АКТИВНИЙ"}
-                  </div>
-                </div>
-              </div>
+
+                  {Array.isArray(liveHealth.publicFeeds) && liveHealth.publicFeeds.length > 0 && (
+                    <>
+                      <div className="tactical-section-title" style={{ marginTop: 14 }}>
+                        ДЕТАЛІЗАЦІЯ ПУБЛІЧНИХ ДЖЕРЕЛ ОПОВІЩЕНЬ ({liveHealth.publicFeeds.length}):
+                      </div>
+                      <div className="public-feeds-diag-list">
+                        {liveHealth.publicFeeds.map((pf) => {
+                          const isLive = pf.status === "live" && pf.recordsCount > 0;
+                          const cls = isLive
+                            ? "online"
+                            : pf.status === "empty"
+                            ? "available"
+                            : pf.status === "error"
+                            ? "offline"
+                            : "degraded";
+                          const icon = isLive ? "🟢" : pf.status === "empty" ? "🔵" : pf.status === "error" ? "🔴" : "⏳";
+                          const timeText =
+                            pf.lastSuccessAt > 0
+                              ? new Date(pf.lastSuccessAt).toLocaleTimeString("uk-UA", {
+                                  hour: "2-digit",
+                                  minute: "2-digit",
+                                  second: "2-digit"
+                                })
+                              : "—";
+                          return (
+                            <div key={pf.id} className="public-feed-diag-row">
+                              <div className="public-feed-diag-top">
+                                <span className="public-feed-diag-name">
+                                  {icon} {pf.label}
+                                </span>
+                                <span className={`sensor-status ${cls}`} style={{ marginTop: 0 }}>
+                                  {isLive
+                                    ? `${pf.recordsCount} зап. · HTTP ${pf.httpStatus ?? 200}`
+                                    : pf.status === "empty"
+                                    ? `0 зап. · HTTP ${pf.httpStatus ?? 200}`
+                                    : pf.status === "error"
+                                    ? `ПОМИЛКА`
+                                    : "Очікування"}
+                                </span>
+                              </div>
+                              <div className="public-feed-diag-sub">
+                                <span>Оновлено: {timeText}</span>
+                                {pf.lastError && <span className="sensor-reason-line">{pf.lastError}</span>}
+                                {!pf.lastError && pf.status === "empty" && (
+                                  <span>Немає активних тривожних повідомлень у стрічці</span>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </>
+                  )}
+                </>
+              )}
 
               {osintFeed.length > 0 && (
                 <>

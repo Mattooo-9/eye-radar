@@ -8,6 +8,8 @@ export interface SourceAuditDetail {
   name: string;
   state: SourceAuditState;
   status: "online" | "available" | "degraded" | "offline";
+  configured: boolean;
+  lastAttemptAt: number;
   lastSuccess: number;
   lastObservedAt: number;
   lastReceivedAt: number;
@@ -17,12 +19,15 @@ export interface SourceAuditDetail {
   p95LatencyMs: number;
   p99LatencyMs: number;
   updateFrequencyHz: number;
+  lastRecordsCount: number;
   totalObservations: number;
   activeTracksHelped: number;
   errorCount: number;
+  consecutiveErrors: number;
   successCount: number;
   trustScore: number;       // 0.0 to 1.0
   dynamicWeight: number;    // 0.1 to 1.0 for fusion weighting
+  statusReason: string;
   lastError?: string;
 }
 
@@ -46,11 +51,16 @@ export interface SourceAuditReport {
 
 interface SourceInternalStats {
   name: string;
+  configured: boolean;
+  configReason?: string;
+  maxStaleMs: number;
+  lastAttemptAt: number;
   lastSuccess: number;
   lastObservedAt: number;
   lastReceivedAt: number;
   lastLatencyMs: number;
   errorCount: number;
+  consecutiveErrors: number;
   successCount: number;
   totalObservations: number;
   recentObservationsCount?: number;
@@ -101,22 +111,36 @@ export class SourceHealthTracker {
     return this.calculateState(s, now);
   }
 
-  registerSource(name: string): void {
-    if (!this.sources.has(name)) {
+  registerSource(name: string, options?: { configured?: boolean; configReason?: string; maxStaleMs?: number }): void {
+    const existing = this.sources.get(name);
+    if (!existing) {
       this.sources.set(name, {
         name,
+        configured: options?.configured ?? true,
+        configReason: options?.configReason,
+        maxStaleMs: options?.maxStaleMs ?? 75_000,
+        lastAttemptAt: 0,
         lastSuccess: 0,
         lastObservedAt: 0,
         lastReceivedAt: 0,
         lastLatencyMs: 0,
         errorCount: 0,
+        consecutiveErrors: 0,
         successCount: 0,
         totalObservations: 0,
         recentObservationsCount: 0,
         latencies: [],
         updateTimestamps: []
       });
+    } else if (options) {
+      if (options.configured !== undefined) existing.configured = options.configured;
+      if (options.configReason !== undefined) existing.configReason = options.configReason;
+      if (options.maxStaleMs !== undefined) existing.maxStaleMs = options.maxStaleMs;
     }
+  }
+
+  setSourceConfig(name: string, configured: boolean, configReason?: string, maxStaleMs?: number): void {
+    this.registerSource(name, { configured, configReason, maxStaleMs });
   }
 
   recordSuccess(
@@ -128,11 +152,15 @@ export class SourceHealthTracker {
     const now = Date.now();
     const s = this.sources.get(name) ?? {
       name,
+      configured: true,
+      maxStaleMs: 75_000,
+      lastAttemptAt: 0,
       lastSuccess: 0,
       lastObservedAt: 0,
       lastReceivedAt: 0,
       lastLatencyMs: latencyMs,
       errorCount: 0,
+      consecutiveErrors: 0,
       successCount: 0,
       totalObservations: 0,
       recentObservationsCount: 0,
@@ -140,6 +168,7 @@ export class SourceHealthTracker {
       updateTimestamps: []
     };
 
+    s.lastAttemptAt = now;
     s.lastSuccess = now;
     s.lastReceivedAt = now;
     s.recentObservationsCount = observationsCount;
@@ -149,6 +178,8 @@ export class SourceHealthTracker {
     s.lastLatencyMs = latencyMs;
     s.successCount += 1;
     s.totalObservations += observationsCount;
+    s.consecutiveErrors = 0;
+    s.lastError = undefined;
 
     s.latencies.push(latencyMs);
     if (s.latencies.length > 60) {
@@ -168,13 +199,18 @@ export class SourceHealthTracker {
   }
 
   recordError(name: string, err: Error | string): void {
+    const now = Date.now();
     const s = this.sources.get(name) ?? {
       name,
+      configured: true,
+      maxStaleMs: 75_000,
+      lastAttemptAt: 0,
       lastSuccess: 0,
       lastObservedAt: 0,
       lastReceivedAt: 0,
       lastLatencyMs: 0,
       errorCount: 0,
+      consecutiveErrors: 0,
       successCount: 0,
       totalObservations: 0,
       recentObservationsCount: 0,
@@ -182,33 +218,72 @@ export class SourceHealthTracker {
       updateTimestamps: []
     };
 
+    s.lastAttemptAt = now;
     s.errorCount += 1;
+    s.consecutiveErrors += 1;
     s.lastError = typeof err === "string" ? err : err.message;
     this.sources.set(name, s);
   }
 
   calculateState(s: SourceInternalStats, now = Date.now()): SourceAuditState {
-    // 1. Never successfully connected or no successful contact for > 60 seconds = OFFLINE
-    if (s.successCount === 0 || s.lastSuccess === 0 || now - s.lastSuccess > 60_000) {
+    if (!s.configured) {
       return "OFFLINE";
     }
 
-    // 2. High error count, excessive latency, or unstable sensor clock/jitter = DEGRADED
-    if (s.errorCount >= 3 || s.lastLatencyMs > 5000 || timeCalibrationService.isTimingDegraded(s.name)) {
+    // 1. Never successfully connected or last successful contact exceeded freshness window = OFFLINE
+    if (s.successCount === 0 || s.lastSuccess === 0 || now - s.lastSuccess > s.maxStaleMs) {
+      return "OFFLINE";
+    }
+
+    // 2. Any current failing poll (consecutiveErrors >= 1), accumulated errors, excessive latency, or timing drift = DEGRADED
+    // Green LIVE status MUST NEVER appear while the latest poll is failing!
+    if (
+      s.consecutiveErrors >= 1 ||
+      s.errorCount >= 3 ||
+      s.lastLatencyMs > 5000 ||
+      timeCalibrationService.isTimingDegraded(s.name)
+    ) {
       return "DEGRADED";
     }
 
     // 3. LIVE vs AVAILABLE:
-    // Real LIVE status strictly requires an active stream with recent observations received in sector
-    const hasRecentObs = s.lastObservedAt > 0 && now - s.lastObservedAt <= 45_000;
+    // Real LIVE (green) status strictly requires an active stream with actual fresh records received (> 0)
+    const obsWindowMs = Math.max(45_000, s.maxStaleMs);
+    const hasRecentObs = s.lastObservedAt > 0 && now - s.lastObservedAt <= obsWindowMs;
     const hasObsCount = (s.recentObservationsCount !== undefined ? s.recentObservationsCount > 0 : s.totalObservations > 0);
 
     if (hasRecentObs && hasObsCount) {
       return "LIVE";
     }
 
-    // Endpoint is reachable, healthy, valid payload schema, but currently 0 active targets in monitored sector
+    // Endpoint is reachable, healthy (HTTP 200), valid payload schema, but currently 0 matching records in monitored sector
     return "AVAILABLE";
+  }
+
+  describeStatusReason(s: SourceInternalStats, state: SourceAuditState, now = Date.now()): string {
+    if (!s.configured) {
+      return s.configReason || "Не налаштовано (опціональне джерело)";
+    }
+    if (state === "LIVE") {
+      const cnt = s.recentObservationsCount ?? 0;
+      return `Актуальні дані отримано (${cnt} зап. · ${s.lastLatencyMs} мс)`;
+    }
+    if (state === "AVAILABLE") {
+      return "API доступний (HTTP 200), але 0 записів у секторі України";
+    }
+    if (state === "DEGRADED") {
+      if (s.lastError) return `Помилка оновлення: ${s.lastError}`;
+      if (s.lastLatencyMs > 5000) return `Висока затримка відповіді (${s.lastLatencyMs} мс)`;
+      return "Деградація синхронізації джерела";
+    }
+    if (s.lastError) {
+      return `Недоступний: ${s.lastError}`;
+    }
+    if (s.lastSuccess === 0) {
+      return s.configReason || "Ще не отримано жодної успішної відповіді";
+    }
+    const staleSec = Math.round((now - s.lastSuccess) / 1000);
+    return `Немає свіжих даних уже ${staleSec} с`;
   }
 
   calculateTrustScore(s: SourceInternalStats, state: SourceAuditState): number {
@@ -299,6 +374,8 @@ export class SourceHealthTracker {
         name: s.name,
         state,
         status,
+        configured: s.configured,
+        lastAttemptAt: s.lastAttemptAt,
         lastSuccess: s.lastSuccess,
         lastObservedAt: s.lastObservedAt,
         lastReceivedAt: s.lastReceivedAt,
@@ -308,12 +385,15 @@ export class SourceHealthTracker {
         p95LatencyMs: p95,
         p99LatencyMs: p99,
         updateFrequencyHz: hz,
+        lastRecordsCount: s.recentObservationsCount ?? 0,
         totalObservations: s.totalObservations,
         activeTracksHelped,
         errorCount: s.errorCount,
+        consecutiveErrors: s.consecutiveErrors,
         successCount: s.successCount,
         trustScore,
         dynamicWeight,
+        statusReason: this.describeStatusReason(s, state, now),
         lastError: s.lastError
       });
     }

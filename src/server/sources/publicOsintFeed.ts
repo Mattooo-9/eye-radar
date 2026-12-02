@@ -159,6 +159,17 @@ function decodeXmlEntities(raw: string): string {
     .trim();
 }
 
+export interface PublicFeedDiagnostic {
+  id: string;
+  label: string;
+  status: "live" | "empty" | "error" | "pending";
+  httpStatus: number | null;
+  lastAttemptAt: number;
+  lastSuccessAt: number;
+  recordsCount: number;
+  lastError: string | null;
+}
+
 /**
  * Non-Telegram Departmental, State Civil-Defense & Public Web Bulletin Adapter.
  *
@@ -173,6 +184,54 @@ export class PublicOsintFeedSource {
   private activeAlertOblasts = new Set<string>();
   private lastRssPollAt = 0;
   private cachedChronologyDispatches: Array<{ text: string; publishedAt: number }> = [];
+  private feedDiagnostics = new Map<string, PublicFeedDiagnostic>();
+
+  constructor() {
+    this.feedDiagnostics.set("gov:ukrainealarm_v3", {
+      id: "gov:ukrainealarm_v3",
+      label: "UkraineAlarm v3 (ДСНС / ОВА)",
+      status: "pending",
+      httpStatus: null,
+      lastAttemptAt: 0,
+      lastSuccessAt: 0,
+      recordsCount: 0,
+      lastError: null
+    });
+    for (const feed of OFFICIAL_WEB_RSS_FEEDS) {
+      this.feedDiagnostics.set(feed.id, {
+        id: feed.id,
+        label: feed.label,
+        status: "pending",
+        httpStatus: null,
+        lastAttemptAt: 0,
+        lastSuccessAt: 0,
+        recordsCount: 0,
+        lastError: null
+      });
+    }
+  }
+
+  getFeedDiagnostics(): PublicFeedDiagnostic[] {
+    return Array.from(this.feedDiagnostics.values());
+  }
+
+  private recordFeedResult(
+    id: string,
+    label: string,
+    result: { ok: boolean; httpStatus: number | null; recordsCount: number; error?: string | null; now: number }
+  ): void {
+    const prev = this.feedDiagnostics.get(id);
+    this.feedDiagnostics.set(id, {
+      id,
+      label,
+      status: !result.ok ? "error" : result.recordsCount > 0 ? "live" : "empty",
+      httpStatus: result.httpStatus,
+      lastAttemptAt: result.now,
+      lastSuccessAt: result.ok ? result.now : (prev?.lastSuccessAt ?? 0),
+      recordsCount: result.ok ? result.recordsCount : 0,
+      lastError: result.ok ? null : (result.error || `HTTP ${result.httpStatus ?? 0}`)
+    });
+  }
 
   /**
    * Purges any legacy Telegram-sourced bulletins from Neon PostgreSQL on startup
@@ -237,6 +296,8 @@ export class PublicOsintFeedSource {
     const toPersist: PersistedOsintBulletin[] = [];
 
     // 1. Official State Civil-Defense District & Community Threat API (UkraineAlarm v3 / ДСНС / ОВА)
+    let alarmApiOk = false;
+    let alarmApiErr: string | null = null;
     try {
       const res = await fetch(UKRAINE_ALARM_V3_URL, {
         headers: { "User-Agent": "EyeRadar/2.0 (Civil Airspace Awareness; Non-Telegram)" },
@@ -245,6 +306,7 @@ export class PublicOsintFeedSource {
       if (res.ok) {
         const regions = (await res.json()) as UkraineAlarmRegionEntry[];
         if (Array.isArray(regions)) {
+          alarmApiOk = true;
           interface ResolvedDistrictThreat {
             reg: UkraineAlarmRegionEntry;
             freshestAlert: UkraineAlarmActiveAlert;
@@ -277,7 +339,8 @@ export class PublicOsintFeedSource {
               }
             }
             if (!freshestAlert || freshestTs <= 0) continue;
-            if (now - freshestTs > 4 * 3600 * 1000) continue;
+            // Include active ongoing air-defense alerts up to 18h (standing permanent alerts >24h & occupied zones remain excluded)
+            if (now - freshestTs > 18 * 3600 * 1000) continue;
 
             const place = findCityInText(reg.regionName);
             if (!place || !isControlledUkraineLocation(place.lat, place.lon)) continue;
@@ -386,10 +449,41 @@ export class PublicOsintFeedSource {
             });
             bestByKey.set(objectId, unified);
           }
+          this.recordFeedResult("gov:ukrainealarm_v3", "UkraineAlarm v3 (ДСНС / ОВА)", {
+            ok: true,
+            httpStatus: res.status,
+            recordsCount: activeDistricts.length,
+            now
+          });
+        } else {
+          alarmApiErr = "Некоректний формат JSON (UkraineAlarm v3)";
+          this.recordFeedResult("gov:ukrainealarm_v3", "UkraineAlarm v3 (ДСНС / ОВА)", {
+            ok: false,
+            httpStatus: res.status,
+            recordsCount: 0,
+            error: alarmApiErr,
+            now
+          });
         }
+      } else {
+        alarmApiErr = `HTTP ${res.status}`;
+        this.recordFeedResult("gov:ukrainealarm_v3", "UkraineAlarm v3 (ДСНС / ОВА)", {
+          ok: false,
+          httpStatus: res.status,
+          recordsCount: 0,
+          error: alarmApiErr,
+          now
+        });
       }
-    } catch {
-      // Tolerated gracefully if upstream mirror is temporarily unreachable
+    } catch (err) {
+      alarmApiErr = err instanceof Error ? err.message : "Помилка мережі";
+      this.recordFeedResult("gov:ukrainealarm_v3", "UkraineAlarm v3 (ДСНС / ОВА)", {
+        ok: false,
+        httpStatus: null,
+        recordsCount: 0,
+        error: alarmApiErr,
+        now
+      });
     }
 
     // 2. Official Ukrainian State & Defense Web RSS Feeds (polled every 45s to stay lightweight)
@@ -402,9 +496,19 @@ export class PublicOsintFeedSource {
               headers: { "User-Agent": "EyeRadar/2.0 (Civil Airspace Awareness; Non-Telegram)" },
               signal: AbortSignal.timeout(4500)
             });
-            if (!r.ok) return;
+            if (!r.ok) {
+              this.recordFeedResult(feed.id, feed.label, {
+                ok: false,
+                httpStatus: r.status,
+                recordsCount: 0,
+                error: `HTTP ${r.status}`,
+                now
+              });
+              return;
+            }
             const xml = await r.text();
             const itemMatches = [...xml.matchAll(/<item>([\s\S]*?)<\/item>/gi)].slice(0, 15);
+            let matchedFeedRecords = 0;
             for (const m of itemMatches) {
               const block = m[1];
               const rawTitle = block.match(/<title>([\s\S]*?)<\/title>/i)?.[1] || "";
@@ -488,6 +592,7 @@ export class PublicOsintFeedSource {
 
               const place = findCityInText(title);
               if (place && isInsideUkraineGeo(place.lat, place.lon)) {
+                matchedFeedRecords += 1;
                 toPersist.push({
                   postRef: cleanRef,
                   channel: feed.id,
@@ -506,8 +611,20 @@ export class PublicOsintFeedSource {
                 });
               }
             }
-          } catch {
-            // Individual RSS feed failure is tolerated gracefully
+            this.recordFeedResult(feed.id, feed.label, {
+              ok: true,
+              httpStatus: r.status,
+              recordsCount: matchedFeedRecords,
+              now
+            });
+          } catch (err) {
+            this.recordFeedResult(feed.id, feed.label, {
+              ok: false,
+              httpStatus: null,
+              recordsCount: 0,
+              error: err instanceof Error ? err.message : "Помилка мережі",
+              now
+            });
           }
         })
       );
@@ -679,6 +796,13 @@ export class PublicOsintFeedSource {
 
     if (toPersist.length > 0) {
       void intelligenceStore.saveBulletins(toPersist);
+    }
+
+    const anyRecentRssSuccess = Array.from(this.feedDiagnostics.values()).some(
+      (d) => d.id !== "gov:ukrainealarm_v3" && d.lastSuccessAt > 0 && now - d.lastSuccessAt < 180_000
+    );
+    if (!alarmApiOk && !anyRecentRssSuccess && bestByKey.size === 0) {
+      throw new Error(`Державні зведення недоступні (UkraineAlarm v3: ${alarmApiErr || "немає відповіді"})`);
     }
 
     return Array.from(bestByKey.values());

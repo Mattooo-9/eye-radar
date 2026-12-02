@@ -176,6 +176,48 @@ export class AlertsInUaSource {
       errors.push(`ubilling ${err instanceof Error ? err.message : "network error"}`);
     }
 
+    // 3. Secondary Verified Public Civil-Defense Mirror (UkraineAlarm v3 / siren.pp.ua)
+    try {
+      const response = await fetch("https://siren.pp.ua/api/v3/alerts", {
+        headers: { "User-Agent": "EyeRadar/2.0 (Civil Airspace Awareness)" },
+        signal: AbortSignal.timeout(4500)
+      });
+      if (response.ok) {
+        const regions = (await response.json()) as Array<{
+          regionId: string;
+          regionType: string;
+          regionName: string;
+          lastUpdate?: string;
+          activeAlerts?: Array<{ regionId: string; type?: string; lastUpdate?: string }>;
+        }>;
+        if (Array.isArray(regions)) {
+          const next = new Map<string, AlertRegion>();
+          for (const reg of regions) {
+            if (reg?.regionType !== "State" || !reg.regionName || !Array.isArray(reg.activeAlerts)) continue;
+            const hasAir = reg.activeAlerts.some((al) => al.type === "AIR");
+            if (!hasAir) continue;
+            const id = reg.regionName.toLowerCase();
+            const startedAt = parseChangedTimestamp(reg.lastUpdate);
+            next.set(id, {
+              id,
+              name: reg.regionName,
+              active: true,
+              type: reg.regionName.includes("область") ? "oblast" : "city",
+              updatedAt: now,
+              changedAt: reg.lastUpdate || undefined,
+              startedAt
+            });
+          }
+          return this.commitConfirmedAlerts(next, "siren.pp.ua/api/v3/alerts", now);
+        }
+        errors.push("siren.pp.ua invalid payload");
+      } else {
+        errors.push(`siren.pp.ua HTTP ${response.status}`);
+      }
+    } catch (err) {
+      errors.push(`siren.pp.ua ${err instanceof Error ? err.message : "network error"}`);
+    }
+
     // Upstream failure: NEVER wipe lastConfirmedAlerts (loss of connection != all-clear!).
     this.consecutiveFailures += 1;
     this.lastError = errors.join("; ") || "Official alert source unreachable";
