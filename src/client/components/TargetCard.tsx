@@ -114,18 +114,22 @@ export const TargetCard = ({
   const isSensor = meta.dataCategory === "sensor_observation";
   const isUnverified = meta.dataCategory === "unverified_report";
 
-  // Display live speed and altitude (with clear provenance label: ADS-B sensor vs air-defense trajectory profile)
-  const hasMeasuredSpeed = speed > 0 || liveDiag?.measuredSpeed !== undefined;
+  // Strictly separate physically measured sensor telemetry (ADS-B) from district/text OSINT notices
+  const hasMeasuredSpeed = isSensor
+    ? speed > 0 || liveDiag?.measuredSpeed !== undefined
+    : liveDiag?.measuredSpeed !== undefined;
   const measuredSpeedKmh = hasMeasuredSpeed
     ? Math.round((liveDiag?.measuredSpeed ?? speed) * 3.6)
     : null;
 
-  const actualAltM =
-    liveDiag?.measuredAltitude ?? (altitude !== undefined && altitude !== null && altitude > 0 ? altitude : null);
+  const actualAltM = isSensor
+    ? liveDiag?.measuredAltitude ?? (altitude !== undefined && altitude !== null && altitude > 0 ? altitude : null)
+    : liveDiag?.measuredAltitude ?? null;
   const altSummary = getAltitudeAnalysis(actualAltM);
 
-  const hasKnownHeading =
-    (Number.isFinite(heading) && speed > 0) || liveDiag?.measuredHeading !== undefined;
+  const hasKnownHeading = isSensor
+    ? (Number.isFinite(heading) && speed > 0) || liveDiag?.measuredHeading !== undefined
+    : Number.isFinite(heading) && (speed > 0 || liveDiag?.measuredHeading !== undefined);
   const headingDesc = getHeadingVectorDescription(
     liveDiag?.measuredHeading ?? heading,
     hasKnownHeading
@@ -133,7 +137,7 @@ export const TargetCard = ({
 
   const nearestLandmark = findNearestLandmark(lat, lon);
   const destinationPrediction =
-    hasMeasuredSpeed && hasKnownHeading && speed > 5
+    isSensor && hasMeasuredSpeed && hasKnownHeading && speed > 5
       ? predictDestinationLandmark(lat, lon, heading, speed)
       : null;
 
@@ -144,7 +148,7 @@ export const TargetCard = ({
     const distMeters = haversineMeters({ lat, lon }, { lat: location.lat, lon: location.lon });
     distanceKm = Math.round(distMeters / 1000);
 
-    if (hasMeasuredSpeed && hasKnownHeading && speed > 5) {
+    if (isSensor && hasMeasuredSpeed && hasKnownHeading && speed > 5) {
       const bearingToUser = bearingDegrees({ lat, lon }, { lat: location.lat, lon: location.lon });
       const angleDiff = Math.min(Math.abs(heading - bearingToUser), 360 - Math.abs(heading - bearingToUser));
       if (angleDiff <= 50) {
@@ -210,7 +214,11 @@ export const TargetCard = ({
           <div className="live-prov-header">
             <span className="live-prov-dot" />
             <span className="live-prov-title">
-              {isSensor ? "ФАКТИЧНЕ ДЖЕРЕЛО ТРАНСПОНДЕРА" : "РАДІОЛОКАЦІЙНИЙ КОНТРОЛЬ ППО"}
+              {isSensor
+                ? "ФАКТИЧНЕ ДЖЕРЕЛО ТРАНСПОНДЕРА (ADS-B)"
+                : id.startsWith("osint-dsns-")
+                ? "ОФІЦІЙНА ТРИВОГА РАЙОНУ (ДСНС / ОВА)"
+                : "ОФІЦІЙНЕ ПОВІДОМЛЕННЯ ППО / OSINT"}
             </span>
             {liveDiag?.lifecycle && <span className="live-prov-status">{formatLifecycleLabel(liveDiag.lifecycle)}</span>}
           </div>
@@ -218,7 +226,7 @@ export const TargetCard = ({
             {liveDiag?.provenanceStr ||
               (isSensor
                 ? `Відкритий ADS-B/MLAT транспондер (${packetCallsign || id})`
-                : `Радіолокаційне спостереження ППО · район: ${nearestLandmark}`)}
+                : `Офіційна тривога району ДСНС/ОВА · сектор: ${nearestLandmark}`)}
           </div>
         </div>
 
@@ -236,7 +244,9 @@ export const TargetCard = ({
 
           <div className="vector-row">
             <div>
-              <span className="vector-text">{headingDesc.forwardSummary}</span>
+              <span className="vector-text">
+                {isSensor ? headingDesc.forwardSummary : `Орієнтовний напрямок хвилі: ${headingDesc.forwardSummary}`}
+              </span>
               {destinationPrediction && (
                 <div className="destination-predicted">
                   Орієнтовний напрямок: <strong>{destinationPrediction.destinationName}</strong> (~{destinationPrediction.distanceKm} км)
@@ -255,10 +265,10 @@ export const TargetCard = ({
             </span>
             <span className="sub-value">
               {measuredSpeedKmh !== null
-                ? isSensor
-                  ? "Транспондер ADS-B"
-                  : "Профіль цілі ППО"
-                : "Дані відсутні"}
+                ? "Транспондер ADS-B"
+                : isSensor
+                ? "Дані відсутні"
+                : "Не вимірюється у зведенні"}
             </span>
           </div>
 
@@ -268,7 +278,11 @@ export const TargetCard = ({
               {altSummary ? `${altSummary.altitudeM} м` : "Невідомо"}
             </span>
             <span className="sub-value">
-              {altSummary ? `${altSummary.flightLevel} • ${altSummary.bandLabel}` : "Дані відсутні"}
+              {altSummary
+                ? `${altSummary.flightLevel} • ${altSummary.bandLabel}`
+                : isSensor
+                ? "Дані відсутні"
+                : "Не вимірюється у зведенні"}
             </span>
           </div>
 

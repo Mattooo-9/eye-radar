@@ -105,14 +105,17 @@ export function getTargetDisplayMeta(
 ): TargetDisplayMeta {
   const dataCategory = classifyClientDataCategory(id, packetCallsign);
   const isLegacyAtChannel = Boolean(packetCallsign && packetCallsign.startsWith("@"));
+  const isDistrictAlarm = id.startsWith("osint-dsns-");
   const dataCategoryBadge =
     dataCategory === "unverified_report"
       ? "НЕПЕРЕВІРЕНЕ ПОВІДОМЛЕННЯ (ОЧЕВИДЕЦЬ)"
       : dataCategory === "osint_message"
-      ? isLegacyAtChannel
+      ? isDistrictAlarm
+        ? "ТРИВОГА РАЙОНУ (ДСНС / ОВА)"
+        : isLegacyAtChannel
         ? "ТЕКСТОВЕ ПОВІДОМЛЕННЯ (OSINT)"
-        : "ЦІЛЬ ППО · РАДАРНИЙ КОНТАКТ"
-      : "ФАКТИЧНЕ СПОСТЕРЕЖЕННЯ (ADS-B)";
+        : "ЗВЕДЕННЯ ПС ЗСУ / OSINT"
+      : "РЕАЛЬНИЙ ТРАНСПОНДЕР (ADS-B)";
 
   const cleanModel = (packetModel || "").replace(/\s*\(OSINT\)/gi, "").trim();
 

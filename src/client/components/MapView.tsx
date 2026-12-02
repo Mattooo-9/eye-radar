@@ -2948,11 +2948,15 @@ export const MapView = ({
           type: string;
           targetX: number;
           targetY: number;
+          lat: number;
+          lon: number;
           scale: number;
           screenHeadingDeg: number;
           color: string;
           packetModel?: string;
           speedKmh: number;
+          isSensor: boolean;
+          uncertaintyRadius?: number;
           isSelected: boolean;
           shortName: string;
           altMsl: string;
@@ -3120,18 +3124,21 @@ export const MapView = ({
           const isSelected = Boolean(currentSelected && currentSelected[0] === id);
           const color = isCivil ? "#94a3b8" : (TARGET_COLORS[type] ?? "#7dd3fc");
 
+          const isSensorTrack = id.startsWith("adsb-") || id.startsWith("sdr-") || id.startsWith("gnd-");
           const isCitizenReport = id.startsWith("citizen-");
           const measuredAltM =
-            !isCitizenReport && altitude !== undefined && altitude !== null && altitude > 0
+            isSensorTrack && !isCitizenReport && altitude !== undefined && altitude !== null && altitude > 0
               ? altitude
               : null;
-          // Speed used for real-time 60fps kinematic animation
-          const speedKmh = speed > 0 ? Math.round(speed * 3.6) : 0;
+          // Show measured speed ONLY on physical sensor observations; OSINT sectors display real ±km radius instead
+          const speedKmh = isSensorTrack && speed > 0 ? Math.round(speed * 3.6) : 0;
           const altMsl =
             measuredAltM !== null
               ? measuredAltM >= 1000
                 ? `${(measuredAltM / 1000).toFixed(1)} км`
                 : `${Math.round(measuredAltM)} м`
+              : !isSensorTrack && typeof uncertaintyRadius === "number" && uncertaintyRadius >= 1000
+              ? `±${Math.round(uncertaintyRadius / 1000)} км`
               : "";
 
           const cleanModel = packetModel
@@ -3181,11 +3188,15 @@ export const MapView = ({
             type,
             targetX: renderX,
             targetY: renderY,
+            lat: curLat,
+            lon: curLon,
             scale,
             screenHeadingDeg: renderHeading,
             color,
             packetModel,
             speedKmh,
+            isSensor: isSensorTrack,
+            uncertaintyRadius,
             isSelected,
             shortName,
             altMsl,
@@ -3391,6 +3402,20 @@ export const MapView = ({
           }
 
           for (const item of standalone) {
+            if (item.isSelected && !item.isSensor && item.uncertaintyRadius && item.uncertaintyRadius >= 1500) {
+              const edgePt = map.project([item.lon, item.lat + item.uncertaintyRadius / 111139]);
+              const radPx = Math.max(14, Math.abs(edgePt.y - item.targetY));
+              ctx.save();
+              ctx.beginPath();
+              ctx.arc(item.targetX, item.targetY, radPx, 0, Math.PI * 2);
+              ctx.fillStyle = "rgba(239, 68, 68, 0.08)";
+              ctx.fill();
+              ctx.setLineDash([5, 4]);
+              ctx.strokeStyle = "rgba(248, 113, 113, 0.65)";
+              ctx.lineWidth = 1.2;
+              ctx.stroke();
+              ctx.restore();
+            }
             const angleRad = (item.screenHeadingDeg * Math.PI) / 180;
             const sinA = Math.sin(angleRad);
             const cosA = Math.cos(angleRad);
@@ -3408,28 +3433,43 @@ export const MapView = ({
               confidence: item.confidence,
               timeMs: now,
               hasDirection: item.speedKmh > 0 || item.screenHeadingDeg !== 0,
-              isSensor: item.id.startsWith("adsb-")
+              isSensor: item.isSensor
             });
             ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
 
             const showPill = item.isSelected;
             if (showPill) {
+              const calloutTitle = !item.isSensor && item.altMsl ? `${item.shortName} · ${item.altMsl}` : item.shortName;
               drawMilitaryCalloutPill(
                 ctx,
                 item.targetX,
                 item.targetY,
-                item.shortName,
-                item.speedKmh,
-                item.altMsl,
+                calloutTitle,
+                item.isSensor ? item.speedKmh : 0,
+                item.isSensor ? item.altMsl : "",
                 item.color,
                 item.isSelected,
-                true,
+                item.isSensor,
                 placedPillBoxes
               );
             }
           }
         } else {
           for (const item of tacticalItems) {
+            if (item.isSelected && !item.isSensor && item.uncertaintyRadius && item.uncertaintyRadius >= 1500) {
+              const edgePt = map.project([item.lon, item.lat + item.uncertaintyRadius / 111139]);
+              const radPx = Math.max(14, Math.abs(edgePt.y - item.targetY));
+              ctx.save();
+              ctx.beginPath();
+              ctx.arc(item.targetX, item.targetY, radPx, 0, Math.PI * 2);
+              ctx.fillStyle = "rgba(239, 68, 68, 0.08)";
+              ctx.fill();
+              ctx.setLineDash([5, 4]);
+              ctx.strokeStyle = "rgba(248, 113, 113, 0.65)";
+              ctx.lineWidth = 1.2;
+              ctx.stroke();
+              ctx.restore();
+            }
             const angleRad2 = (item.screenHeadingDeg * Math.PI) / 180;
             const sinB = Math.sin(angleRad2);
             const cosB = Math.cos(angleRad2);
@@ -3446,22 +3486,23 @@ export const MapView = ({
               confidence: item.confidence,
               timeMs: now,
               hasDirection: item.speedKmh > 0 || item.screenHeadingDeg !== 0,
-              isSensor: item.id.startsWith("adsb-")
+              isSensor: item.isSensor
             });
             ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
 
             const showPill2 = item.isSelected;
             if (showPill2) {
+              const calloutTitle = !item.isSensor && item.altMsl ? `${item.shortName} · ${item.altMsl}` : item.shortName;
               drawMilitaryCalloutPill(
                 ctx,
                 item.targetX,
                 item.targetY,
-                item.shortName,
-                item.speedKmh,
-                item.altMsl,
+                calloutTitle,
+                item.isSensor ? item.speedKmh : 0,
+                item.isSensor ? item.altMsl : "",
                 item.color,
                 item.isSelected,
-                true,
+                item.isSensor,
                 placedPillBoxes
               );
             }

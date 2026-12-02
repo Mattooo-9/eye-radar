@@ -126,19 +126,26 @@ interface DistrictWaveNode {
   alertType: string;
 }
 
+function shortestAngleDiffDeg(a: number, b: number): number {
+  const d = Math.abs((((a - b) % 360) + 540) % 360 - 180);
+  return d;
+}
+
 /**
- * Computes the empirical threat-wave heading & speed from consecutive district alert activations.
- * When neighboring districts trigger sequentially (2..45 min apart, 20..240 km distance,
- * implied kinematics 25..260 m/s), the real observed propagation vector between districts is used
- * instead of a static geometric fallback.
+ * Computes the empirical threat-wave heading from consecutive district alert activations.
+ * Enforces strict frontline-inward consistency so simultaneous alerts in unrelated oblasts
+ * NEVER produce backward headings pointing toward occupied territory or RF.
  */
 function computeEmpiricalWaveVector(
   current: DistrictWaveNode,
   allDistricts: DistrictWaveNode[],
   defaultSpeedMs: number
 ): { headingDeg: number; speedMs: number; upstreamCity?: string } {
+  const inwardHeading = computeInwardThreatHeading(current.place.lat, current.place.lon);
+  const currFrontDistKm = getNearestFrontlinePoint(current.place.lat, current.place.lon).distKm;
+
   let bestScore = Infinity;
-  let bestCandidate: { headingDeg: number; speedMs: number; upstreamCity: string } | null = null;
+  let bestCandidate: { headingDeg: number; upstreamCity: string } | null = null;
 
   for (const prev of allDistricts) {
     if (prev === current) continue;
@@ -146,39 +153,44 @@ function computeEmpiricalWaveVector(
     if (dtSec < 120 || dtSec > 45 * 60) continue; // 2 min .. 45 min wave progression window
 
     const distM = haversineMeters(prev.place.lat, prev.place.lon, current.place.lat, current.place.lon);
-    if (distM < 20_000 || distM > 240_000) continue; // 20 km .. 240 km realistic district hop
+    if (distM < 20_000 || distM > 220_000) continue; // 20 km .. 220 km realistic district hop
 
     const impliedSpeedMs = distM / dtSec;
-    if (impliedSpeedMs < 25 || impliedSpeedMs > 260) continue; // 90..936 km/h aerial corridor
+    if (impliedSpeedMs < 22 || impliedSpeedMs > 250) continue; // 80..900 km/h aerial corridor
 
-    const bearing = Math.round(calculateBearing(prev.place.lat, prev.place.lon, current.place.lat, current.place.lon));
-    // Exclude vectors pointing directly backward into RF from northern/eastern Ukraine
-    if (current.place.lat > 48.5 && current.place.lon > 30.0 && bearing >= 25 && bearing <= 125) {
+    // Physical inward check: upstream district must be closer to (or at similar distance from) the frontline
+    const prevFrontDistKm = getNearestFrontlinePoint(prev.place.lat, prev.place.lon).distKm;
+    if (prevFrontDistKm > currFrontDistKm + 18) {
       continue;
     }
 
-    // Prefer closest spatial + temporal upstream hop matching target kinematics
-    const speedPenalty = Math.abs(impliedSpeedMs - defaultSpeedMs) * 180;
-    const score = distM + dtSec * 15 + speedPenalty;
+    const bearing = Math.round(calculateBearing(prev.place.lat, prev.place.lon, current.place.lat, current.place.lon));
+    // Must stay within ±70° of true inward frontline vector — prevents cross-oblast backward arrows
+    if (shortestAngleDiffDeg(bearing, inwardHeading) > 70) {
+      continue;
+    }
+
+    const anglePenalty = shortestAngleDiffDeg(bearing, inwardHeading) * 600;
+    const score = distM + dtSec * 15 + anglePenalty;
     if (score < bestScore) {
       bestScore = score;
-      const clampedSpeed = Math.round(
-        Math.max(38, Math.min(defaultSpeedMs >= 150 ? 235 : 82, impliedSpeedMs))
-      );
       bestCandidate = {
         headingDeg: bearing,
-        speedMs: clampedSpeed,
         upstreamCity: prev.place.nameUk
       };
     }
   }
 
   if (bestCandidate) {
-    return bestCandidate;
+    return {
+      headingDeg: bestCandidate.headingDeg,
+      speedMs: defaultSpeedMs,
+      upstreamCity: bestCandidate.upstreamCity
+    };
   }
 
   return {
-    headingDeg: computeInwardThreatHeading(current.place.lat, current.place.lon),
+    headingDeg: inwardHeading,
     speedMs: defaultSpeedMs
   };
 }
@@ -408,8 +420,9 @@ export class PublicOsintFeedSource {
               }
             }
             if (!freshestAlert || freshestTs <= 0) continue;
-            // Include active ongoing air-defense alerts up to 18h (standing permanent alerts >24h & occupied zones remain excluded)
-            if (now - freshestTs > 18 * 3600 * 1000) continue;
+            // Strictly keep genuinely fresh active alerts (AIR <= 4h, ARTILLERY/URBAN <= 2h) so stale standing alerts never clutter the live map
+            const maxAlertAgeMs = freshestAlert.type === "AIR" ? 4 * 3600 * 1000 : 2 * 3600 * 1000;
+            if (now - freshestTs > maxAlertAgeMs) continue;
 
             const place = findCityInText(reg.regionName);
             if (!place || !isControlledUkraineLocation(place.lat, place.lon)) continue;
@@ -465,7 +478,7 @@ export class PublicOsintFeedSource {
             const objectId = `osint-dsns-${reg.regionId}`;
             const postRef = `gov-ua-alarm-${reg.regionId}-${Math.floor(freshestTs / 60000)}`;
 
-            const defaultSpeedMs = isArtillery ? 165 : 52;
+            const defaultSpeedMs = isArtillery ? 150 : 48;
             const wave = computeEmpiricalWaveVector(
               { place, freshestTs, alertType: freshestAlert.type },
               allWaveNodes,
@@ -478,10 +491,15 @@ export class PublicOsintFeedSource {
             const liveLat = movedPos.lat;
             const liveLon = movedPos.lon;
             const ageMin = Math.max(0, Math.round(elapsedSec / 60));
+            const alertTimeKyiv = new Date(freshestTs).toLocaleTimeString("uk-UA", {
+              timeZone: "Europe/Kyiv",
+              hour: "2-digit",
+              minute: "2-digit"
+            });
             const routeNote = wave.upstreamCity
-              ? `хвиля ${wave.upstreamCity} → ${place.nameUk}, курс ${headingDeg}°`
-              : `сектор ${place.nameUk}, розрах. курс ${headingDeg}°`;
-            const textSummary = `${typeLabel} — ${reg.regionName} (${routeNote}, тривога ${ageMin} хв тому)`;
+              ? `хвиля тривог ${wave.upstreamCity} → ${place.nameUk}, орієнт. курс ${headingDeg}°`
+              : `активний сектор ${place.nameUk}, орієнт. курс ${headingDeg}°`;
+            const textSummary = `${typeLabel} — ${reg.regionName} (${routeNote}, оголошено о ${alertTimeKyiv})`;
 
             toPersist.push({
               postRef,

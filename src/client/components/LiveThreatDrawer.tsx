@@ -61,8 +61,8 @@ export const LiveThreatDrawer: React.FC<LiveThreatDrawerProps> = ({
         const [id, type, lat, lon, heading, speed, , , uncertaintyRadius, , altitude, model, callsign] = packet;
         const dataCategory = classifyClientDataCategory(id, callsign);
         const isSensor = dataCategory === "sensor_observation";
-        const speedKmh = speed > 0 ? Math.round(speed * 3.6) : null;
-        const altM = typeof altitude === "number" && altitude > 0 ? Math.round(altitude) : null;
+        const speedKmh = isSensor && speed > 0 ? Math.round(speed * 3.6) : null;
+        const altM = isSensor && typeof altitude === "number" && altitude > 0 ? Math.round(altitude) : null;
         const hasVector = speed > 0;
         const landmark = findNearestLandmark(lat, lon);
         const shortPlace = landmark.replace(/^~?\d+\s*км\s+[^\s]+\s+(від\s+)?/i, "").split("(")[0].trim();
@@ -127,10 +127,10 @@ export const LiveThreatDrawer: React.FC<LiveThreatDrawerProps> = ({
           <span className={`threat-type-pill ${badge.cls}`}>{badge.label}</span>
           <span className="threat-row-model">{item.model}</span>
           <span className="threat-row-speed">
-            {item.speedKmh !== null
+            {item.isSensor && item.speedKmh !== null
               ? `${compassArrow(item.heading)} ${item.speedKmh} км/год${item.altM ? ` · ${item.altM} м` : ""}`
               : item.hasVector
-              ? `${compassArrow(item.heading)} ${item.heading}°`
+              ? `${compassArrow(item.heading)} ${item.uncertaintyStr || "±6 км"}`
               : item.uncertaintyStr || "Район"}
           </span>
         </div>
@@ -186,7 +186,7 @@ export const LiveThreatDrawer: React.FC<LiveThreatDrawerProps> = ({
             <div className="live-threat-list">
               {osintItems.length > 0 && (
                 <>
-                  <div className="threat-group-label">Виявлені цілі ППО / Радар ({osintItems.length})</div>
+                  <div className="threat-group-label">Активні сектори тривог ДСНС / зведення ППО ({osintItems.length})</div>
                   {osintItems.map(renderRow)}
                 </>
               )}
