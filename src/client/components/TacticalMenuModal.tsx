@@ -770,8 +770,24 @@ export const TacticalMenuModal: React.FC<TacticalMenuModalProps> = ({
                       const state = src?.state ?? "OFFLINE";
                       const records = src?.lastRecordsCount ?? 0;
                       const hasFreshData = state === "LIVE" && records > 0;
+                      // Check if a redundant partner ADS-B scanner is actively covering the sector
+                      const partnerAdsbKey =
+                        sourceKey === "adsb.lol"
+                          ? "airplanes.live"
+                          : sourceKey === "airplanes.live"
+                          ? "adsb.lol"
+                          : null;
+                      const partnerAdsb = partnerAdsbKey
+                        ? liveHealth.sources?.find((s) => s.name === partnerAdsbKey)
+                        : null;
+                      const coveredByPartner =
+                        !hasFreshData &&
+                        Boolean(partnerAdsb && partnerAdsb.state === "LIVE" && (partnerAdsb.lastRecordsCount ?? 0) > 0);
+
                       const statusCls = hasFreshData
                         ? "online"
+                        : coveredByPartner
+                        ? "degraded"
                         : state === "AVAILABLE"
                         ? "available"
                         : state === "DEGRADED"
@@ -779,6 +795,8 @@ export const TacticalMenuModal: React.FC<TacticalMenuModalProps> = ({
                         : "offline";
                       const badgeText = hasFreshData
                         ? `🟢 АКТИВНО · ${records} зап.`
+                        : coveredByPartner
+                        ? `🟡 РЕЗЕРВ · активний ${partnerAdsbKey === "airplanes.live" ? "ADSB.fi" : "ADS-B.lol"}`
                         : state === "AVAILABLE"
                         ? `🔵 ДОСТУПНО · 0 зап.`
                         : state === "DEGRADED"

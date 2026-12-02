@@ -1431,54 +1431,76 @@ server.on("upgrade", (req, socket, head) => {
   });
 });
 
-let cycleCounter = 0;
-
-// Periodic main loop: 1 Hz tick for smooth predictive tracking & sensor ingestion
-setInterval(async () => {
-  const currentCycle = ++cycleCounter;
-  const cycleStart = performance.now();
-  const now = Date.now();
-
-  // Poll adsb.fi military ADS-B every 16 seconds (high reliability, zero 429)
-  if (currentCycle === 1 || currentCycle % 16 === 0) {
-    const t0 = Date.now();
+/**
+ * Runs each scanner on its own completely isolated, non-overlapping schedule.
+ * A slow timeout or failure in one scanner NEVER blocks, delays, or stacks requests on any other scanner
+ * or on the 1 Hz real-time fusion & WebSocket broadcast loop.
+ */
+const startIsolatedPoller = (
+  name: string,
+  intervalMs: number,
+  initialDelayMs: number,
+  task: () => Promise<void>
+): void => {
+  let inFlight = false;
+  const run = async () => {
+    if (inFlight) return;
+    inFlight = true;
     try {
-      const flights = await airplanesSource.fetchBorderFlights();
-      const latency = Date.now() - t0;
-      for (const f of flights) {
-        trackManager.ingest(f);
-      }
-      if (flights.length > 0) {
-        sourceRegistry.validateAndActivate("airplanes.live", flights, latency);
-      } else {
-        healthTracker.recordSuccess("airplanes.live", latency, 0);
-      }
+      await task();
     } catch (err) {
-      healthTracker.recordError("airplanes.live", err instanceof Error ? err : String(err));
+      failureMonitor.recordRuntimeError(`poller:${name}`, err);
+    } finally {
+      inFlight = false;
+      const timer = setTimeout(run, intervalMs);
+      timer.unref();
     }
-  }
+  };
+  const initTimer = setTimeout(run, initialDelayMs);
+  initTimer.unref();
+};
 
-  // Poll adsb.lol military ADS-B at conservative 45s cadence (avoids shared cloud IP 429 burst)
-  if (currentCycle === 5 || currentCycle % 45 === 0) {
-    const tAdsb = Date.now();
-    try {
-      const flightObs = await openskyLolSource.fetchFlightObservations();
-      const latency = Date.now() - tAdsb;
-      for (const fo of flightObs) {
-        trackManager.ingest(toObservation(fo));
-      }
-      if (flightObs.length > 0) {
-        sourceRegistry.validateAndActivate("adsb.lol", flightObs, latency);
-      } else {
-        healthTracker.recordSuccess("adsb.lol", latency, 0);
-      }
-    } catch (err) {
-      healthTracker.recordError("adsb.lol", err instanceof Error ? err : String(err));
+// 1. Primary Military ADS-B Scanner (opendata.adsb.fi — isolated 16s loop)
+startIsolatedPoller("adsb.fi", 16_000, 100, async () => {
+  const t0 = Date.now();
+  try {
+    const flights = await airplanesSource.fetchBorderFlights();
+    const latency = Date.now() - t0;
+    for (const f of flights) {
+      trackManager.ingest(f);
     }
+    if (flights.length > 0) {
+      sourceRegistry.validateAndActivate("airplanes.live", flights, latency);
+    } else {
+      healthTracker.recordSuccess("airplanes.live", latency, 0);
+    }
+  } catch (err) {
+    healthTracker.recordError("airplanes.live", err instanceof Error ? err : String(err));
   }
+});
 
-  // Poll OpenSky Network every 60 seconds ONLY when credentials or custom endpoint are configured (avoids anonymous cloud IP HTTP 429)
-  if ((currentCycle === 1 || currentCycle % 60 === 0) && openskyLiveSource.isConfigured()) {
+// 2. Redundant Military ADS-B Scanner (api.adsb.lol — isolated 45s loop with 429 backoff)
+startIsolatedPoller("adsb.lol", 45_000, 3_500, async () => {
+  const tAdsb = Date.now();
+  try {
+    const flightObs = await openskyLolSource.fetchFlightObservations();
+    const latency = Date.now() - tAdsb;
+    for (const fo of flightObs) {
+      trackManager.ingest(toObservation(fo));
+    }
+    if (flightObs.length > 0) {
+      sourceRegistry.validateAndActivate("adsb.lol", flightObs, latency);
+    } else {
+      healthTracker.recordSuccess("adsb.lol", latency, 0);
+    }
+  } catch (err) {
+    healthTracker.recordError("adsb.lol", err instanceof Error ? err : String(err));
+  }
+});
+
+// 3. Optional Authenticated OpenSky Network Scanner (isolated 60s loop when configured)
+if (openskyLiveSource.isConfigured()) {
+  startIsolatedPoller("opensky.live", 60_000, 2_000, async () => {
     const tOpenSky = Date.now();
     try {
       const openSkyObs = await openskyLiveSource.fetchTracks();
@@ -1494,158 +1516,172 @@ setInterval(async () => {
     } catch (err) {
       healthTracker.recordError("opensky.live", err instanceof Error ? err : String(err));
     }
-  }
+  });
+}
 
-  // Poll Live DeepStateMap Frontline & Occupied Zones GeoJSON on cycle 1 and every 10 minutes
-  if (currentCycle === 1 || currentCycle % 600 === 0) {
-    const tFront = Date.now();
+// 4. Official Air-Raid Sirens 3-Mirror Scanner (ubilling -> alerts.com.ua -> siren.pp.ua, isolated 15s loop)
+startIsolatedPoller("alerts.in.ua", 15_000, 50, async () => {
+  const t0 = Date.now();
+  try {
+    const activeAlerts = await alertsSource.fetchAlerts();
+    const latency = Date.now() - t0;
+    const alertMeta = alertsSource.getMetadata();
+    const oblastNames = alertsSource.getActiveAlertOblastNames();
+    trackManager.setActiveAlertOblasts(oblastNames);
+    publicOsintSource.setActiveAlertOblasts(oblastNames);
+    if (alertMeta.sourceAvailable) {
+      healthTracker.recordSuccess("alerts.in.ua", latency, activeAlerts.length, alertMeta.lastConfirmedAt ?? undefined);
+    } else {
+      healthTracker.recordError("alerts.in.ua", alertMeta.lastError || "Official alert source unreachable");
+    }
+  } catch (err) {
+    healthTracker.recordError("alerts.in.ua", err instanceof Error ? err : String(err));
+  }
+});
+
+// 5. Public State Air-Defense & Civil-Defense Bulletins Scanner (UkraineAlarm v3 + 7 official RSS feeds, isolated 10s loop)
+startIsolatedPoller("public.osint", 10_000, 150, async () => {
+  const tOsint = Date.now();
+  const now = Date.now();
+  try {
+    const osintObs = await publicOsintSource.fetchPublicOsintObservations();
+    const latency = Date.now() - tOsint;
+    for (const uo of osintObs) {
+      trackManager.ingest(toObservation(uo), now);
+    }
+    for (const evt of publicOsintSource.drainImpactEvents()) {
+      impactManager.recordEvent({
+        id: evt.id,
+        type: evt.type,
+        lat: Number(evt.lat.toFixed(5)),
+        lon: Number(evt.lon.toFixed(5)),
+        timestamp: evt.timestamp,
+        targetModel: evt.targetModel,
+        targetType: evt.targetType,
+        region: evt.region,
+        details: `${evt.channel}: ${evt.details}`
+      });
+    }
+    if (osintObs.length > 0) {
+      sourceRegistry.validateAndActivate("public.osint", osintObs, latency);
+    } else {
+      healthTracker.recordSuccess("public.osint", latency, 0);
+    }
+  } catch (err) {
+    healthTracker.recordError("public.osint", err instanceof Error ? err : String(err));
+  }
+});
+
+// 6. NASA FIRMS Satellite VIIRS Thermal Scanner (NOAA-20 + NOAA-21 + Suomi-NPP, isolated 60s loop)
+startIsolatedPoller("nasa-firms", 60_000, 400, async () => {
+  const t0 = Date.now();
+  const now = Date.now();
+  try {
+    const thermals = await firmsSource.fetchThermalObservations();
+    const latency = Date.now() - t0;
+    if (thermals.length > 0) {
+      sourceRegistry.validateAndActivate("nasa-firms", thermals, latency);
+      for (const t of thermals) {
+        uncertaintyEventManager.ingestObservation(t, now);
+      }
+    } else {
+      healthTracker.recordSuccess("nasa-firms", latency, 0);
+    }
+  } catch (err) {
+    healthTracker.recordError("nasa-firms", err instanceof Error ? err : String(err));
+  }
+});
+
+// 7. Live DeepStateMap Frontline & Occupied Zones Scanner (isolated 10m loop)
+startIsolatedPoller("deepstate.frontline", 10 * 60_000, 600, async () => {
+  const tFront = Date.now();
+  try {
+    const snap = await frontlineSource.fetchFrontline();
+    healthTracker.recordSuccess("deepstate.frontline", Date.now() - tFront, snap.featureCount, snap.updatedAt);
+  } catch (err) {
+    healthTracker.recordError("deepstate.frontline", err instanceof Error ? err : String(err));
+  }
+});
+
+// 8. Open-Meteo Atmospheric Wind Scanner (isolated 60s loop)
+startIsolatedPoller("open-meteo", 60_000, 800, async () => {
+  const t0 = Date.now();
+  try {
+    const windSamples = await windSource.fetchWind();
+    healthTracker.recordSuccess("open-meteo", Date.now() - t0, windSamples.length);
+  } catch (err) {
+    healthTracker.recordError("open-meteo", err instanceof Error ? err : String(err));
+  }
+});
+
+// 9. Optional Hardware / Direct Sensor Scanners (each completely isolated when configured)
+if (sdrReceiverSource.isConfigured()) {
+  startIsolatedPoller("sdr.receiver", 5_000, 200, async () => {
+    const tSdr = Date.now();
     try {
-      const snap = await frontlineSource.fetchFrontline();
-      healthTracker.recordSuccess("deepstate.frontline", Date.now() - tFront, snap.featureCount, snap.updatedAt);
-    } catch (err) {
-      healthTracker.recordError("deepstate.frontline", err instanceof Error ? err : String(err));
-    }
-  }
-
-  // Poll Local / Network SDR Receiver (readsb/dump1090) every 5 seconds
-  if (currentCycle === 1 || currentCycle % 5 === 0) {
-    if (sdrReceiverSource.isConfigured()) {
-      const tSdr = Date.now();
-      try {
-        const sdrObs = await sdrReceiverSource.fetchTracks();
-        const latency = Date.now() - tSdr;
-        for (const so of sdrObs) {
-          trackManager.ingest(toObservation(so));
-        }
-        healthTracker.recordSuccess("sdr.receiver", latency, sdrObs.length);
-        if (sdrObs.length > 0) {
-          sourceRegistry.validateAndActivate("sdr.receiver", sdrObs, latency);
-        }
-      } catch (err) {
-        healthTracker.recordError("sdr.receiver", err instanceof Error ? err : String(err));
+      const sdrObs = await sdrReceiverSource.fetchTracks();
+      const latency = Date.now() - tSdr;
+      for (const so of sdrObs) {
+        trackManager.ingest(toObservation(so));
       }
-    }
-
-    // Poll Tactical Ground Radar & Acoustic/Optical Sensor Feed every 5 seconds
-    if (groundSensorSource.isConfigured()) {
-      const tGnd = Date.now();
-      try {
-        const gndObs = await groundSensorSource.fetchTracks();
-        const latency = Date.now() - tGnd;
-        for (const go of gndObs) {
-          trackManager.ingest(toObservation(go));
-          uncertaintyEventManager.ingestObservation(go, now);
-        }
-        healthTracker.recordSuccess("ground.sensor", latency, gndObs.length);
-        if (gndObs.length > 0) {
-          sourceRegistry.validateAndActivate("ground.sensor", gndObs, latency);
-        }
-      } catch (err) {
-        healthTracker.recordError("ground.sensor", err instanceof Error ? err : String(err));
-      }
-    }
-  }
-
-  // Poll Satellite EO Direct Coordinate Feed every 30 seconds
-  if (currentCycle === 1 || currentCycle % 30 === 0) {
-    if (satelliteCoordSource.isConfigured()) {
-      const tSat = Date.now();
-      try {
-        const satObs = await satelliteCoordSource.fetchTracks();
-        const latency = Date.now() - tSat;
-        for (const so of satObs) {
-          trackManager.ingest(toObservation(so));
-          uncertaintyEventManager.ingestObservation(so, now);
-        }
-        healthTracker.recordSuccess("satellite.eo_coords", latency, satObs.length);
-      } catch (err) {
-        healthTracker.recordError("satellite.eo_coords", err instanceof Error ? err : String(err));
-      }
-    }
-  }
-
-  // Poll Alerts immediately on cycle 1, then every 15 seconds
-  if (currentCycle === 1 || currentCycle % 15 === 0) {
-    const t0 = Date.now();
-    try {
-      const activeAlerts = await alertsSource.fetchAlerts();
-      const latency = Date.now() - t0;
-      const alertMeta = alertsSource.getMetadata();
-      const oblastNames = alertsSource.getActiveAlertOblastNames();
-      trackManager.setActiveAlertOblasts(oblastNames);
-      publicOsintSource.setActiveAlertOblasts(oblastNames);
-      if (alertMeta.sourceAvailable) {
-        healthTracker.recordSuccess("alerts.in.ua", latency, activeAlerts.length, alertMeta.lastConfirmedAt ?? undefined);
+      if (sdrObs.length > 0) {
+        sourceRegistry.validateAndActivate("sdr.receiver", sdrObs, latency);
       } else {
-        healthTracker.recordError("alerts.in.ua", alertMeta.lastError || "Official alert source unreachable");
+        healthTracker.recordSuccess("sdr.receiver", latency, 0);
       }
     } catch (err) {
-      healthTracker.recordError("alerts.in.ua", err instanceof Error ? err : String(err));
+      healthTracker.recordError("sdr.receiver", err instanceof Error ? err : String(err));
     }
-  }
+  });
+}
 
-  // Poll Atmospheric Wind Field every 60 seconds
-  if (currentCycle === 1 || currentCycle % 60 === 0) {
-    const t0 = Date.now();
+if (groundSensorSource.isConfigured()) {
+  startIsolatedPoller("ground.sensor", 5_000, 250, async () => {
+    const tGnd = Date.now();
+    const now = Date.now();
     try {
-      const windSamples = await windSource.fetchWind();
-      healthTracker.recordSuccess("open-meteo", Date.now() - t0, windSamples.length);
-    } catch (err) {
-      healthTracker.recordError("open-meteo", err instanceof Error ? err : String(err));
-    }
-  }
-
-  // Poll Official Air Defense & State Civil-Defense Public Feeds (non-Telegram) every 10 seconds
-  if (currentCycle === 1 || currentCycle % 10 === 0) {
-    const tOsint = Date.now();
-    try {
-      const osintObs = await publicOsintSource.fetchPublicOsintObservations();
-      const latency = Date.now() - tOsint;
-      for (const uo of osintObs) {
-        trackManager.ingest(toObservation(uo), now);
+      const gndObs = await groundSensorSource.fetchTracks();
+      const latency = Date.now() - tGnd;
+      for (const go of gndObs) {
+        trackManager.ingest(toObservation(go));
+        uncertaintyEventManager.ingestObservation(go, now);
       }
-      // Feed verified live OSINT explosions & air-defense interceptions into ImpactManager
-      for (const evt of publicOsintSource.drainImpactEvents()) {
-        impactManager.recordEvent({
-          id: evt.id,
-          type: evt.type,
-          lat: Number(evt.lat.toFixed(5)),
-          lon: Number(evt.lon.toFixed(5)),
-          timestamp: evt.timestamp,
-          targetModel: evt.targetModel,
-          targetType: evt.targetType,
-          region: evt.region,
-          details: `${evt.channel}: ${evt.details}`
-        });
-      }
-      if (osintObs.length > 0) {
-        sourceRegistry.validateAndActivate("public.osint", osintObs, latency);
+      if (gndObs.length > 0) {
+        sourceRegistry.validateAndActivate("ground.sensor", gndObs, latency);
       } else {
-        healthTracker.recordSuccess("public.osint", latency, 0);
+        healthTracker.recordSuccess("ground.sensor", latency, 0);
       }
     } catch (err) {
-      healthTracker.recordError("public.osint", err instanceof Error ? err : String(err));
+      healthTracker.recordError("ground.sensor", err instanceof Error ? err : String(err));
     }
-  }
+  });
+}
 
-  // Poll NASA FIRMS Thermal Satellite Observations (NOAA-20, NOAA-21, Suomi-NPP VIIRS C2) on cycle 1 and every 60 seconds
-  if (currentCycle === 1 || currentCycle % 60 === 0) {
-    const t0 = Date.now();
+if (satelliteCoordSource.isConfigured()) {
+  startIsolatedPoller("satellite.eo_coords", 30_000, 500, async () => {
+    const tSat = Date.now();
+    const now = Date.now();
     try {
-      const thermals = await firmsSource.fetchThermalObservations();
-      const latency = Date.now() - t0;
-      if (thermals.length > 0) {
-        sourceRegistry.validateAndActivate("nasa-firms", thermals, latency);
-        for (const t of thermals) {
-          uncertaintyEventManager.ingestObservation(t, now);
-        }
-      } else {
-        healthTracker.recordSuccess("nasa-firms", latency, 0);
+      const satObs = await satelliteCoordSource.fetchTracks();
+      const latency = Date.now() - tSat;
+      for (const so of satObs) {
+        trackManager.ingest(toObservation(so));
+        uncertaintyEventManager.ingestObservation(so, now);
       }
+      healthTracker.recordSuccess("satellite.eo_coords", latency, satObs.length);
     } catch (err) {
-      healthTracker.recordError("nasa-firms", err instanceof Error ? err : String(err));
+      healthTracker.recordError("satellite.eo_coords", err instanceof Error ? err : String(err));
     }
-  }
+  });
+}
+
+let cycleCounter = 0;
+
+// Pure in-memory 1 Hz fusion, kinematic tick & WebSocket broadcast loop (< 2ms, NEVER blocked by external HTTP calls)
+setInterval(() => {
+  const currentCycle = ++cycleCounter;
+  const cycleStart = performance.now();
+  const now = Date.now();
 
   trackManager.tick(now);
   trackManager.prune(now);

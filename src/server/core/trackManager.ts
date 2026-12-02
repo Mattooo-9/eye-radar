@@ -526,6 +526,29 @@ export class TrackManager {
 
     // Existing track: perform IMM update & multi-sensor fusion
     const previous = existing.state;
+
+    // Non-interference guard across concurrent scanners:
+    // If a slower secondary scanner reports an older cached point (>1.5s behind current track position),
+    // merge its provenance & refresh liveness WITHOUT rewinding lat/lon/heading backwards.
+    if (
+      sourceFamily !== "osint" &&
+      sourceFamily !== "manual" &&
+      observation.timestamp < previous.timestamp - 1500
+    ) {
+      existing.lastMeasurementTime = Math.max(existing.lastMeasurementTime, now);
+      const mergedSources = new Set([...previous.sources, observation.source]);
+      const updatedProvenance = previous.provenanceChain
+        ? [provenanceEntry, ...previous.provenanceChain].slice(0, 8)
+        : [provenanceEntry];
+      existing.state = {
+        ...previous,
+        sources: mergedSources,
+        lastUpdated: now,
+        provenanceChain: updatedProvenance
+      };
+      return existing.state;
+    }
+
     const imm = existing.filter.update(observation.timestamp, observation.lat, observation.lon);
     existing.hitsCount += 1;
     existing.lastImmResult = imm;

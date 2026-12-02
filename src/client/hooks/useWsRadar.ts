@@ -69,6 +69,7 @@ export const useWsRadar = (
   const pollTimerRef = useRef<number | null>(null);
   const workerRef = useRef<Worker | null>(null);
   const fallbackTracksMap = useRef<Map<string, CompactTrackPacket>>(new Map());
+  const lastWsFrameAtRef = useRef<number>(0);
   // Throttle setPackets to avoid React re-rendering on every single WS delta (max ~5x/s)
   const lastSetPacketsTime = useRef<number>(0);
   const pendingPackets = useRef<TrackPacket[] | null>(null);
@@ -192,23 +193,36 @@ export const useWsRadar = (
       return CLOUD_WS_URL;
     };
 
-    const pollFallback = async () => {
-      if (unmounted) return;
+    const fetchEndpointWithCloudFallback = async (path: string): Promise<Response | null> => {
       try {
-        const [targetsRes, impactsRes, uncertaintyRes] = await Promise.all([
-          fetch(`/api/targets`, { signal: AbortSignal.timeout(3000) }).catch(() =>
-            fetch(`${CLOUD_API_BASE}/api/targets`, { signal: AbortSignal.timeout(3000) })
-          ),
-          fetch(`/api/impacts`, { signal: AbortSignal.timeout(3000) }).catch(() =>
-            fetch(`${CLOUD_API_BASE}/api/impacts`, { signal: AbortSignal.timeout(3000) })
-          ),
-          fetch(`/api/uncertainty-events`, { signal: AbortSignal.timeout(3000) }).catch(() =>
-            fetch(`${CLOUD_API_BASE}/api/uncertainty-events`, { signal: AbortSignal.timeout(3000) })
-          )
-        ]);
+        const res = await fetch(path, { signal: AbortSignal.timeout(4000) });
+        if (res.ok) return res;
+      } catch {}
+      try {
+        const res2 = await fetch(`${CLOUD_API_BASE}${path}`, { signal: AbortSignal.timeout(4500) });
+        if (res2.ok) return res2;
+      } catch {}
+      return null;
+    };
 
-        if (targetsRes && targetsRes.ok) {
-          const data = (await targetsRes.json()) as TargetApiResponse;
+    const pollFallback = async (forceTargets = false) => {
+      if (unmounted) return;
+      const wsHealthyAndFresh =
+        socketRef.current?.readyState === WebSocket.OPEN &&
+        Date.now() - lastWsFrameAtRef.current < 10_000;
+
+      // Isolated parallel fetches: a failure in impacts or thermal/uncertainty NEVER blocks live targets!
+      const [targetsOutcome, impactsOutcome, uncertaintyOutcome] = await Promise.allSettled([
+        forceTargets || !wsHealthyAndFresh ? fetchEndpointWithCloudFallback("/api/targets") : Promise.resolve(null),
+        fetchEndpointWithCloudFallback("/api/impacts"),
+        fetchEndpointWithCloudFallback("/api/uncertainty-events")
+      ]);
+
+      if (unmounted) return;
+
+      if (targetsOutcome.status === "fulfilled" && targetsOutcome.value) {
+        try {
+          const data = (await targetsOutcome.value.json()) as TargetApiResponse;
           if (Array.isArray(data.tracks)) {
             const converted: TrackPacket[] = data.tracks.map((t) => [
               t.id,
@@ -226,26 +240,30 @@ export const useWsRadar = (
               t.callsign
             ]);
             trackStore.replaceSnapshot(converted);
-            throttledSetPackets(converted, true); // Immediate: poll is a snapshot replacement
+            throttledSetPackets(converted, true);
           }
-        }
+        } catch {}
+      }
 
-        if (impactsRes && impactsRes.ok) {
-          const impactData = (await impactsRes.json()) as { events?: ImpactEvent[] };
+      if (impactsOutcome.status === "fulfilled" && impactsOutcome.value) {
+        try {
+          const impactData = (await impactsOutcome.value.json()) as { events?: ImpactEvent[] };
           if (Array.isArray(impactData.events)) {
             trackStore.setImpacts(impactData.events);
             setImpacts(impactData.events);
           }
-        }
+        } catch {}
+      }
 
-        if (uncertaintyRes && uncertaintyRes.ok) {
-          const uData = (await uncertaintyRes.json()) as { events?: ClientUncertaintyEvent[] };
+      if (uncertaintyOutcome.status === "fulfilled" && uncertaintyOutcome.value) {
+        try {
+          const uData = (await uncertaintyOutcome.value.json()) as { events?: ClientUncertaintyEvent[] };
           if (Array.isArray(uData.events)) {
             trackStore.setUncertaintyEvents(uData.events);
             setUncertaintyEvents(uData.events);
           }
-        }
-      } catch {}
+        } catch {}
+      }
     };
 
     const connect = async () => {
@@ -290,6 +308,7 @@ export const useWsRadar = (
 
         socket.onmessage = (event: MessageEvent) => {
           if (unmounted) return;
+          lastWsFrameAtRef.current = Date.now();
 
           const processBinaryPayload = (buffer: ArrayBuffer) => {
             if (buffer.byteLength < 4) return;
@@ -404,8 +423,10 @@ export const useWsRadar = (
     }
 
     void connect();
-    void pollFallback();
-    pollTimerRef.current = window.setInterval(pollFallback, 10_000);
+    void pollFallback(true);
+    pollTimerRef.current = window.setInterval(() => {
+      void pollFallback(false);
+    }, 6_000);
 
     // Periodic telemetry reporting to server
     const telemetryInterval = setInterval(() => {

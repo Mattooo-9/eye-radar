@@ -214,12 +214,18 @@ export class MutableTrackStore {
   }
 
   /**
-   * Complete snapshot replacement
+   * Complete snapshot replacement — preserves existing motion trails for active targets
+   * so periodic HTTP syncs never wipe smooth trajectory wakes on the map.
    */
   replaceSnapshot(allTracks: TrackPacket[]): void {
-    this.tracks.clear();
-    this.trails.clear();
-    this.ingestDelta(allTracks, []);
+    const nextIds = new Set(allTracks.map((t) => t[0]));
+    const removedIds: string[] = [];
+    for (const id of this.tracks.keys()) {
+      if (!nextIds.has(id)) {
+        removedIds.push(id);
+      }
+    }
+    this.ingestDelta(allTracks, removedIds);
   }
 
   /**

@@ -184,6 +184,8 @@ export class PublicOsintFeedSource {
   private activeAlertOblasts = new Set<string>();
   private lastRssPollAt = 0;
   private cachedChronologyDispatches: Array<{ text: string; publishedAt: number }> = [];
+  private lastConfirmedAlarmObs: UnifiedObservation[] = [];
+  private lastConfirmedAlarmAt = 0;
   private feedDiagnostics = new Map<string, PublicFeedDiagnostic>();
 
   constructor() {
@@ -449,6 +451,8 @@ export class PublicOsintFeedSource {
             });
             bestByKey.set(objectId, unified);
           }
+          this.lastConfirmedAlarmObs = Array.from(bestByKey.values());
+          this.lastConfirmedAlarmAt = now;
           this.recordFeedResult("gov:ukrainealarm_v3", "UkraineAlarm v3 (ДСНС / ОВА)", {
             ok: true,
             httpStatus: res.status,
@@ -484,6 +488,21 @@ export class PublicOsintFeedSource {
         error: alarmApiErr,
         now
       });
+    }
+
+    // Failover resilience: if UkraineAlarm v3 suffers a brief network hiccup (< 3 min) while official oblast sirens remain active,
+    // retain last confirmed sector observations with refreshed timestamps so targets never flicker off the map.
+    if (!alarmApiOk && this.lastConfirmedAlarmObs.length > 0 && now - this.lastConfirmedAlarmAt < 180_000 && this.activeAlertOblasts.size > 0) {
+      for (const prevObs of this.lastConfirmedAlarmObs) {
+        if (prevObs.object_id) {
+          bestByKey.set(prevObs.object_id, {
+            ...prevObs,
+            observed_at: now,
+            published_at: now,
+            received_at: now
+          });
+        }
+      }
     }
 
     // 2. Official Ukrainian State & Defense Web RSS Feeds (polled every 45s to stay lightweight)
