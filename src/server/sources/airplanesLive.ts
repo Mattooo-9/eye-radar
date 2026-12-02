@@ -42,11 +42,6 @@ export class AirplanesLiveSource {
     }
 
     const obsMap = new Map<string, Observation>();
-    for (const c of this.cache) {
-      if (now - c.timestamp < 35_000) {
-        obsMap.set(c.id, c);
-      }
-    }
 
     // Rotate 1 single adsb.fi endpoint per poll cycle (parallel calls trigger HTTP 429; api.adsb.one is Cloudflare 403-blocked)
     const adsbFiEndpoints = [

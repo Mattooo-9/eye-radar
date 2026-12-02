@@ -114,7 +114,8 @@ export class SourceRegistry {
 
     src.disabled = false;
     if (this.healthTracker?.recordSuccess) {
-      this.healthTracker.recordSuccess(name, latencyMs, 1);
+      const count = Array.isArray(sampleData) ? sampleData.length : 1;
+      this.healthTracker.recordSuccess(name, latencyMs, count);
     }
     return true;
   }

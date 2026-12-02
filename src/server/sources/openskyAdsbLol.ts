@@ -46,11 +46,6 @@ export class OpenskyAdsbLolSource {
     }
 
     const obsMap = new Map<string, UnifiedObservation>();
-    for (const c of this.cache) {
-      if (c.object_id && c.observed_at && now - c.observed_at < 35_000) {
-        obsMap.set(c.object_id, c);
-      }
-    }
 
     // Rotate 1 single endpoint per poll cycle to avoid adsb.lol HTTP 429 rate-limiting
     const adsbEndpoints = [

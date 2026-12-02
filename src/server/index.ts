@@ -1420,9 +1420,10 @@ setInterval(async () => {
           for (const fo of flightObs) {
             trackManager.ingest(toObservation(fo));
           }
-          healthTracker.recordSuccess("adsb.lol", latency, flightObs.length);
           if (flightObs.length > 0) {
             sourceRegistry.validateAndActivate("adsb.lol", flightObs, latency);
+          } else {
+            healthTracker.recordSuccess("adsb.lol", latency, 0);
           }
         } catch (err) {
           healthTracker.recordError("adsb.lol", err instanceof Error ? err : String(err));
@@ -1436,9 +1437,10 @@ setInterval(async () => {
           for (const f of flights) {
             trackManager.ingest(f);
           }
-          healthTracker.recordSuccess("airplanes.live", latency, flights.length);
           if (flights.length > 0) {
             sourceRegistry.validateAndActivate("airplanes.live", flights, latency);
+          } else {
+            healthTracker.recordSuccess("airplanes.live", latency, 0);
           }
         } catch (err) {
           healthTracker.recordError("airplanes.live", err instanceof Error ? err : String(err));
@@ -1576,9 +1578,10 @@ setInterval(async () => {
           details: `${evt.channel}: ${evt.details}`
         });
       }
-      healthTracker.recordSuccess("public.osint", latency, osintObs.length);
       if (osintObs.length > 0) {
         sourceRegistry.validateAndActivate("public.osint", osintObs, latency);
+      } else {
+        healthTracker.recordSuccess("public.osint", latency, 0);
       }
     } catch (err) {
       healthTracker.recordError("public.osint", err instanceof Error ? err : String(err));
@@ -1591,12 +1594,13 @@ setInterval(async () => {
     try {
       const thermals = await firmsSource.fetchThermalObservations();
       const latency = Date.now() - t0;
-      healthTracker.recordSuccess("nasa-firms", latency, thermals.length);
       if (thermals.length > 0) {
         sourceRegistry.validateAndActivate("nasa-firms", thermals, latency);
         for (const t of thermals) {
           uncertaintyEventManager.ingestObservation(t, now);
         }
+      } else {
+        healthTracker.recordSuccess("nasa-firms", latency, 0);
       }
     } catch (err) {
       healthTracker.recordError("nasa-firms", err instanceof Error ? err : String(err));
