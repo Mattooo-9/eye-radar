@@ -18,9 +18,21 @@ function compassDirectionUk(bearingDeg: number): string {
 }
 
 function extractSectorLabel(track: TrackState): string {
+  const modelParts = (track.model || "").split(" · ").map((s) => s.trim()).filter(Boolean);
+  if (modelParts.length >= 2) {
+    return modelParts[modelParts.length - 1];
+  }
   const callsign = (track.callsign || "").trim();
-  if (callsign) return callsign;
+  if (callsign && !/дснс|пс зсу|ппо|консенсус/i.test(callsign)) return callsign;
   return `${track.lat.toFixed(2)}°N, ${track.lon.toFixed(2)}°E`;
+}
+
+function extractCleanModel(track: TrackState): string {
+  const modelParts = (track.model || "").split(" · ").map((s) => s.trim()).filter(Boolean);
+  if (modelParts.length >= 2) {
+    return modelParts.slice(0, -1).join(" · ");
+  }
+  return track.model || "Повітряна тривога (тип не уточнено)";
 }
 
 export class AiBriefingService {
@@ -62,7 +74,7 @@ export class AiBriefingService {
           const bearing = bearingDegrees(userCoords.lat, userCoords.lon, t.lat, t.lon);
           nearestThreat = {
             label: extractSectorLabel(t),
-            model: t.model || "Повітряна загроза",
+            model: extractCleanModel(t),
             distKm: Math.round(distKm),
             dirUk: compassDirectionUk(bearing)
           };
@@ -111,7 +123,7 @@ export class AiBriefingService {
         for (const s of topSectors) {
           const pct = Math.round((s.confidence ?? 0.5) * 100);
           const sectorName = extractSectorLabel(s);
-          const modelLabel = s.model || "Повітряна тривога (тип не уточнено)";
+          const modelLabel = extractCleanModel(s);
           const uncertKm = s.uncertaintyRadius ? ` ±${(s.uncertaintyRadius / 1000).toFixed(0)} км` : "";
           parts.push(`  – ${sectorName}: *${modelLabel}* (${pct}%${uncertKm})`);
         }

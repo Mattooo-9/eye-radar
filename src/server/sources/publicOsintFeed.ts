@@ -1141,13 +1141,18 @@ export class PublicOsintFeedSource {
   private async runBackgroundRssSweep(now: number): Promise<void> {
     const rssPersist: PersistedOsintBulletin[] = [];
 
-    await Promise.allSettled(
-      OFFICIAL_WEB_RSS_FEEDS.map(async (feed) => {
-        try {
-          const r = await fetch(feed.url, {
-            headers: { "User-Agent": "EyeRadar/2.0 (Civil Airspace Awareness; Non-Telegram)" },
-            signal: AbortSignal.timeout(5000)
-          });
+    // Process RSS feeds in controlled waves of 5 concurrent sockets so Render's outbound pool
+    // never chokes or starves DeepStateMap / NASA FIRMS / ADS-B on cold boot.
+    const CHUNK_SIZE = 5;
+    for (let i = 0; i < OFFICIAL_WEB_RSS_FEEDS.length; i += CHUNK_SIZE) {
+      const batch = OFFICIAL_WEB_RSS_FEEDS.slice(i, i + CHUNK_SIZE);
+      await Promise.allSettled(
+        batch.map(async (feed) => {
+          try {
+            const r = await fetch(feed.url, {
+              headers: { "User-Agent": "EyeRadar/2.0 (Civil Airspace Awareness; Non-Telegram)" },
+              signal: AbortSignal.timeout(8000)
+            });
           if (!r.ok) {
             this.recordFeedResult(feed.id, feed.label, {
               ok: false,
@@ -1285,7 +1290,8 @@ export class PublicOsintFeedSource {
           });
         }
       })
-    );
+      );
+    }
 
     if (rssPersist.length > 0) {
       void intelligenceStore.saveBulletins(rssPersist);

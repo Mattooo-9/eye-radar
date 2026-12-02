@@ -93,7 +93,7 @@ export class DeepStateFrontlineSource {
         "User-Agent": "EyeRadar/2.0 (Civil Airspace & Frontline Awareness)",
         Accept: "application/json"
       },
-      signal: AbortSignal.timeout(8000)
+      signal: AbortSignal.timeout(12_000)
     });
 
     if (!res.ok) {
