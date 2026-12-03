@@ -11,6 +11,12 @@ import {
   getHeadingVectorDescription,
   getTargetDisplayMeta
 } from "../client/lib/targetSpecs.js";
+import {
+  filterTruthfulDisplayPackets,
+  getPacketEpistemicState,
+  inspectPacketTruthfulness,
+  resetUiTruthfulnessStats
+} from "../client/lib/uiTruthfulnessGuard.js";
 import { AlertsInUaSource } from "../server/sources/alertsInUa.js";
 
 describe("EYE RADAR — Mandatory Automated Acceptance Criteria (ACCEPTANCE.md)", () => {
@@ -101,6 +107,51 @@ describe("EYE RADAR — Mandatory Automated Acceptance Criteria (ACCEPTANCE.md)"
       const citizenMeta = getTargetDisplayMeta("uav", "citizen-abc123", "Неперевірене повідомлення: БпЛА (очевидець)");
       expect(citizenMeta.dataCategory).toBe("unverified_report");
       expect(citizenMeta.dataCategoryBadge).toContain("НЕПЕРЕВІРЕНЕ");
+
+      // Independent UI Truthfulness Guard rejects fabricated, synthetic, Telegram, civil & out-of-theater packets
+      resetUiTruthfulnessStats();
+      const validConfirmedUav = [
+        "osint-sitrep-sumy", "uav", 50.9, 34.8, 220, 0, Date.now(), 0.85, 3800, "high", undefined, "Ударний БпЛА · Суми", "ПС ЗСУ / alerts.in.ua"
+      ] as any;
+      const validUnknownSiren = [
+        "osint-dsns-sumy", "unknown", 50.9, 34.8, 0, 0, Date.now(), 0.55, 6000, "medium", undefined, "Повітряна тривога (тип не підтверджено) · Суми", "ДСНС / ППО"
+      ] as any;
+      const validUnverifiedCitizen = [
+        "citizen-1", "uav", 50.45, 30.52, 0, 0, Date.now(), 0.45, 3500, "low", undefined, "БпЛА", "Очевидець"
+      ] as any;
+      const fakeSpeedOsint = [
+        "osint-fake-spd", "uav", 50.45, 30.52, 90, 55, Date.now(), 0.9, 3500, "high", undefined, "БпЛА", "ДСНС"
+      ] as any;
+      const fakeTelegram = [
+        "osint-tg-1", "uav", 50.45, 30.52, 0, 0, Date.now(), 0.9, 3500, "high", undefined, "БпЛА", "@kpszsu"
+      ] as any;
+      const civilFlight = [
+        "adsb-WZZ4848", "aircraft", 48.5, 31.2, 90, 220, Date.now(), 0.95, 200, "low", 10500, "A321neo", "WZZ4848"
+      ] as any;
+      const fakeOutside = [
+        "adsb-RCH436", "aircraft", 47.0, 20.5, 90, 230, Date.now(), 0.95, 200, "low", 10500, "C-17A", "RCH436"
+      ] as any;
+
+      expect(getPacketEpistemicState(validConfirmedUav)).toBe("confirmed");
+      expect(getPacketEpistemicState(validUnknownSiren)).toBe("unknown_state");
+      expect(getPacketEpistemicState(validUnverifiedCitizen)).toBe("unverified");
+
+      expect(inspectPacketTruthfulness(fakeSpeedOsint).valid).toBe(false);
+      expect(inspectPacketTruthfulness(fakeTelegram).valid).toBe(false);
+      expect(inspectPacketTruthfulness(civilFlight).valid).toBe(false);
+      expect(inspectPacketTruthfulness(fakeOutside).valid).toBe(false);
+
+      const filtered = filterTruthfulDisplayPackets([
+        validConfirmedUav,
+        validUnknownSiren,
+        validUnverifiedCitizen,
+        fakeSpeedOsint,
+        fakeTelegram,
+        civilFlight,
+        fakeOutside
+      ]);
+      expect(filtered).toHaveLength(3);
+      expect(filtered.map((p) => p[0])).toEqual(["osint-sitrep-sumy", "osint-dsns-sumy", "citizen-1"]);
 
       // Coordinate precision must match spatial uncertainty (2 decimals + ~ for OSINT/unverified, 4 decimals for ADS-B)
       expect(formatTruthfulCoords(49.9935, 36.2304, "osint_message")).toBe("~49.99°N, ~36.23°E");
@@ -251,18 +302,24 @@ describe("EYE RADAR — Mandatory Automated Acceptance Criteria (ACCEPTANCE.md)"
     });
   });
 
-  describe("2. Architecture & Single-Source ADS-B Gate", () => {
-    it("excludes commercial airlines, VIP passenger jets, and distant flights while admitting in-Ukraine and <=200km border recon assets", () => {
+  describe("2. Architecture & Single-Source ADS-B Gate (Strict UKRAINE_BORDER_POLYGON)", () => {
+    it("excludes commercial airlines, VIP passenger jets, and all foreign flights outside UKRAINE_BORDER_POLYGON", () => {
       expect(shouldIngestAdsbContact(47.23, 23.32, "WZZ4848", "A321", "A21N").allowed).toBe(false);
       expect(shouldIngestAdsbContact(46.53, 22.03, "AAR522", "B77W", "B77W").allowed).toBe(false);
       expect(shouldIngestAdsbContact(44.62, 24.23, "THY4DE", "A321", "A21N").allowed).toBe(false);
       // Government VIP passenger airliner airframes (B738, A21N) -> excluded
       expect(shouldIngestAdsbContact(50.1, 22.0, "PLF110", "BOEING 737-800", "B738").allowed).toBe(false);
       expect(shouldIngestAdsbContact(46.63, 24.71, "GAF744", "AIRBUS A-321neo", "A21N").allowed).toBe(false);
-      // Dedicated NATO AWACS / C-17 within 200 km of Ukraine border -> allowed
-      expect(shouldIngestAdsbContact(46.26, 25.04, "NATO08", "Boeing E-3A Sentry", "E3TF").allowed).toBe(true);
-      expect(shouldIngestAdsbContact(47.0, 21.8, "RCH436", "Boeing C-17A Globemaster III", "C17").allowed).toBe(true);
-      // Flights > 200 km away (Warsaw / Western Europe) -> excluded
+      // Foreign NATO AWACS / C-17 outside Ukraine's national border polygon -> strictly excluded (AGENTS.md §1.4)
+      expect(shouldIngestAdsbContact(46.26, 25.04, "NATO08", "Boeing E-3A Sentry", "E3TF").allowed).toBe(false);
+      expect(shouldIngestAdsbContact(47.0, 21.8, "RCH436", "Boeing C-17A Globemaster III", "C17").allowed).toBe(false);
+      // Non-civilian flight STRICTLY inside UKRAINE_BORDER_POLYGON -> allowed
+      expect(shouldIngestAdsbContact(49.84, 24.03, "NATO08", "Boeing E-3A Sentry", "E3TF")).toEqual({
+        allowed: true,
+        isMil: true,
+        isInsideUkraine: true
+      });
+      // Flights in distant Europe -> excluded
       expect(shouldIngestAdsbContact(52.26, 20.41, "PLF631", "MIL Mi-8", "MI8").allowed).toBe(false);
       expect(shouldIngestAdsbContact(40.4, -3.7, "RCH999", "Boeing C-17A", "C17").allowed).toBe(false);
       // Commercial airliner inside Ukraine -> excluded

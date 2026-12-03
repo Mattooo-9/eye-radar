@@ -641,24 +641,20 @@ export function classifyAirThreatSector(input: SectorClassificationInput): Secto
   const topMeta = HYPOTHESIS_META[top.id];
 
   // STRICT FACT-VS-INFERENCE SEPARATION:
-  // Official Ukrainian civil-defense levels from UkraineAlarm v3 / alerts.in.ua:
-  //   - alertLevel === "Yellow" (AIR) -> Official drone attack alert (Загроза БпЛА)
-  //   - alertLevel === "Red" (AIR)    -> Official missile / mass-strike threat (Ракетна загроза)
-  //   - alertType === "ARTILLERY"     -> Official artillery / KAB shelling threat
-  //   - Explicit Air Force / alerts.in.ua/llm bulletin -> Exact confirmed weapon class
-  const normalizedLevel = (alertLevel || "").toLowerCase();
-  const isOfficialYellowDrone = alertType === "AIR" && normalizedLevel === "yellow";
-  const isOfficialRedMissile = alertType === "AIR" && normalizedLevel === "red";
+  // Uncorroborated AIR district sirens (where alertLevel Red/Yellow comes from generic regional alarm fallback
+  // with NO explicit Air Force / OSINT weapon bulletin within <= 25 km and <= 25 min) MUST remain strictly
+  // `unknown` ("Повітряна тривога (тип не підтверджено)") — NEVER confirmed missiles or confirmed UAVs!
+  // Specific confirmed classes require explicit weapon corroboration, ARTILLERY, URBAN_FIGHTS, or >=12-oblast blanket alarm.
   const hasExplicitBulletinWeapon = matchedChannels.some((m) => hasExplicitWeaponMention(m.bulletin.text));
   const hasExplicitFactualClass =
     alertType === "ARTILLERY" ||
     alertType === "URBAN_FIGHTS" ||
     isBlanketNationwideSiren ||
-    isOfficialYellowDrone ||
-    isOfficialRedMissile ||
     (hasExplicitBulletinWeapon && top.id !== "unconfirmed_sector");
 
-  const hasExplicitGlideBombBulletin = matchedChannels.some((m) => /каб|умпк|авіабомб|фаб|guided aerial bomb|glide bomb/i.test(m.bulletin.text));
+  const hasExplicitGlideBombBulletin = matchedChannels.some((m) =>
+    /каб|умпк|авіабомб|фаб|guided aerial bomb|glide bomb/i.test(m.bulletin.text)
+  );
   const factualTrackType: TrackType =
     alertType === "ARTILLERY"
       ? "bomb"
@@ -666,10 +662,8 @@ export function classifyAirThreatSector(input: SectorClassificationInput): Secto
       ? "unknown"
       : hasExplicitBulletinWeapon && top.id !== "unconfirmed_sector"
       ? topMeta.trackType
-      : isBlanketNationwideSiren || isOfficialRedMissile
+      : isBlanketNationwideSiren
       ? "munition"
-      : isOfficialYellowDrone
-      ? "uav"
       : "unknown";
 
   const factualLabelUk =
@@ -681,10 +675,6 @@ export function classifyAirThreatSector(input: SectorClassificationInput): Secto
       ? topMeta.labelUk
       : isBlanketNationwideSiren
       ? "Загальнонаціональна ракетна загроза"
-      : isOfficialRedMissile
-      ? "Ракетна загроза (червоний рівень)"
-      : isOfficialYellowDrone
-      ? "Ударний БпЛА (жовтий рівень тривоги)"
       : "Повітряна тривога (тип не підтверджено)";
   const inferredHypothesis =
     !hasExplicitFactualClass && top.id !== "unconfirmed_sector"
@@ -724,13 +714,14 @@ export function classifyAirThreatSector(input: SectorClassificationInput): Secto
     `quality_${Math.round(quality.qualityScore * 100)}pct`,
     `fact_${quality.factStatus}`
   ];
-  const corroboratedBy: string[] = isOfficialSiren
-    ? [isOfficialYellowDrone ? "ДСНС / ОВА (БпЛА)" : isOfficialRedMissile ? "ДСНС / ОВА (Ракетна)" : "ДСНС / ОВА"]
-    : [];
-  // Orient confirmed airborne threat silhouettes along explicit Air Force heading if available,
-  // else inward along frontline/wave corridor so UAV/missile silhouettes face their threat vector cleanly.
+  const corroboratedBy: string[] = isOfficialSiren ? ["ДСНС / ОВА"] : [];
+  // Only orient confirmed threat glyphs when an explicit weapon class exists; keep unconfirmed sirens non-directional
   let headingDeg: number | undefined =
-    factualTrackType !== "unknown" ? (upstreamCity ? waveHeadingDeg : inwardHeadingDeg) : undefined;
+    hasExplicitFactualClass && factualTrackType !== "unknown"
+      ? upstreamCity
+        ? waveHeadingDeg
+        : inwardHeadingDeg
+      : undefined;
   let hasExplicitHeading = false;
   let callsign = isOfficialSiren ? "ДСНС / ППО" : "Консенсус ППО";
 
@@ -803,9 +794,10 @@ export function classifyAirThreatSector(input: SectorClassificationInput): Secto
     ? `Офіційна тривога ДСНС/ОВА (${regionName}, о ${alertTimeKyiv}, ${ageMin} хв тому)`
     : `Консенсус оперативних зведень (${regionName}, о ${alertTimeKyiv}, ${ageMin} хв тому)`;
 
-  const provenanceSummary =
-    `${originHeader} · ` +
-    `${qualityNote} · Ймовірність: ${probBreakdown} [${corroboratedBy.join(" + ")}] — ${waveNote}`;
+  const provenanceSummary = !hasExplicitFactualClass
+    ? `Офіційна тривога ДСНС/ОВА (${regionName}, о ${alertTimeKyiv}, ${ageMin} хв тому) · Активна сирена цивільного захисту — конкретний тип повітряної цілі в цьому районі не підтверджено.`
+    : `${originHeader} · ` +
+      `${qualityNote} · Ймовірність: ${probBreakdown} [${corroboratedBy.join(" + ")}] — ${waveNote}`;
 
   return {
     trackType: factualTrackType,

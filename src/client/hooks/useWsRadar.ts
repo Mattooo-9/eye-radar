@@ -9,6 +9,7 @@ import {
 import type { CompactTrackPacket, ThreatLevel } from "../../server/domain/types.js";
 import { trackStore, type ClientUncertaintyEvent } from "../lib/trackStore.js";
 import { OPENFREEMAP_DARK_STYLE_URL } from "../lib/mapStyles.js";
+import { filterTruthfulDisplayPackets } from "../lib/uiTruthfulnessGuard.js";
 
 export interface ImpactEvent {
   id: string;
@@ -61,8 +62,9 @@ export const useWsRadar = (
         if (raw) {
           const parsed = JSON.parse(raw) as { ts?: number; tracks?: TrackPacket[] };
           if (parsed?.ts && Date.now() - parsed.ts < 3 * 60_000 && Array.isArray(parsed.tracks) && parsed.tracks.length > 0) {
-            trackStore.replaceSnapshot(parsed.tracks);
-            return parsed.tracks;
+            const cleanTracks = filterTruthfulDisplayPackets(parsed.tracks);
+            trackStore.replaceSnapshot(cleanTracks);
+            return cleanTracks;
           }
         }
       }
@@ -92,6 +94,7 @@ export const useWsRadar = (
   const THROTTLE_MS = 200; // 5 Hz — fast enough for smooth canvas render, slow enough to cut re-renders
 
   const throttledSetPackets = (tracks: TrackPacket[], immediate = false) => {
+    const cleanTracks = filterTruthfulDisplayPackets(tracks);
     const now = Date.now();
     if (immediate || now - lastSetPacketsTime.current > THROTTLE_MS) {
       lastSetPacketsTime.current = now;
@@ -99,9 +102,9 @@ export const useWsRadar = (
         clearTimeout(setPacketsThrottleTimer.current);
         setPacketsThrottleTimer.current = null;
       }
-      setPackets(tracks);
+      setPackets(cleanTracks);
     } else {
-      pendingPackets.current = tracks;
+      pendingPackets.current = cleanTracks;
       if (!setPacketsThrottleTimer.current) {
         setPacketsThrottleTimer.current = setTimeout(() => {
           setPacketsThrottleTimer.current = null;

@@ -5162,6 +5162,46 @@ body {
   color: #a7f3d0;
 }
 
+.target-live-provenance-box.state-unknown {
+  background: linear-gradient(135deg, rgba(120, 53, 15, 0.34), rgba(15, 23, 42, 0.88));
+  border-color: rgba(245, 158, 11, 0.5);
+}
+
+.target-live-provenance-box.state-unknown .live-prov-dot {
+  background: #f59e0b;
+  box-shadow: 0 0 8px #f59e0b;
+}
+
+.target-live-provenance-box.state-unknown .live-prov-title {
+  color: #fde68a;
+}
+
+.live-prov-status.state-unknown {
+  background: rgba(245, 158, 11, 0.24);
+  color: #fde68a;
+  border: 1px solid rgba(245, 158, 11, 0.5);
+}
+
+.target-live-provenance-box.state-unverified {
+  background: linear-gradient(135deg, rgba(124, 45, 18, 0.34), rgba(15, 23, 42, 0.88));
+  border-color: rgba(249, 115, 22, 0.52);
+}
+
+.target-live-provenance-box.state-unverified .live-prov-dot {
+  background: #f97316;
+  box-shadow: 0 0 8px #f97316;
+}
+
+.target-live-provenance-box.state-unverified .live-prov-title,
+.live-prov-status.state-unverified {
+  color: #fed7aa;
+}
+
+.live-prov-status.state-unverified {
+  background: rgba(249, 115, 22, 0.24);
+  border: 1px solid rgba(249, 115, 22, 0.5);
+}
+
 .live-prov-quote {
   font-size: 12px;
   line-height: 1.4;

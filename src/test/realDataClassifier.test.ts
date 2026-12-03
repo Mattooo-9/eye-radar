@@ -415,8 +415,9 @@ NSTR.`;
     expect(parsed.airForceMessages[0].rawText).not.toContain("t.me");
     expect(parseEnglishAirForceDirection("heading toward Kharkiv from the north")).toBe(180);
 
-    // Official Yellow level (UkraineAlarm v3) -> real UAV silhouette (NOT unknown / exclamation mark!)
-    const yellowUav = classifyAirThreatSector({
+    // Uncorroborated Yellow & Red regional sirens without an explicit weapon bulletin MUST remain
+    // honest `unknown` ("Повітряна тривога (тип не підтверджено)") with 0 speculative probability prose!
+    const yellowSiren = classifyAirThreatSector({
       sectorKey: "test-yellow-sumy",
       place: { name: "Sumy", nameUk: "Суми", lat: 50.9077, lon: 34.7981, oblast: "Sumy" },
       regionName: "Сумський район",
@@ -432,14 +433,15 @@ NSTR.`;
       recentBulletins: [],
       thermalHotspots: []
     });
-    expect(yellowUav.trackType).toBe("uav");
-    expect(yellowUav.modelName).toContain("Ударний БпЛА");
-    expect(yellowUav.animationSpeedMs).toBe(0);
-    expect(yellowUav.headingDeg).toBe(235);
-    expect(yellowUav.hasExplicitHeading).toBe(false);
+    expect(yellowSiren.trackType).toBe("unknown");
+    expect(yellowSiren.modelName).toBe("Повітряна тривога (тип не підтверджено) · Суми");
+    expect(yellowSiren.animationSpeedMs).toBe(0);
+    expect(yellowSiren.headingDeg).toBeUndefined();
+    expect(yellowSiren.hasExplicitHeading).toBe(false);
+    expect(yellowSiren.provenanceSummary).not.toContain("Ймовірність:");
 
-    // Official Red AIR level -> real Missile silhouette
-    const redMissile = classifyAirThreatSector({
+    // Uncorroborated Red AIR fallback level ALSO stays unknown_state (NEVER claims confirmed missile without weapon dispatch)
+    const redSiren = classifyAirThreatSector({
       sectorKey: "test-red-dnipro",
       place: { name: "Dnipro", nameUk: "Дніпро", lat: 48.4647, lon: 35.0462, oblast: "Dnipropetrovsk" },
       regionName: "Дніпровський район",
@@ -455,8 +457,10 @@ NSTR.`;
       recentBulletins: [],
       thermalHotspots: []
     });
-    expect(redMissile.trackType).toBe("munition");
-    expect(redMissile.modelName).toContain("Ракетна загроза");
+    expect(redSiren.trackType).toBe("unknown");
+    expect(redSiren.modelName).toBe("Повітряна тривога (тип не підтверджено) · Дніпро");
+    expect(redSiren.provenanceSummary).not.toContain("Ймовірність:");
+    expect(redSiren.provenanceSummary).not.toContain("Ракетна");
 
     // Corroborated by live Air Force §6 jet-drone dispatch -> exact Реактивний БпЛА + explicit 270° heading
     const zpJet = classifyAirThreatSector({

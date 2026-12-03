@@ -4,6 +4,11 @@ import type { TrustedLocation } from "../location/useTrustedLocation";
 import { haversineMeters } from "../lib/geo";
 import { findNearestLandmark } from "../lib/landmarks";
 import { classifyClientDataCategory } from "../lib/targetSpecs";
+import {
+  filterTruthfulDisplayPackets,
+  getPacketEpistemicState,
+  type EpistemicState
+} from "../lib/uiTruthfulnessGuard";
 
 interface LiveThreatDrawerProps {
   packets: TrackPacket[];
@@ -56,10 +61,11 @@ export const LiveThreatDrawer: React.FC<LiveThreatDrawerProps> = ({
   const [expanded, setExpanded] = useState(false);
 
   const enriched = useMemo(() => {
-    return packets
+    return filterTruthfulDisplayPackets(packets)
       .map((packet) => {
         const [id, type, lat, lon, heading, speed, , , uncertaintyRadius, , altitude, model, callsign] = packet;
         const dataCategory = classifyClientDataCategory(id, callsign);
+        const epistemicState: EpistemicState = getPacketEpistemicState(packet);
         const isSensor = dataCategory === "sensor_observation";
         const speedKmh = isSensor && speed > 0 ? Math.round(speed * 3.6) : null;
         const altM = isSensor && typeof altitude === "number" && altitude > 0 ? Math.round(altitude) : null;
@@ -76,13 +82,14 @@ export const LiveThreatDrawer: React.FC<LiveThreatDrawerProps> = ({
           id,
           type,
           dataCategory,
+          epistemicState,
           isSensor,
           heading: Math.round(heading || 0),
           hasVector,
           speedKmh,
           altM,
           uncertaintyStr: formatRadius(uncertaintyRadius),
-          model: model || (type === "uav" ? "БпЛА (тип не уточнено)" : "Повітряний об'єкт"),
+          model: model || (type === "uav" ? "БпЛА (тип не уточнено)" : "Повітряна тривога (тип не підтверджено)"),
           callsign: callsign || "",
           shortPlace: shortPlace || landmark,
           distKm
@@ -97,17 +104,25 @@ export const LiveThreatDrawer: React.FC<LiveThreatDrawerProps> = ({
       });
   }, [packets, location]);
 
-  const osintItems = useMemo(() => enriched.filter((e) => e.dataCategory === "osint_message"), [enriched]);
+  const confirmedOsintItems = useMemo(
+    () => enriched.filter((e) => e.dataCategory === "osint_message" && e.epistemicState === "confirmed"),
+    [enriched]
+  );
+  const unknownSirenItems = useMemo(
+    () => enriched.filter((e) => e.dataCategory === "osint_message" && e.epistemicState === "unknown_state"),
+    [enriched]
+  );
   const unverifiedItems = useMemo(() => enriched.filter((e) => e.dataCategory === "unverified_report"), [enriched]);
   const sensorItems = useMemo(() => enriched.filter((e) => e.dataCategory === "sensor_observation"), [enriched]);
 
   const countsText = useMemo(() => {
     const parts: string[] = [];
-    if (osintItems.length > 0) parts.push(`${osintItems.length} ППО`);
+    if (confirmedOsintItems.length > 0) parts.push(`${confirmedOsintItems.length} ППО`);
+    if (unknownSirenItems.length > 0) parts.push(`${unknownSirenItems.length} сирен`);
     if (unverifiedItems.length > 0) parts.push(`${unverifiedItems.length} очев.`);
     if (sensorItems.length > 0) parts.push(`${sensorItems.length} ADS-B`);
     return parts.join(" · ");
-  }, [osintItems.length, unverifiedItems.length, sensorItems.length]);
+  }, [confirmedOsintItems.length, unknownSirenItems.length, unverifiedItems.length, sensorItems.length]);
 
   const renderRow = (item: (typeof enriched)[number]) => {
     const badge = TYPE_BADGE[item.type] ?? TYPE_BADGE.unknown;
@@ -151,7 +166,7 @@ export const LiveThreatDrawer: React.FC<LiveThreatDrawerProps> = ({
         <div className="live-threat-panel">
           <div className="live-threat-panel-header">
             <div className="live-threat-panel-title">
-              <span className={`threat-pulse-dot ${osintItems.length > 0 ? "danger" : "calm"}`} />
+              <span className={`threat-pulse-dot ${confirmedOsintItems.length > 0 ? "danger" : "calm"}`} />
               <strong>АКТИВНІ ЗАПИСИ ({enriched.length})</strong>
             </div>
             <div className="live-threat-panel-actions">
@@ -184,10 +199,16 @@ export const LiveThreatDrawer: React.FC<LiveThreatDrawerProps> = ({
             </div>
           ) : (
             <div className="live-threat-list">
-              {osintItems.length > 0 && (
+              {confirmedOsintItems.length > 0 && (
                 <>
-                  <div className="threat-group-label">Активні сектори тривог ДСНС / зведення ППО ({osintItems.length})</div>
-                  {osintItems.map(renderRow)}
+                  <div className="threat-group-label">Підтверджені повітряні цілі (ПС ЗСУ / ОВА) ({confirmedOsintItems.length})</div>
+                  {confirmedOsintItems.map(renderRow)}
+                </>
+              )}
+              {unknownSirenItems.length > 0 && (
+                <>
+                  <div className="threat-group-label">Активні сирени районів (тип цілі невідомий) ({unknownSirenItems.length})</div>
+                  {unknownSirenItems.map(renderRow)}
                 </>
               )}
               {unverifiedItems.length > 0 && (
@@ -198,7 +219,7 @@ export const LiveThreatDrawer: React.FC<LiveThreatDrawerProps> = ({
               )}
               {sensorItems.length > 0 && (
                 <>
-                  <div className="threat-group-label">Спостереження ADS-B ({sensorItems.length})</div>
+                  <div className="threat-group-label">Спостереження сенсорів (ADS-B) ({sensorItems.length})</div>
                   {sensorItems.map(renderRow)}
                 </>
               )}
@@ -209,14 +230,14 @@ export const LiveThreatDrawer: React.FC<LiveThreatDrawerProps> = ({
 
       <button
         type="button"
-        className={`live-threat-pill ${osintItems.length > 0 || activeAlerts.length > 0 ? "has-combat" : "calm"}`}
+        className={`live-threat-pill ${confirmedOsintItems.length > 0 || unknownSirenItems.length > 0 || activeAlerts.length > 0 ? "has-combat" : "calm"}`}
         onClick={() => {
           window.Telegram?.WebApp?.HapticFeedback?.impactOccurred?.("light");
           setExpanded((prev) => !prev);
         }}
-        title="Відкрити розділений список загроз, сповіщень ДСНС/ОВА та спостережень ADS-B"
+        title="Відкрити розділений список підтверджених цілей, невідомих сирен, очевидців та сенсорів ADS-B"
       >
-        <span className={`threat-pulse-dot ${osintItems.length > 0 || activeAlerts.length > 0 ? "danger" : "calm"}`} />
+        <span className={`threat-pulse-dot ${confirmedOsintItems.length > 0 || unknownSirenItems.length > 0 || activeAlerts.length > 0 ? "danger" : "calm"}`} />
         <span className="live-threat-pill-main">
           {enriched.length > 0
             ? `ЦІЛІ: ${enriched.length}`

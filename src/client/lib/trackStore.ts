@@ -2,6 +2,7 @@
 import { SpatialIndex } from "./spatialIndex.js";
 import type { TrackPacket, ImpactEvent } from "../hooks/useWsRadar.js";
 import { getTierConfig, type PerformanceTier } from "./hardwareBenchmark.js";
+import { inspectPacketTruthfulness } from "./uiTruthfulnessGuard.js";
 
 export interface RingBufferTrail {
   buffer: Float32Array; // [lat0, lon0, lat1, lon1, ...]
@@ -194,9 +195,14 @@ export class MutableTrackStore {
       this.trails.delete(id);
     }
 
-    // 2. Coalesce and update incoming tracks
+    // 2. Coalesce and update incoming tracks after independent client-side truthfulness check
     for (const packet of updatedTracks) {
       const id = packet[0];
+      if (!inspectPacketTruthfulness(packet).valid) {
+        this.tracks.delete(id);
+        this.trails.delete(id);
+        continue;
+      }
       const lat = packet[2];
       const lon = packet[3];
 

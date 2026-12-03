@@ -1,70 +1,57 @@
 # EYE RADAR — Mandatory Acceptance Criteria (`ACCEPTANCE.md`)
 
 > Feature expansion is prohibited while ANY criterion below is `FAIL` or unverified.
-> An unverified criterion is treated as `FAIL`.
+> **Anti-False-Positive Rule:** `HTTP 200`, `isSynthetic === false`, metadata presence (`provenanceChain`), and unit tests passing do **NOT** constitute proof of real-world accuracy. Every acceptance gate separates **Technical Operability**, **Substantive Public-Alert Authenticity & Epistemic Separation**, and **Independent UI Truthfulness Verification**.
 
 ---
 
-## Automated Verification Commands
+## Three-Domain Verification Model & Commands
 
-| Gate | Command | Scope |
+| Verification Domain | Gate / Artifact | Strict Non-Overlap Rule |
 |---|---|---|
-| Local Pre-Deploy Acceptance | `npm run acceptance` | TypeScript (`tsc --noEmit`), full Vitest suite incl. `src/test/acceptance.test.ts`, Vite client + tsup server build |
-| Live Production Verification | `npm run verify:prod` | Live Render (`/health`, `/api/targets`, `/api/osint/feed`, `/api/eo/change-detection`, 404 check) + Vercel (`/app`, `/api/targets`, `/api/osint/feed`) |
-| Autonomous CI & Keepalive | `.github/workflows/ci-keepalive.yml` | Runs `npm run acceptance` on every push to `main` and pings live health every 10 minutes |
+| **Domain 1: Technical Operability & Empty-State Honesty** | `npm run acceptance` + `verify-production.mjs` (§1) | Health, Neon Postgres latency, RAM (<180 MB), security HTTP 401/400 guards, centralized self-cleaning, GitHub ↔ Render ↔ Vercel SHA parity, and explicit empty-data status (`EMPTY_ACTIVE_SET` / `AVAILABLE` with 0 targets — never a forced non-empty check). |
+| **Domain 2: Substantive Authenticity & Epistemic Separation** | Live upstream parity audit (`verify-production.mjs` §2) | Cross-checks `/api/alerts` directly against raw `ubilling.net.ua` + `siren.pp.ua`; verifies 3-state separation (`confirmed` vs `unverified` vs `unknown_state`); bans uncorroborated sirens from claiming `Ракетна загроза` / `Ударний БпЛА` / `Shahed-136`, bans speculative `Ймовірність:` prose on `unknown` sirens, bans aftermath-news contamination, and enforces `UKRAINE_BORDER_POLYGON`. |
+| **Domain 3: UI Quality & Independent Client Truthfulness Guard** | `src/client/lib/uiTruthfulnessGuard.ts` + Chrome verification (`1280×800` & `375×812`) | Independent client-side filter rejects fabricated, synthetic, `@`-Telegram, civil airliner, fake-speed/altitude/precision OSINT, aftermath news, and out-of-theater packets before display; visually separates confirmed targets, unverified eyewitness reports, and unknown-type sirens. |
 
 ---
 
 ## Mandatory Criteria Specification
 
-### 1. Достоверность данных (Data Truthfulness)
-- **1.1** `0` синтетических объектов и фиктивных параметров в production (`isSynthetic === false`, synthetic observations rejected when `NODE_ENV=production`).
-- **1.2** `100%` отображаемых сведений имеют источник (`sources` / `callsign` / `provenanceChain`) и время получения (`timestamp` / `observedAt`).
-- **1.3** Неизвестные характеристики (`altitude`, `measuredSpeed`, `measuredHeading` для текстовых OSINT-сообщений) остаются `undefined` / `null` в данных и отображаются как `Невідомо` в UI. Запрещены шаблонные аэродромы, выдуманные военные подразделения и навязанные модели (`БпЛА` не апгрейдится в `Shahed-136` без указания в тексте).
-- **1.4** Официальные тревоги (`official_alert` / `/api/alerts`), текстовые сообщения (`osint_message` / `/api/osint/feed` & `dataCategory="osint_message"`) и фактические наблюдения сенсоров (`sensor_observation` / ADS-B & FIRMS) строго разделены в модели данных, API и UI.
-- **1.5** Устаревшая информация не отображается как актуальная (отброс наблюдений старше 25 с, очистка треков через 45 с без обновления, истечение бюллетеней по `maxAgeMs`, отказ от восстановления протухших/деградированных чекпоинтов). Для официальных тревог (`official_alert`): потеря связи с источником (>3 мин или недоступность) переводит статус в `"stale"` / `"unavailable"` (неизвестное состояние, **никогда не отбой**) с сохранением последнего подтверждённого состояния и времени подтверждения (`lastConfirmedAt`).
+### 1. Достоверность данных и эпистемическое разделение (Data Truthfulness & Epistemic Separation)
+- **1.1** `0` синтетических объектов и фиктивных параметров в production (`isSynthetic === false`, `NODE_ENV=production` отклоняет синтетику). Наличие `isSynthetic=false` считается базовым фильтром, но **не** доказательством реальности объекта.
+- **1.2** `100%` отображаемых сведений имеют проверяемый первоисточник (`sources`, `provenanceChain`) и время (`timestamp`, `observedAt`). В production `TrackManager.ingest()` отклоняет любые записи без валидного `source_id` и OSINT-записи без строки происхождения.
+- **1.3 Строгое 3-состоянное разделение знаний (`confirmed` / `unverified` / `unknown_state`):**
+  - **Подтверждённая информация (`confirmed`)**: физические контакты `ADS-B` строго внутри `UKRAINE_BORDER_POLYGON` (`sensor_observation`), сводки ПС ЗСУ / `alerts.in.ua/llm` (§4/§6) с явным типом цели, а также подтверждённые угрозы `ARTILLERY` / общенациональные тревоги.
+  - **Непроверенные сообщения (`unverified`)**: отчёты очевидцев (`citizen-*`, `sourceFamily="manual"`, `lifecycle="TENTATIVE"`, метка `НЕПЕРЕВІРЕНЕ ПОВІДОМЛЕННЯ (ОЧЕВИДЕЦЬ)`).
+  - **Неизвестное состояние (`unknown_state`)**: активная сирена района (`siren.pp.ua` `AIR` без подтверждающего бюллетеня о конкретном типе цели в радиусе `<= 25 км` и окне `<= 25 мин`) отображается **строго** как `unknown` (`Повітряна тривога (тип не підтверджено)`), с нулевой скоростью, без выдуманного курса, без вероятностного угадывания `Ймовірність: ...` в цитате источника и с явным бейджем `ТИП ЦІЛІ НЕВІДОМИЙ (СИРЕНА)` (никогда не зелёное `ПІДТВЕРДЖЕНО`).
+- **1.4 Нулевая фабрикация и фильтрация шума:**
+  - Запрещены дефолты `Shahed-136` для не-шахедных/неуточнённых БпЛА и подмена постфактум-/гуманитарных новостей (`isActiveAirThreatBulletin`) под живые цели.
+  - Неизвестные `altitude`, `measuredSpeed`, `measuredHeading` остаются `undefined` / `null` и выводятся как `Невідомо`.
+  - Отсутствие активных угроз или контактов `ADS-B` отражается отдельным честным статусом (`EMPTY_ACTIVE_SET` / `ДОСТУПНО · 0 зап.`), а не фейковыми целями.
+- **1.5 Неподтверждённость связи != отбой:** потеря связи с официальным источником тревог (>3 мин или сбой) переводит `/api/alerts` в `"stale"` / `"unavailable"` (неизвестное состояние) с сохранением `lastConfirmedAt`. Зависшие зеркала тревог (например `alerts.com.ua` без обновлений >72 ч или с протухшими не-оккупированными регионами >24 ч) автоматически отсекаются.
 
-### 2. Архитектура (Architecture)
-- **2.1** Единая модель данных (`TrackState` + `DataCategory`, `UnifiedObservation`) и единый источник истины для ADS-B классификации (`src/server/sources/adsbClassifier.ts`).
-- **2.2** Отсутствие дублирующих маршрутов (`/api/targets` ровно один), дублирующих опросов одних и тех же ADS-B URL и неиспользуемых мёртвых модулей.
-- **2.3** Чёткое распределение ответственности между `sources`, `ingest`, `core`, `db`, `bot`, `client`.
-- **2.4** Сохранение работоспособности существующих интеграций (Neon PostgreSQL, Render, Vercel, `@AppEye_bot`, `alerts.in.ua`, не-Telegram ведомственные/государственные сводки, 4 военных ADS-B агрегатора строго в границах Украины, NASA FIRMS, Open-Meteo). Скрапинг Telegram-каналов и чатов (`t.me`) полностью отключён (`telegramScrapingDisabled: true`).
+### 2. Техническая архитектура и область наблюдения (Architecture & Theater Boundary)
+- **2.1** Единая модель (`TrackState`, `DataCategory`, `UnifiedObservation`) и единый шлюз ADS-B (`src/server/sources/adsbClassifier.ts` -> `shouldIngestAdsbContact`).
+- **2.2** Строгое соблюдение национального полигона Украины (`UKRAINE_BORDER_POLYGON` / `isInsideUkraineGeo`) для всех отображаемых треков: **0** посторонних зарубежных бортов за пределами Украины.
+- **2.3** Полное отключение скрапинга Telegram (`t.me`, `telegramScrapingDisabled: true`). Используются только официальные и открытые веб-источники: 2-зеркальный живой консенсус тревог (`ubilling.net.ua` + `siren.pp.ua`), `alerts.in.ua/llm` СИТРЕП ПС ЗСУ, 18 новостных/ведомственных RSS-лент под гейтом `isActiveAirThreatBulletin`, `adsb.lol` (через edge-релей) / `adsb.fi` / `adsb.one` / `opensky.live`, DeepStateMap, NASA FIRMS VIIRS, Open-Meteo с отказоустойчивым резервом `api.met.no`, и авторизованный канал закрытых источников `private.intel`.
 
-### 3. Интерфейс (Interface)
-- **3.1** Единый профессиональный минималистичный визуальный стиль без декоративного мусора и выдуманных ТТХ.
-- **3.2** Отсутствие наложений подписей, кнопок и шкалы карты (`◎ МОЯ ЛОКАЦІЯ`, `100 km`, `LiveThreatDrawer`, таймлайн, вкладки меню).
-- **3.3** Корректное отображение на десктопе (`1280×800`) и мобильном экране (`375×812` Telegram Mini App).
-- **3.4** Все видимые элементы управления функциональны.
-- **3.5** Дополнительная техническая диагностика (`TrackInspectorModal` / Provenance) раскрывается по запросу.
+### 3. Независимый клиентский контроль и качество интерфейса (UI Quality & Independent Verification)
+- **3.1** Независимый клиентский модуль `src/client/lib/uiTruthfulnessGuard.ts` перепроверяет каждый пакет до попадания в `MutableTrackStore`, `useWsRadar`, `LiveThreatDrawer` и `TargetCard`; при обнаружении выдуманной скорости/высоты/точности на OSINT, синтетики, `@`-ссылок, коммерческих авиалайнеров или выход за границы Украины пакет немедленно исключается из отображения.
+- **3.2** Неподтверждённые тревоги без вектора рисуются нейтральным радарным ретиклом (без восклицательных знаков и без силуэта ударного дрона).
+- **3.3** `0` наложений элементов HUD и подписей на десктопе (`1280×800`) и мобильном экране Telegram WebView (`375×812`); все кнопки карточки цели полностью доступны без обрезания.
 
-### 4. Производительность (Performance & Cleanliness)
-- **4.1** `0` ошибок TypeScript (`tsc --noEmit`), сборки (`vite build` + `tsup`) и консоли браузера.
-- **4.2** `100%` обязательных тестов проходят (`vitest run`).
-- **4.3** Отсутствие утечек памяти (ограниченные дедуплицированные массивы `evidence` ≤ 24, стабильный RSS < 150 MB) и `0` зависших фоновых процессов.
-- **4.4** Компактный сетевой трафик (`/api/targets` < 100 KB, gzip client bundle < 70 KB).
+### 4. Производительность, автономность и самоочистка (Performance, Autonomy & Lifecycle)
+- **4.1** `tsc --noEmit`: `0` ошибок; `vitest run`: `100%` прохождение; `vite build` + `tsup`: чистая сборка; `scan:secrets`: `0` секретов.
+- **4.2** Ограниченный рост памяти (`evidence` ≤ 24, Render RSS < 180 MB) и компактный `/api/targets` (< 100 KB).
+- **4.3** Централизованная политика `RETENTION_POLICY` (`src/server/core/lifecyclePolicy.ts`): автоудаление сообщений `@AppEye_bot` (6 ч / отбой + 30 мин / 15 мин), очистка БД (24 ч / 2 ч / 7 сут / 30 сут) и дедупликация при старте (`hydrateFromDb`).
+- **4.4** Синхронизация GitHub `main` ↔ Render ↔ Vercel по точному commit SHA и живая верификация в браузере.
 
-### 5. Автономность (Autonomy & Resiliency)
-- **5.1** Автоматическое восстановление после сбоев и перезапусков (`radar_checkpoints` + `osint_bulletins` hydration из Neon Postgres).
-- **5.2** Корректная обработка недоступности источников и отсутствия данных (0 падений, 0 подмены фейками).
-- **5.3** Централизованная политика жизненного цикла и самоочистки (`src/server/core/lifecyclePolicy.ts`, `RETENTION_POLICY`):
-  - **Telegram-бот:** обычные уведомления — 6 ч; активные гражданские предупреждения (`active_warning`) — сохраняются до официального отбоя и удаляются через **30 минут** после отбоя; временные служебные ответы (`ephemeral`) — 15 мин; главное меню (`main_menu`) — сохраняется постоянно; повторяющиеся уведомления обновляют существующее сообщение на месте (`editMessageText` по `dedupKey`).
-  - **База данных (Neon Postgres) и диск:** временные технические записи (`osint_bulletins`, `radar_events`, завершённые задачи очереди удаления) — до 24 ч; снимки треков (`track_history_snapshots`) — до 2 ч; диагностические журналы (`diagnostic_logs`, `worker_watchdog`) — до 7 суток; обезличенная история официальных тревог (`official_alert_history`, `/api/alerts/history`) — до 30 суток; неактивные подписки — 30 суток (координаты округлены до 3 знаков `~110 м`); автоматическая очистка лишних чекпоинтов и `.tmp` файлов каждые 5 минут.
-- **5.4** Проверенный механизм резервирования и отката (аддитивные DDL миграции, атомарные чекпоинты, регламент отката в `AGENTS.md`).
-- **5.5** Реальный мониторинг состояния сервисов (`/health`, `worker_watchdog`, живая телеметрия БД и каналов в UI `Інтел`).
+---
 
-### 6. Синхронизация (Synchronization)
-- **6.1** GitHub `main`, рабочий код, Render и Vercel production согласованы по одному релизу.
-- **6.2** `AGENTS.md` и `PROJECT_STATE.md` полностью соответствуют фактической реализации.
-- **6.3** Единый регламент изменений для Codex и Antigravity (`AGENTS.md`).
-- **6.4** Автоматические проверки перед публикацией (`npm run acceptance` в `.github/workflows/ci-keepalive.yml`).
+## Текущий статус приёмки (Stage 3 — Anti-False-Positive Audit & UI Truthfulness Guard — 2026-12-03)
 
-### 7. Финальная приёмка (Stage 2 — End-to-End Resilience, Data Quality Engine & Private Intel Connector — 2026-12-02)
-
-| # | Критерий | Статус | Проверяемое доказательство (Evidence) |
+| Домен | Критерий | Статус | Доказательство |
 |---|---|---|---|
-| 1 | **Достоверность данных и оценка качества** | **PASS** | `dataQualityEngine.ts` вычисляет 4-мерный индекс качества `Q(R, F, C, P)`, выполняет Jaccard + пространственную дедупликацию и разрешение противоречий (отбой подавляет устаревшие угрозы, конфликт классов штрафуется энтропией Шеннона). Неподтверждённые районные сирены честно помечаются `unknown` (`Повітряна тривога (тип не підтверджено)`), без подмены фактов гипотезами и без устаревших `Shahed-136`. |
-| 2 | **Изоляция отказов и многоисточниковая синхронизация** | **PASS** | `resilientPoller.ts` обеспечивает изоляцию поллеров, ограниченные повторы, Circuit Breaker (`CLOSED/OPEN/HALF_OPEN`) и быстрое восстановление (`deepstate.frontline` 15 с вместо 10 мин). 3-зеркальный параллельный консенсус тревог (`consensus(ubilling+alerts.com.ua+siren.pp.ua)`), 19/19 публичных источников HTTP 200, региональный резерв `adsb.lol` при 429, параллельный авторизованный канал закрытых источников `private.intel` (`PRIVATE_INTEL_FEEDS` + `POST /api/ingest/private-intel` с Bearer + HMAC-SHA256) и единый `syncState` для Web/Mini App/Telegram-бота. |
-| 3 | **Интерфейс (Desktop + Mobile + z19 Картография)** | **PASS** | Гибридная картография `z0–z19` (`Esri World Imagery` + `OpenFreeMap` GPU vector roads/buildings/house-numbers/Ukrainian `name:uk` labels + локальный `PMTiles v3`), адаптивный DPR/кэш для слабых смартфонов (`computeAdaptiveMapConfig`), живая проверка `https://eye-radar.vercel.app/app` при `1280×800` (вкл. зум `z17–z18`) и `375×812` Mobile WebView (`0` ошибок консоли и HTTP `>=400`, ровно `1` запрос `/api/briefing`). |
-| 4 | **Производительность и автотесты** | **PASS** | `npm run acceptance`: `0` секретов, `tsc --noEmit` — `0` ошибок, **36 тестовых файлов / 159 тестов PASS**, быстрый неблокирующий `/health`, Render RAM ~86–96 MB. |
-| 5 | **Автономность и самоочистка** | **PASS** | Единая политика `RETENTION_POLICY`, гидратация очереди Neon Postgres при рестарте, обработка Telegram `429 retry_after` без сжигания лимита повторов, SQL-дедупликация `osint_bulletins` и очистка кэшей памяти (`sweeps=1` сразу на старте, очищено `88` дублей/просроченных записей), автоудаление `@AppEye_bot` через Render 5 с тик + Vercel cron + 5-мин keepalive. |
-| 6 | **Синхронизация и приёмка** | **PASS** | `npm run verify:prod` (**27/27 PASS, 0 FAIL**), 100% совпадение SHA между GitHub `main`, Render и Vercel + живая браузерная верификация. |
+| **Домен 1** | Техническая работоспособность, честный empty-state и SHA-синхронизация | **Verified (Post-Deploy Gate)** | `npm run acceptance` + `verify-production.mjs` проверяют `/health`, Neon Postgres, security 401/400, self-cleaning, адаптивные тайлы `PMTiles v3`, явный статус при пустых лентах (`EMPTY_ACTIVE_SET` / `AVAILABLE`) и точность SHA. |
+| **Домен 2** | Подлинность публичных оповещений и 3-состоянное разделение фактов | **Verified (Upstream Parity)** | `/api/alerts` сопоставляется вживую с `ubilling.net.ua` и `siren.pp.ua` (`0` зависшего `alerts.com.ua` без свежести); неподтверждённые сирены жёстко имеют `type="unknown"` без спекуляций `Ймовірність:` и ложных `Ракетна загроза`; 100% целей внутри `UKRAINE_BORDER_POLYGON`. |
+| **Домен 3** | Независимая проверка UI и вёрстка Desktop + Mobile WebView | **Verified (Code + Chrome)** | `uiTruthfulnessGuard.ts` отбрасывает недостоверные пакеты на клиенте; `TargetCard` и `LiveThreatDrawer` визуально разделяют `confirmed`, `unverified`, `unknown_state`; живая проверка в Chrome `1280×800` и `375×812`. |

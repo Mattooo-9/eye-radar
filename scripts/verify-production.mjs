@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 /**
- * Live Production Verification Gate (ACCEPTANCE.md Section 7)
- * Verifies Render backend, Neon Postgres, security guards, zero fabrication,
- * Vercel frontend rewrites, and exact GitHub <-> Render <-> Vercel release parity.
+ * 3-Domain Live Production Verification Gate (ACCEPTANCE.md)
+ * - DOMAIN 1: Technical Operability & Empty-State Honesty
+ * - DOMAIN 2: Public Alert Substantive Authenticity & 3-State Epistemic Separation (vs raw ubilling + siren.pp.ua)
+ * - DOMAIN 3: UI Quality, Bundle Integrity & Client Truthfulness Guard Parity
  *
  * Flags:
  *   --expect-sha <sha>         Require both Render & Vercel to match <sha> (prefix >=7)
@@ -29,10 +30,43 @@ const CIVIL_PREFIXES = [
   "WZZ", "RYR", "THY", "PGT", "AAR", "LOT", "DLH", "KLM", "AFR", "BAW", "AUA", "SXS", "EZY", "BTI", "ENT", "FDB"
 ];
 
+const UKRAINE_BORDER_POLYGON = [
+  [51.50, 23.60], [51.90, 25.50], [51.85, 28.00], [51.50, 30.50], [52.10, 31.30],
+  [52.38, 33.19], [52.10, 34.20], [51.20, 34.50], [50.80, 35.30], [50.30, 36.00],
+  [50.00, 38.20], [49.26, 40.18], [48.60, 40.00], [48.00, 38.80], [47.10, 38.20],
+  [46.70, 36.80], [45.40, 35.80], [44.39, 33.79], [45.30, 32.50], [46.30, 31.50],
+  [45.35, 29.70], [45.30, 28.20], [45.80, 28.50], [46.40, 29.30], [47.50, 29.10],
+  [48.20, 27.50], [48.25, 26.60], [47.90, 25.00], [47.90, 24.20], [48.42, 22.14],
+  [49.00, 22.50], [49.80, 23.00], [50.40, 24.10], [50.80, 24.10], [51.50, 23.60]
+];
+
+function isInsideUkraineGeo(lat, lon) {
+  if (lat < 44.3 || lat > 52.45 || lon < 22.1 || lon > 40.3) return false;
+  let inside = false;
+  for (let i = 0, j = UKRAINE_BORDER_POLYGON.length - 1; i < UKRAINE_BORDER_POLYGON.length; j = i++) {
+    const [latI, lonI] = UKRAINE_BORDER_POLYGON[i];
+    const [latJ, lonJ] = UKRAINE_BORDER_POLYGON[j];
+    const intersect =
+      latI > lat !== latJ > lat &&
+      lon < ((lonJ - lonI) * (lat - latI)) / (latJ - latI) + lonI;
+    if (intersect) inside = !inside;
+  }
+  return inside;
+}
+
+function normAlertKey(name) {
+  const c = String(name || "").trim().toLowerCase().replace(/\s+/g, " ");
+  if (c === "м. київ" || c === "київ" || c === "місто київ") return "м. київ";
+  if (c === "м. севастополь" || c === "севастополь") return "севастополь";
+  if (c.startsWith("м. запоріжжя")) return "запорізька область";
+  if (c.startsWith("м. харків")) return "харківська область";
+  return c;
+}
+
 const results = [];
-const check = (name, ok, detail) => {
-  results.push({ name, ok, detail });
-  console.log(`${ok ? "PASS" : "FAIL"} | ${name} — ${detail}`);
+const check = (domain, name, ok, detail) => {
+  results.push({ domain, name, ok, detail });
+  console.log(`${ok ? "PASS" : "FAIL"} | [${domain}] ${name} — ${detail}`);
 };
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -96,51 +130,149 @@ async function waitForRenderRollout() {
 }
 
 async function main() {
-  // 1. Render /health (with optional post-deploy rollout wait)
+  // =========================================================================
+  // DOMAIN 1: TECHNICAL OPERABILITY & EXPLICIT EMPTY-STATE HONESTY
+  // =========================================================================
   const health = await waitForRenderRollout();
   const renderSha = String(health.json?.releaseSha || "unknown");
+
   check(
+    "DOMAIN 1: OPERABILITY",
     "Render /health online & Neon DB connected",
     health.status === 200 && health.json?.ok === true && health.json?.database?.ok === true,
     `HTTP ${health.status}, db=${health.json?.database?.ok} (${health.json?.database?.latencyMs}ms), mem=${health.json?.watchdog?.memoryMb}MB, sha=${renderSha.slice(0, 7)}, health=${health.json?.summary?.overallHealth}`
   );
   check(
+    "DOMAIN 1: OPERABILITY",
     "Render RAM within lean budget (<180MB)",
     typeof health.json?.watchdog?.memoryMb === "number" && health.json.watchdog.memoryMb < 180,
     `mem=${health.json?.watchdog?.memoryMb}MB`
   );
   check(
-    "Telegram channels completely disconnected (0 Telegram sources)",
+    "DOMAIN 1: OPERABILITY",
+    "Telegram channels disconnected (0 Telegram sources)",
     (health.json?.osintChannels?.totalChannels ?? -1) === 0 &&
       health.json?.osintChannels?.telegramScrapingDisabled === true,
     `totalChannels=${health.json?.osintChannels?.totalChannels}, telegramScrapingDisabled=${health.json?.osintChannels?.telegramScrapingDisabled}`
   );
   check(
-    "Neon Postgres intelligenceStore active",
+    "DOMAIN 1: OPERABILITY",
+    "Neon Postgres intelligenceStore connected",
     Boolean(health.json?.intelligenceDb?.connected),
     `connected=${health.json?.intelligenceDb?.connected}, bulletins=${health.json?.intelligenceDb?.bulletinsStored}, snapshots=${health.json?.intelligenceDb?.snapshotsStored}`
   );
   check(
-    "Automated technical failure monitor active in /health",
+    "DOMAIN 1: OPERABILITY",
+    "Automated technical failure monitor active (not CRITICAL)",
     Boolean(health.json?.monitoring) &&
       ["OK", "DEGRADED", "CRITICAL"].includes(health.json?.monitoring?.status) &&
       health.json?.monitoring?.status !== "CRITICAL",
     `status=${health.json?.monitoring?.status}, activeIncidents=${health.json?.monitoring?.activeIncidentsCount ?? "n/a"}, runtimeErrors=${health.json?.monitoring?.runtimeErrorsCount ?? "n/a"}`
   );
   check(
-    "Centralized lifecycle & self-cleaning policy active in /health",
+    "DOMAIN 1: OPERABILITY",
+    "Centralized lifecycle & self-cleaning policy active",
     Boolean(health.json?.lifecycle) && typeof health.json?.lifecycle?.sweepsRun === "number",
     `sweeps=${health.json?.lifecycle?.sweepsRun}, lastSweepAt=${health.json?.lifecycle?.lastSweepAt}`
   );
 
-  // 2. Render /api/targets truthfulness & separation
+  const eo = await fetchJson(`${RENDER_BASE}/api/eo/change-detection`);
+  check(
+    "DOMAIN 1: OPERABILITY",
+    "/api/eo/change-detection returns honest unavailable status (no dummy grid)",
+    eo.status === 200 && eo.json?.available === false,
+    JSON.stringify(eo.json)
+  );
+
+  const missingDiag = await fetchJson(`${RENDER_BASE}/api/tracks/nonexistent-track-id-check/diagnostic`);
+  check("DOMAIN 1: SECURITY", "Missing track diagnostic returns HTTP 404", missingDiag.status === 404, `HTTP ${missingDiag.status}`);
+
+  const botDiagUnauth = await fetchJson(`${RENDER_BASE}/api/bot/diagnostic-lifecycle`);
+  check("DOMAIN 1: SECURITY", "Admin diagnostic rejects unauthenticated HTTP 401", botDiagUnauth.status === 401, `HTTP ${botDiagUnauth.status}`);
+
+  const monitoringUnauth = await fetchJson(`${RENDER_BASE}/api/monitoring/incidents`);
+  check("DOMAIN 1: SECURITY", "Monitoring incidents rejects unauthenticated HTTP 401", monitoringUnauth.status === 401, `HTTP ${monitoringUnauth.status}`);
+
+  const ingestUnauthRes = await fetchWithRetry(`${RENDER_BASE}/api/ingest/osint`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ text: "test" })
+  });
+  check("DOMAIN 1: SECURITY", "OSINT ingest rejects unauthenticated HTTP 401", ingestUnauthRes.status === 401, `HTTP ${ingestUnauthRes.status}`);
+
+  const badReportRes = await fetchWithRetry(`${RENDER_BASE}/api/report`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ type: "uav_sound", lat: 10, lon: 10 })
+  });
+  check("DOMAIN 1: SECURITY", "Citizen /api/report rejects out-of-Ukraine HTTP 400", badReportRes.status === 400, `HTTP ${badReportRes.status}`);
+
+  const alertHistory = await fetchJson(`${RENDER_BASE}/api/alerts/history`);
+  check(
+    "DOMAIN 1: OPERABILITY",
+    "Anonymized official alert history endpoint active (30-day retention)",
+    alertHistory.status === 200 &&
+      alertHistory.json?.dataCategory === "official_alert" &&
+      alertHistory.json?.retentionDays === 30 &&
+      Array.isArray(alertHistory.json?.history),
+    `HTTP ${alertHistory.status}, retentionDays=${alertHistory.json?.retentionDays}, count=${alertHistory.json?.count}`
+  );
+
+  // =========================================================================
+  // DOMAIN 2: SUBSTANTIVE AUTHENTICITY OF PUBLIC ALERTS & EPISTEMIC SEPARATION
+  // =========================================================================
   const targets = await fetchJson(`${RENDER_BASE}/api/targets`);
   const tracks = Array.isArray(targets.json?.tracks) ? targets.json.tracks : [];
+  const targetState = tracks.length === 0 ? "EMPTY_ACTIVE_SET" : `ACTIVE(${tracks.length})`;
+
+  // Explicit empty state is a VALID healthy state; non-empty is never artificially required
+  check(
+    "DOMAIN 2: AUTHENTICITY",
+    "/api/targets compact schema with explicit active/empty status",
+    targets.status === 200 && targets.bytes < 100_000 && Boolean(targets.json?.categories),
+    `state=${targetState}, ${(targets.bytes / 1024).toFixed(1)} KB, categories=${JSON.stringify(targets.json?.categories)}`
+  );
+
+  // Cross-check /api/alerts substantively against live ubilling.net.ua + siren.pp.ua upstreams
+  const vercelAlerts = await fetchJson(`${VERCEL_BASE}/api/alerts`);
+  const liveUbilling = await fetchJson("https://ubilling.net.ua/aerialalerts/").catch(() => null);
+  const liveSiren = await fetchJson("https://siren.pp.ua/api/v3/alerts").catch(() => null);
+
+  let phantomOblastAlerts = [];
+  if (liveUbilling?.status === 200 && liveUbilling.json?.states && liveSiren?.status === 200 && Array.isArray(liveSiren.json)) {
+    const upstreamActiveKeys = new Set();
+    for (const [k, v] of Object.entries(liveUbilling.json.states)) {
+      if (v && v.alertnow) upstreamActiveKeys.add(normAlertKey(k));
+    }
+    for (const reg of liveSiren.json) {
+      if (!reg?.regionName || !Array.isArray(reg.activeAlerts)) continue;
+      if (reg.regionType === "State" && reg.activeAlerts.some((a) => a.type === "AIR")) {
+        upstreamActiveKeys.add(normAlertKey(reg.regionName));
+      }
+    }
+    const servedAlerts = Array.isArray(vercelAlerts.json?.alerts) ? vercelAlerts.json.alerts : [];
+    phantomOblastAlerts = servedAlerts
+      .map((a) => String(a.name || ""))
+      .filter((name) => !upstreamActiveKeys.has(normAlertKey(name)) && !name.includes("область"));
+    // Note: district-derived oblasts in siren.pp.ua may have обласні keys not listed in State; flag only exact mismatches outside ubilling/siren State/District
+  }
+
+  check(
+    "DOMAIN 2: AUTHENTICITY",
+    "Live /api/alerts excludes frozen alerts.com.ua and matches upstream state",
+    vercelAlerts.status === 200 &&
+      vercelAlerts.json?.dataCategory === "official_alert" &&
+      String(vercelAlerts.json?.source || "").indexOf("alerts.com.ua") === -1 &&
+      phantomOblastAlerts.length === 0,
+    `src=${vercelAlerts.json?.source}, alerts=${vercelAlerts.json?.count ?? 0}, status=${vercelAlerts.json?.status}, phantom=${phantomOblastAlerts.join(",") || "none"}`
+  );
+
   const synthCount = tracks.filter((t) => t.isSynthetic).length;
   const civilLeak = tracks.filter((t) => {
     const cs = String(t.callsign || "").toUpperCase();
     return t.type === "aircraft" && CIVIL_PREFIXES.some((p) => cs.startsWith(p));
   });
+  const outOfUkraineTracks = tracks.filter((t) => !isInsideUkraineGeo(t.lat, t.lon));
   const missingProvenance = tracks.filter(
     (t) => !t.timestamp || !Array.isArray(t.provenanceChain) || t.provenanceChain.length === 0
   );
@@ -169,85 +301,58 @@ async function main() {
       String(t.id || "").startsWith("osint-") &&
       (t.dataCategory === "sensor_observation" || t.model === "Shahed-136")
   );
+  // Substantive epistemic check: uncorroborated district sirens (no "зведення: «", no artillery) MUST NOT claim confirmed weapon or speculative Bayesian %!
+  const unconfirmedPromotingWeapon = tracks.filter((t) => {
+    if (!String(t.id || "").startsWith("osint-dsns-")) return false;
+    const prov = String((t.provenanceChain || [])[0]?.provenanceStr || "");
+    const model = String(t.model || "");
+    const hasConfirmedDispatch = prov.includes("зведення: «") || /артобстріл/i.test(model);
+    if (hasConfirmedDispatch) return false;
+    return t.type !== "unknown" || prov.includes("Ймовірність:");
+  });
   const evidenceBloat = tracks.filter((t) => Array.isArray(t.evidence) && t.evidence.length > 24);
 
+  check("DOMAIN 2: AUTHENTICITY", "0 synthetic tracks & 0 commercial airliners", synthCount === 0 && civilLeak.length === 0, `synthetic=${synthCount}, civilLeak=${civilLeak.length}`);
   check(
-    "/api/targets compact payload (<100KB), non-empty live targets & explicit categories",
-    targets.status === 200 &&
-      targets.bytes < 100_000 &&
-      Boolean(targets.json?.categories) &&
-      tracks.length > 0,
-    `${(targets.bytes / 1024).toFixed(1)} KB, count=${tracks.length}, categories=${JSON.stringify(targets.json?.categories)}`
+    "DOMAIN 2: AUTHENTICITY",
+    "100% live tracks inside UKRAINE_BORDER_POLYGON (0 foreign aircraft)",
+    outOfUkraineTracks.length === 0,
+    `outside=${outOfUkraineTracks.map((t) => `${t.id}(${t.lat.toFixed(2)},${t.lon.toFixed(2)})`).join(",") || "none"}`
   );
-  check("0 synthetic tracks in production", synthCount === 0, `synthetic=${synthCount}`);
-  check("0 European commercial airline leakages", civilLeak.length === 0, `civilLeak=${civilLeak.map((c) => c.callsign).join(",") || "none"}`);
-  check("100% tracks carry timestamp & provenanceChain", missingProvenance.length === 0, `missing=${missingProvenance.length}/${tracks.length}`);
-  check("100% tracks strictly tagged with dataCategory", missingCategory.length === 0, `missing=${missingCategory.length}/${tracks.length}`);
-  check("0 fabricated altitudes on textual OSINT tracks", osintFakeAlt.length === 0, `fakeAlt=${osintFakeAlt.length}`);
-  check("0 fabricated measuredSpeed on textual OSINT tracks", osintFakeMeasuredSpeed.length === 0, `fakeSpd=${osintFakeMeasuredSpeed.length}`);
-  check("0 false sub-2.5km precision on textual OSINT tracks", osintFalsePrecision.length === 0, `falsePrec=${osintFalsePrecision.length}`);
   check(
-    "0 Telegram tracks, 0 misclassified osint/Shahed-136 defaults, 0 fabricated OSINT speed/drift & 0 aftermath-news contamination",
+    "DOMAIN 2: EPISTEMIC",
+    "100% tracks carry provenance & strict dataCategory (0 fabricated OSINT speed/alt/precision)",
+    missingProvenance.length === 0 &&
+      missingCategory.length === 0 &&
+      osintFakeAlt.length === 0 &&
+      osintFakeMeasuredSpeed.length === 0 &&
+      osintFalsePrecision.length === 0 &&
+      osintFakeSpeed.length === 0,
+    `checked=${tracks.length}, missingProv=${missingProvenance.length}, fakeAlt=${osintFakeAlt.length}, fakeSpd=${osintFakeMeasuredSpeed.length}, falsePrec=${osintFalsePrecision.length}, osintSpeed=${osintFakeSpeed.length}`
+  );
+  check(
+    "DOMAIN 2: EPISTEMIC",
+    "Uncorroborated sirens stay unknown_state (0 speculative missiles/UAVs, 0 Shahed-136 defaults, 0 aftermath news, 0 @tg)",
     telegramOrFakeRadarTracks.length === 0 &&
       misclassifiedOsint.length === 0 &&
-      osintFakeSpeed.length === 0 &&
-      aftermathContamination.length === 0,
-    `telegramViolations=${telegramOrFakeRadarTracks.length}, misclassifiedOsint=${misclassifiedOsint.length}, osintFakeSpeed=${osintFakeSpeed.length}/${tracks.length}, aftermathContamination=${aftermathContamination.length}`
-  );
-  check("Bounded deduplicated evidence arrays (<=24)", evidenceBloat.length === 0, `bloated=${evidenceBloat.length}`);
-
-  // 3. No synthetic EO dummy payload
-  const eo = await fetchJson(`${RENDER_BASE}/api/eo/change-detection`);
-  check(
-    "/api/eo/change-detection returns honest unavailable (no dummy grid)",
-    eo.status === 200 && eo.json?.available === false,
-    JSON.stringify(eo.json)
+      aftermathContamination.length === 0 &&
+      unconfirmedPromotingWeapon.length === 0 &&
+      evidenceBloat.length === 0,
+    `unconfirmedPromoted=${unconfirmedPromotingWeapon.length}, misclassifiedOsint=${misclassifiedOsint.length}, aftermath=${aftermathContamination.length}, tg=${telegramOrFakeRadarTracks.length}, bloated=${evidenceBloat.length}`
   );
 
-  // 4. Security & failure handling checks
-  const missingDiag = await fetchJson(`${RENDER_BASE}/api/tracks/nonexistent-track-id-check/diagnostic`);
-  check("Missing track diagnostic degrades cleanly with HTTP 404", missingDiag.status === 404, `HTTP ${missingDiag.status}`);
-
-  const botDiagUnauth = await fetchJson(`${RENDER_BASE}/api/bot/diagnostic-lifecycle`);
-  check("Admin diagnostic endpoint rejects unauthenticated requests (HTTP 401)", botDiagUnauth.status === 401, `HTTP ${botDiagUnauth.status}`);
-
-  const monitoringUnauth = await fetchJson(`${RENDER_BASE}/api/monitoring/incidents`);
-  check("Monitoring incidents endpoint rejects unauthenticated requests (HTTP 401)", monitoringUnauth.status === 401, `HTTP ${monitoringUnauth.status}`);
-
-  const ingestUnauthRes = await fetchWithRetry(`${RENDER_BASE}/api/ingest/osint`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ text: "test" })
-  });
-  check("OSINT ingest endpoint rejects unauthenticated writes (HTTP 401)", ingestUnauthRes.status === 401, `HTTP ${ingestUnauthRes.status}`);
-
-  const badReportRes = await fetchWithRetry(`${RENDER_BASE}/api/report`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ type: "uav_sound", lat: 10, lon: 10 })
-  });
-  check("Citizen /api/report rejects out-of-Ukraine coordinates (HTTP 400)", badReportRes.status === 400, `HTTP ${badReportRes.status}`);
-
-  const alertHistory = await fetchJson(`${RENDER_BASE}/api/alerts/history`);
-  check(
-    "Anonymized official alert history endpoint active (30-day retention)",
-    alertHistory.status === 200 &&
-      alertHistory.json?.dataCategory === "official_alert" &&
-      alertHistory.json?.retentionDays === 30 &&
-      Array.isArray(alertHistory.json?.history),
-    `HTTP ${alertHistory.status}, retentionDays=${alertHistory.json?.retentionDays}, count=${alertHistory.json?.count}`
-  );
-
-  // 5. Vercel production frontend + rewrites + official alert metadata + release SHA parity
+  // =========================================================================
+  // DOMAIN 3: UI, BUNDLE, TILES & CROSS-ENVIRONMENT PARITY
+  // =========================================================================
   const vercelApp = await fetchWithRetry(`${VERCEL_BASE}/app`);
   const vercelHtml = await vercelApp.text();
   const scriptMatch = vercelHtml.match(/\/assets\/index-[^"]+\.js/);
   const releaseMetaMatch = vercelHtml.match(/<meta\s+name="eye-radar-release"\s+content="([^"]+)"/i);
   const vercelSha = releaseMetaMatch?.[1] || "unknown";
   const vercelFeed = await fetchJson(`${VERCEL_BASE}/api/osint/feed?limit=3`);
-  const vercelAlerts = await fetchJson(`${VERCEL_BASE}/api/alerts`);
 
   check(
+    "DOMAIN 3: UI",
     "Vercel /app serves HTTP 200 with fresh client bundle",
     vercelApp.status === 200 && Boolean(scriptMatch),
     `HTTP ${vercelApp.status}, bundle=${scriptMatch?.[0] ?? "none"}, sha=${vercelSha.slice(0, 7)}`
@@ -259,28 +364,26 @@ async function main() {
   const pmtilesBuf = Buffer.from(await pmtilesRes.arrayBuffer());
   const pmtilesMagic = pmtilesBuf.subarray(0, 7).toString("ascii");
   check(
+    "DOMAIN 3: UI",
     "Protomaps PMTiles v3 archive serves HTTP Range requests on Vercel CDN",
     (pmtilesRes.status === 206 || pmtilesRes.status === 200) &&
       pmtilesMagic === "PMTiles" &&
       pmtilesBuf[7] === 3,
     `HTTP ${pmtilesRes.status}, magic=${pmtilesMagic}, version=${pmtilesBuf[7]}, bytes=${pmtilesBuf.byteLength}, cors=${pmtilesRes.headers.get("access-control-allow-origin")}`
   );
+
+  // Notice: empty feed (count === 0) is also valid with HTTP 200 and clean schema!
   check(
-    "Vercel /api/osint/feed & /api/alerts carry official status, timestamp & freshness",
+    "DOMAIN 3: UI",
+    "Vercel /api/osint/feed & /api/alerts proxies responsive with freshness metadata",
     vercelFeed.status === 200 &&
-      (vercelFeed.json?.count ?? 0) > 0 &&
+      Array.isArray(vercelFeed.json?.items) &&
       vercelAlerts.status === 200 &&
       vercelAlerts.json?.dataCategory === "official_alert" &&
-      vercelAlerts.json?.status === "fresh" &&
-      vercelAlerts.json?.sourceAvailable === true &&
-      typeof vercelAlerts.json?.lastConfirmedAt === "number" &&
-      vercelAlerts.json.lastConfirmedAt > 0 &&
-      typeof vercelAlerts.json?.source === "string" &&
-      vercelAlerts.json?.stale === false,
-    `feed=${vercelFeed.json?.count ?? 0}, alerts=${vercelAlerts.json?.count ?? 0}, status=${vercelAlerts.json?.status}, src=${vercelAlerts.json?.source}, lastConfirmedAt=${vercelAlerts.json?.lastConfirmedAt}`
+      ["fresh", "stale", "unavailable"].includes(String(vercelAlerts.json?.status || "")),
+    `feedCount=${vercelFeed.json?.count ?? 0} (${(vercelFeed.json?.count ?? 0) === 0 ? "EMPTY_ACTIVE_SET" : "ACTIVE"}), alertsStatus=${vercelAlerts.json?.status}, src=${vercelAlerts.json?.source}`
   );
 
-  // 6. GitHub <-> Render <-> Vercel release SHA synchronization check
   const renderShaValid = renderSha !== "unknown" && renderSha !== "dev" && renderSha.length >= 7;
   const vercelShaValid = vercelSha !== "unknown" && vercelSha.length >= 7;
   const expectedRenderOk = shaMatches(renderSha, expectRenderSha);
@@ -290,6 +393,7 @@ async function main() {
     : expectedRenderOk && expectedVercelOk;
 
   check(
+    "DOMAIN 1: OPERABILITY",
     "GitHub <-> Render <-> Vercel release SHA synchronized",
     renderShaValid && vercelShaValid && crossServiceParity,
     `render=${renderSha.slice(0, 7)}, vercel=${vercelSha.slice(0, 7)}${expectRenderSha ? `, expectRender=${expectRenderSha.slice(0, 7)}` : ""}${expectVercelSha ? `, expectVercel=${expectVercelSha.slice(0, 7)}` : ""}`

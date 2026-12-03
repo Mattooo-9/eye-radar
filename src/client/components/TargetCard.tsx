@@ -9,6 +9,11 @@ import {
   getHeadingVectorDescription,
   getTargetDisplayMeta
 } from "../lib/targetSpecs";
+import {
+  getPacketEpistemicState,
+  inspectPacketTruthfulness,
+  type EpistemicState
+} from "../lib/uiTruthfulnessGuard";
 import { TrackInspectorModal } from "./TrackInspectorModal";
 
 interface TargetCardProps {
@@ -43,18 +48,14 @@ function formatAge(timestampMs: number): string {
   return `${min} хв тому`;
 }
 
-function formatLifecycleLabel(lifecycle?: string): string {
-  switch (lifecycle) {
-    case "CONFIRMED":
-      return "ПІДТВЕРДЖЕНО";
-    case "TENTATIVE":
-      return "ПЕРЕВІРЯЄТЬСЯ";
-    case "COASTING":
-      return "УТРИМАННЯ";
-    case "STALE":
-      return "ЗАСТАРІЛО";
-    default:
-      return lifecycle || "";
+function formatEpistemicBadge(state: EpistemicState): string {
+  switch (state) {
+    case "confirmed":
+      return "ПІДТВЕРДЖЕНО ДЖЕРЕЛОМ";
+    case "unverified":
+      return "НЕПЕРЕВІРЕНЕ ПОВІДОМЛЕННЯ";
+    case "unknown_state":
+      return "ТИП ЦІЛІ НЕВІДОМИЙ (СИРЕНА)";
   }
 }
 
@@ -109,6 +110,19 @@ export const TargetCard = ({
       cancelled = true;
     };
   }, [id]);
+
+  const truthCheck = inspectPacketTruthfulness(packet);
+  if (!truthCheck.valid) {
+    return null;
+  }
+
+  const epistemicState = getPacketEpistemicState(packet, liveDiag);
+  const stateCssClass =
+    epistemicState === "confirmed"
+      ? "state-confirmed"
+      : epistemicState === "unverified"
+      ? "state-unverified"
+      : "state-unknown";
 
   const meta = getTargetDisplayMeta(type, id, packetModel, packetCallsign);
   const isSensor = meta.dataCategory === "sensor_observation";
@@ -210,17 +224,21 @@ export const TargetCard = ({
         </div>
 
         {/* Live Source Proof (100% empirical text quote or transponder metadata) */}
-        <div className="target-live-provenance-box">
+        <div className={`target-live-provenance-box ${stateCssClass}`}>
           <div className="live-prov-header">
             <span className="live-prov-dot" />
             <span className="live-prov-title">
               {isSensor
                 ? "ФАКТИЧНЕ ДЖЕРЕЛО ТРАНСПОНДЕРА (ADS-B)"
+                : epistemicState === "unverified"
+                ? "НЕПЕРЕВІРЕНЕ ПОВІДОМЛЕННЯ (ОЧЕВИДЕЦЬ)"
+                : epistemicState === "unknown_state"
+                ? "АКТИВНА СИРЕНА РАЙОНУ (ТИП ЦІЛІ НЕВІДОМИЙ)"
                 : id.startsWith("osint-dsns-")
-                ? "ОФІЦІЙНА ТРИВОГА РАЙОНУ (ДСНС / ОВА)"
+                ? "ПІДТВЕРДЖЕНА СИРЕНА ТА ЗВЕДЕННЯ ППО"
                 : "ОФІЦІЙНЕ ПОВІДОМЛЕННЯ ППО / OSINT"}
             </span>
-            {liveDiag?.lifecycle && <span className="live-prov-status">{formatLifecycleLabel(liveDiag.lifecycle)}</span>}
+            <span className={`live-prov-status ${stateCssClass}`}>{formatEpistemicBadge(epistemicState)}</span>
           </div>
           <div className="live-prov-quote">
             {liveDiag?.provenanceStr ||
