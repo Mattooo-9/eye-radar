@@ -14,6 +14,9 @@ import {
   parseAlertsInUaSitrep,
   parseEnglishAirForceDirection
 } from "../server/sources/alertsSitrepParser.js";
+import { TrackManager } from "../server/core/trackManager.js";
+import { createUnifiedObservation, toObservation } from "../server/domain/unifiedObservation.js";
+import { sourceRegistry } from "../server/sources/SourceRegistry.js";
 
 describe("Real-Data Bayesian Multi-Hypothesis Classifier & Cross-Source Corroboration", () => {
   it("classifies military ADS-B transponders accurately by airframe & callsign role", () => {
@@ -487,5 +490,73 @@ NSTR.`;
     expect(zpJet.modelName).toContain("Реактивний БпЛА");
     expect(zpJet.headingDeg).toBe(270);
     expect(zpJet.hasExplicitHeading).toBe(true);
+  });
+
+  it("keeps gov:ПС ЗСУ / alerts.in.ua tracks as osint_message with truthful model & >=3500m radius, deduplicates oblast summaries, and parses northwest heading", () => {
+    const now = Date.parse("2026-12-03T08:58:00.000Z");
+
+    const sitrepMd = `# SITREP
+## 4. THREAT ACTIVITY
+
+- **10:57 — attack drones (1 tracked)** over Odeska oblast (Одеська область) — 🏍 Odesa region: a jet-powered drone (jet UAV) toward Odesa from the east
+- **10:57 — attack drones** over Odesa (Одеса) — 🛵 The threat of using UAVs
+- **10:57 — attack drones (1 tracked)** over Odesa (Одеса) — 🏍 Odesa region: a jet-powered drone (jet UAV) toward Odesa from the east
+- **10:51 — attack drones (1 tracked)** over Zlatopil (Златопіль) — 🏍 Kharkiv region: a jet-powered drone passed Zlatopil ➡️ heading toward the northwest
+- **10:46 — attack drones (1 tracked)** over Chorne more (Чорне море) — 🏍 Mykolaiv region: jet-powered drones from the waters of the Black Sea
+
+## 5. INCIDENT REPORTS
+NSTR.`;
+
+    const parsed = parseAlertsInUaSitrep(sitrepMd, now);
+    // Oblast summary ("over Odeska oblast") and Black Sea summary ("over Chorne more") are excluded;
+    // duplicate Odesa lines merge cleanly to the richest Реактивний БпЛА entry.
+    expect(parsed.activeThreats.map((t) => t.place.nameUk).sort()).toEqual(["Златопіль", "Одеса"]);
+    const odesaThreat = parsed.activeThreats.find((t) => t.place.nameUk === "Одеса")!;
+    const zlatopilThreat = parsed.activeThreats.find((t) => t.place.nameUk === "Златопіль")!;
+    expect(odesaThreat.modelUk).toBe("Реактивний БпЛА");
+    expect(odesaThreat.heading).toBe(270);
+    expect(zlatopilThreat.modelUk).toBe("Реактивний БпЛА");
+    expect(zlatopilThreat.heading).toBe(315);
+    expect(parseEnglishAirForceDirection("jet-powered drones from the waters of the Black Sea")).toBe(0);
+
+    // Ingest into TrackManager and confirm alerts.in.ua source_id maps to osint_message (NEVER sensor_observation / Shahed-136)
+    const tm = new TrackManager(sourceRegistry);
+    const unified = createUnifiedObservation({
+      source_id: "gov:Повітряні сили ЗСУ / alerts.in.ua",
+      source_family: "osint",
+      event_id: zlatopilThreat.id,
+      object_id: "osint-sitrep-zlatopil",
+      observed_at: now,
+      published_at: zlatopilThreat.publishedAt,
+      received_at: now,
+      lat: zlatopilThreat.place.lat,
+      lon: zlatopilThreat.place.lon,
+      heading: zlatopilThreat.heading,
+      speed: 0,
+      altitude: undefined,
+      object_type: zlatopilThreat.trackType,
+      model: `${zlatopilThreat.modelUk} · ${zlatopilThreat.place.nameUk}`,
+      callsign: zlatopilThreat.sourceLabel,
+      measurement_accuracy: 3800,
+      source_quality: 0.94,
+      confidence: 0.88,
+      isSynthetic: false,
+      evidence: [
+        "official_air_force_bulletin",
+        "air_defense_osint",
+        "alerts_in_ua_sitrep_verified",
+        "explicit_air_force_heading"
+      ],
+      threatEvidence: ["official_air_force_bulletin", "air_defense_osint"],
+      provenance: `Повітряні сили ЗСУ / alerts.in.ua: «${zlatopilThreat.rawText}»`
+    });
+    const track = tm.ingest(toObservation(unified), now);
+    expect(track).not.toBeNull();
+    expect(track!.dataCategory).toBe("osint_message");
+    expect(track!.measuredSpeed).toBeUndefined();
+    expect(track!.measuredAltitude).toBeUndefined();
+    expect(track!.uncertaintyRadius).toBeGreaterThanOrEqual(3500);
+    expect(track!.model).toBe("Реактивний БпЛА · Златопіль");
+    expect(track!.model).not.toBe("Shahed-136");
   });
 });

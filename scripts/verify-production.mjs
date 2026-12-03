@@ -164,6 +164,11 @@ async function main() {
     const prov = (t.provenanceChain || []).map((p) => String(p.provenanceStr || "")).join(" ");
     return /учх|червон[а-яіїєґ]*\s+хрест|постраждал|пошкоджен|гордість|бібліотек|посол|криволап/i.test(prov);
   });
+  const misclassifiedOsint = tracks.filter(
+    (t) =>
+      String(t.id || "").startsWith("osint-") &&
+      (t.dataCategory === "sensor_observation" || t.model === "Shahed-136")
+  );
   const evidenceBloat = tracks.filter((t) => Array.isArray(t.evidence) && t.evidence.length > 24);
 
   check(
@@ -182,9 +187,12 @@ async function main() {
   check("0 fabricated measuredSpeed on textual OSINT tracks", osintFakeMeasuredSpeed.length === 0, `fakeSpd=${osintFakeMeasuredSpeed.length}`);
   check("0 false sub-2.5km precision on textual OSINT tracks", osintFalsePrecision.length === 0, `falsePrec=${osintFalsePrecision.length}`);
   check(
-    "0 Telegram tracks, 0 fabricated OSINT speed/drift & 0 aftermath-news contamination",
-    telegramOrFakeRadarTracks.length === 0 && osintFakeSpeed.length === 0 && aftermathContamination.length === 0,
-    `telegramViolations=${telegramOrFakeRadarTracks.length}, osintFakeSpeed=${osintFakeSpeed.length}/${tracks.length}, aftermathContamination=${aftermathContamination.length}`
+    "0 Telegram tracks, 0 misclassified osint/Shahed-136 defaults, 0 fabricated OSINT speed/drift & 0 aftermath-news contamination",
+    telegramOrFakeRadarTracks.length === 0 &&
+      misclassifiedOsint.length === 0 &&
+      osintFakeSpeed.length === 0 &&
+      aftermathContamination.length === 0,
+    `telegramViolations=${telegramOrFakeRadarTracks.length}, misclassifiedOsint=${misclassifiedOsint.length}, osintFakeSpeed=${osintFakeSpeed.length}/${tracks.length}, aftermathContamination=${aftermathContamination.length}`
   );
   check("Bounded deduplicated evidence arrays (<=24)", evidenceBloat.length === 0, `bloated=${evidenceBloat.length}`);
 

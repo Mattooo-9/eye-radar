@@ -189,12 +189,16 @@ export class TrackManager {
       const missingProdProvenance =
         process.env.NODE_ENV !== "test" &&
         (!Array.isArray(t.provenanceChain) || t.provenanceChain.length === 0);
+      const isCorruptedSitrepCheckpoint =
+        t.id.startsWith("osint-sitrep-") &&
+        (t.dataCategory === "sensor_observation" || t.model === "Shahed-136");
       if (
         trackAgeMs > 90_000 ||
         t.isDegraded ||
         hasTelegramProvenance ||
         t.id.startsWith("osint-dsns-") ||
         t.id.startsWith("osint-consensus-") ||
+        isCorruptedSitrepCheckpoint ||
         missingProdProvenance ||
         t.model === "Civilian Aircraft" ||
         (typeof t.model === "string" && t.model.includes("аномальний стрибок РЕБ")) ||
@@ -398,18 +402,24 @@ export class TrackManager {
     let sourceFamily: SourceFamily = "adsb";
     if (sourceId.includes("adsb") || sourceId.includes("airplanes") || sourceId.includes("opensky")) {
       sourceFamily = "adsb"; // Unified ADS-B / MLAT family
+    } else if (sourceId.includes("simulation") || observation.source === "simulation") {
+      sourceFamily = "simulation";
+    } else if (sourceId.includes("manual") || observation.source === "manual" || observation.id.startsWith("citizen-")) {
+      sourceFamily = "manual";
+    } else if (
+      observation.meta?.source_family === "osint" ||
+      observation.source === "osint" ||
+      sourceId.startsWith("gov:") ||
+      sourceId.startsWith("web:") ||
+      sourceId.includes("osint")
+    ) {
+      sourceFamily = "osint";
     } else if (sourceId.includes("alert")) {
       sourceFamily = "alert";
     } else if (sourceId.includes("meteo") || sourceId.includes("weather")) {
       sourceFamily = "weather";
     } else if (sourceId.includes("firms") || sourceId.includes("copernicus") || sourceId.includes("observation")) {
       sourceFamily = "optical";
-    } else if (sourceId.includes("simulation") || observation.source === "simulation") {
-      sourceFamily = "simulation";
-    } else if (sourceId.includes("manual") || observation.source === "manual" || observation.id.startsWith("citizen-")) {
-      sourceFamily = "manual";
-    } else if (sourceId.includes("osint") || observation.source === "osint") {
-      sourceFamily = "osint";
     } else if (sourceId.includes("sdr") || observation.source === "sdr") {
       sourceFamily = "radar";
     } else if (typeof observation.meta?.source_family === "string") {
@@ -441,7 +451,7 @@ export class TrackManager {
     };
 
     if (!existing) {
-      const isTextReport = sourceFamily === "osint" || sourceFamily === "manual";
+      const isTextReport = sourceFamily === "osint" || sourceFamily === "manual" || sourceFamily === "alert";
       const filter = new ImmFilter2D();
       const imm = filter.update(observation.timestamp, observation.lat, observation.lon);
       const effectiveSpeed =
@@ -496,13 +506,14 @@ export class TrackManager {
       const obsUncertainty = typeof observation.meta?.measurement_accuracy === "number"
         ? (observation.meta.measurement_accuracy as number)
         : (observation.uncertaintyRadius || imm.uncertaintyRadiusMeters);
-      const minTextUncertainty = sourceFamily === "osint" ? 3_500 : sourceFamily === "manual" ? 2_500 : 0;
+      const minTextUncertainty =
+        sourceFamily === "osint" || sourceFamily === "alert" ? 3_500 : sourceFamily === "manual" ? 2_500 : 0;
       const effectiveUncertainty = Math.max(obsUncertainty, imm.uncertaintyRadiusMeters, minTextUncertainty);
 
       // Positional sources with transponder/radar or high-reliability OSINT start CONFIRMED; isolated indirect acoustic starts TENTATIVE
       const isHighConfidence =
         (observation.confidence >= 0.88 && sourceFamily !== "acoustic") ||
-        (sourceFamily === "osint" && observation.confidence >= 0.80) ||
+        ((sourceFamily === "osint" || sourceFamily === "alert") && observation.confidence >= 0.80) ||
         observation.source === "sdr" ||
         isSynthetic;
       const initialLifecycle: TrackLifecycle = isHighConfidence ? "CONFIRMED" : "TENTATIVE";
@@ -574,6 +585,7 @@ export class TrackManager {
     if (
       sourceFamily !== "osint" &&
       sourceFamily !== "manual" &&
+      sourceFamily !== "alert" &&
       observation.timestamp < previous.timestamp - 1500
     ) {
       existing.lastMeasurementTime = Math.max(existing.lastMeasurementTime, now);
@@ -602,13 +614,13 @@ export class TrackManager {
       : (imm.headingDeg || previous.heading);
     const derivedSpeed = distanceMeters / elapsedSeconds;
 
-    // EW / Impossible Jump Detection (OSINT/manual corridor updates excluded; ADS-B multi-aggregator cache skew tolerated up to 15km):
+    // EW / Impossible Jump Detection (OSINT/manual/alert updates excluded; ADS-B multi-aggregator cache skew tolerated up to 15km):
     const minJumpDistM = sourceFamily === "adsb" ? 15_000 : 3_000;
-    const isImpossibleJump = !isSynthetic && sourceFamily !== "osint" && sourceFamily !== "manual" && (
+    const isImpossibleJump = !isSynthetic && sourceFamily !== "osint" && sourceFamily !== "manual" && sourceFamily !== "alert" && (
       (derivedSpeed > 1100 && distanceMeters > minJumpDistM) ||
       (distanceMeters > 40_000 && elapsedSeconds < 30 && previous.speed < 300)
     );
-    const isTextReportUpdate = sourceFamily === "osint" || sourceFamily === "manual";
+    const isTextReportUpdate = sourceFamily === "osint" || sourceFamily === "manual" || sourceFamily === "alert";
     const effectiveLat = isTextReportUpdate ? observation.lat : (isImpossibleJump ? previous.lat : imm.lat);
     const effectiveLon = isTextReportUpdate ? observation.lon : (isImpossibleJump ? previous.lon : imm.lon);
     const updatedSpeed = isTextReportUpdate
@@ -653,8 +665,8 @@ export class TrackManager {
     } else if (sourceFamily === "acoustic") {
       // Single uncorroborated acoustic sensor maintains wide uncertainty area
       updatedUncertainty = Math.max(previous.uncertaintyRadius || 12_000, obsUncertainty);
-    } else if (sourceFamily === "osint" || sourceFamily === "manual") {
-      const minFloor = sourceFamily === "osint" ? 3_500 : 2_500;
+    } else if (sourceFamily === "osint" || sourceFamily === "manual" || sourceFamily === "alert") {
+      const minFloor = sourceFamily === "manual" ? 2_500 : 3_500;
       updatedUncertainty = explicitObsUncertainty
         ? Math.max(minFloor, explicitObsUncertainty)
         : Math.max(minFloor, previous.uncertaintyRadius || minFloor);

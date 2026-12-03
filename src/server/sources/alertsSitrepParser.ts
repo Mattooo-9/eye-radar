@@ -47,10 +47,13 @@ const ENGLISH_TRANSLIT_ALIASES: Array<{ re: RegExp; key: string }> = [
 
 function findSitrepPlace(text: string): GeoPoint | null {
   const ukMatch = findCityInText(text);
-  if (ukMatch) return ukMatch;
+  if (ukMatch && !ukMatch.isRegion) return ukMatch;
   for (const entry of ENGLISH_CITY_ENTRIES) {
-    if (entry.pattern.test(text)) return entry.point;
+    if (entry.pattern.test(text)) {
+      if (!entry.point.isRegion || !ukMatch) return entry.point;
+    }
   }
+  if (ukMatch) return ukMatch;
   for (const alias of ENGLISH_TRANSLIT_ALIASES) {
     if (alias.re.test(text) && UKRAINE_CITIES[alias.key]) {
       return UKRAINE_CITIES[alias.key];
@@ -130,14 +133,14 @@ export function parseKyivTimeToUtcMs(hhmm: string, now = Date.now()): number {
  */
 export function parseEnglishAirForceDirection(text: string): number | undefined {
   const t = text.toLowerCase();
-  if (/from the northeast|southwestward|south-?west\s+course|heading\s+south-?west/i.test(t)) return 225;
-  if (/from the southeast|northwestward|north-?west\s+course|heading\s+north-?west/i.test(t)) return 315;
-  if (/from the northwest|southeastward|south-?east\s+course|heading\s+south-?east/i.test(t)) return 135;
-  if (/from the southwest|northeastward|north-?east\s+course|heading\s+north-?east/i.test(t)) return 45;
-  if (/from the east|westward|heading\s+west|course\s+west/i.test(t)) return 270;
-  if (/from the west|eastward|heading\s+east|course\s+east/i.test(t)) return 90;
-  if (/from the north|southward|heading\s+south|course\s+south/i.test(t)) return 180;
-  if (/from the south|northward|heading\s+north|course\s+north/i.test(t)) return 0;
+  if (/from the northeast|toward the southwest|southwestward|south-?west\s+course|heading\s+(?:toward\s+(?:the\s+)?)?south-?west/i.test(t)) return 225;
+  if (/from the southeast|toward the northwest|northwestward|north-?west\s+course|heading\s+(?:toward\s+(?:the\s+)?)?north-?west/i.test(t)) return 315;
+  if (/from the northwest|toward the southeast|southeastward|south-?east\s+course|heading\s+(?:toward\s+(?:the\s+)?)?south-?east/i.test(t)) return 135;
+  if (/from the southwest|toward the northeast|northeastward|north-?east\s+course|heading\s+(?:toward\s+(?:the\s+)?)?north-?east/i.test(t)) return 45;
+  if (/from the east|toward the west|westward|heading\s+(?:toward\s+(?:the\s+)?)?west|course\s+west/i.test(t)) return 270;
+  if (/from the west|toward the east|eastward|heading\s+(?:toward\s+(?:the\s+)?)?east|course\s+east/i.test(t)) return 90;
+  if (/from the north|toward the south|southward|heading\s+(?:toward\s+(?:the\s+)?)?south|course\s+south/i.test(t)) return 180;
+  if (/from the south|from the waters of the black sea|toward the north|northward|heading\s+(?:toward\s+(?:the\s+)?)?north|course\s+north/i.test(t)) return 0;
   return undefined;
 }
 
@@ -198,6 +201,19 @@ export function parseAlertsInUaSitrep(markdown: string, now = Date.now()): Parse
 
   // 1. Section 4: THREAT ACTIVITY (live active tracked threats right now)
   const sec4 = extractSection(markdown, "## 4. THREAT ACTIVITY");
+  const bestByPlace = new Map<string, { threat: SitrepAirThreat; score: number }>();
+
+  const scoreThreatRichness = (t: SitrepAirThreat): number => {
+    let sc = 0;
+    if (t.modelUk.includes("Реактивний") || t.modelUk.includes("ракета") || t.modelUk.includes("КАБ")) {
+      sc += 4;
+    } else if (!/threat of using uavs/i.test(t.rawText)) {
+      sc += 2;
+    }
+    if (typeof t.heading === "number") sc += 2;
+    return sc;
+  };
+
   for (const rawLine of sec4.split("\n")) {
     const line = rawLine.trim();
     if (!line.startsWith("- ")) continue;
@@ -209,14 +225,24 @@ export function parseAlertsInUaSitrep(markdown: string, now = Date.now()): Parse
 
     const publishedAt = parseKyivTimeToUtcMs(timeMatch[1], now);
     const body = timeMatch[2].trim();
-    const place = findSitrepPlace(body);
-    if (!place || !isControlledUkraineLocation(place.lat, place.lon)) continue;
+
+    const overMatch = body.match(/\bover\s+([^—–|]+?)(?:\s+[—–]\s+|\s+\|\s+|$)/i);
+    const overClause = overMatch ? overMatch[1].trim() : "";
+    if (overClause && /\boblast\b|область|чорне море|chorne more|азовське море|azov sea/i.test(overClause)) {
+      continue;
+    }
+
+    let place = overClause ? findSitrepPlace(overClause) : null;
+    if (!place && !(/\boblast\b|область|чорне море|chorne more/i.test(overClause))) {
+      place = findSitrepPlace(body);
+    }
+    if (!place || place.isRegion || !isControlledUkraineLocation(place.lat, place.lon)) continue;
 
     const { trackType, modelUk } = classifySitrepWeapon(body);
     const heading = parseEnglishAirForceDirection(body);
     const slug = place.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
 
-    activeThreats.push({
+    const threat: SitrepAirThreat = {
       id: `sitrep-active-${slug}`,
       publishedAt,
       trackType,
@@ -226,7 +252,19 @@ export function parseAlertsInUaSitrep(markdown: string, now = Date.now()): Parse
       rawText: `${timeMatch[1]} — ${body}`,
       sourceLabel: "ПС ЗСУ / alerts.in.ua",
       section: "threat_activity"
-    });
+    };
+    const richness = scoreThreatRichness(threat);
+    const existing = bestByPlace.get(place.nameUk);
+    if (
+      !existing ||
+      richness > existing.score ||
+      (richness === existing.score && publishedAt > existing.threat.publishedAt)
+    ) {
+      bestByPlace.set(place.nameUk, { threat, score: richness });
+    }
+  }
+  for (const entry of bestByPlace.values()) {
+    activeThreats.push(entry.threat);
   }
 
   // 2. Section 5: INCIDENT REPORTS (live explosions/impacts last 30 min)
