@@ -20,6 +20,10 @@ const SKIP = [/^package-lock\.json$/, /\.pmtiles$/, /\.(png|jpe?g|gif|ico|woff2?
 
 // Full-history scanning is deliberately separate from the quick working-tree gate.
 if (process.argv.includes("--history")) {
+  if (execFileSync("git", ["rev-parse", "--is-shallow-repository"], { encoding: "utf8" }).trim() !== "false") {
+    console.error("SECRET HISTORY SCAN INCOMPLETE: full Git history is required.");
+    process.exit(1);
+  }
   const result = spawnSync("gitleaks", ["git", "--redact=100", "--log-opts=--all", "--no-banner", "."], { stdio: "ignore" });
   if (result.error || result.status !== 0) {
     console.error("SECRET HISTORY SCAN FAILED OR UNAVAILABLE: check gitleaks installation, repository history and redacted results locally.");
