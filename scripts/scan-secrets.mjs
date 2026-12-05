@@ -3,8 +3,8 @@
  * Secret leak scanner for tracked repository files (ACCEPTANCE.md Section 6 / Security).
  * Fails (exit 1) if any hardcoded credential pattern is found in git-tracked files.
  */
-import { execSync } from "node:child_process";
-import { readFileSync, statSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { readFileSync, lstatSync } from "node:fs";
 
 const PATTERNS = [
   { name: "Neon/Postgres password URL", re: /postgres(?:ql)?:\/\/[^\s"'`:@/]+:[^\s"'`@]{6,}@/i },
@@ -18,29 +18,48 @@ const PATTERNS = [
 
 const SKIP = [/^package-lock\.json$/, /\.pmtiles$/, /\.(png|jpe?g|gif|ico|woff2?)$/i, /^scripts\/scan-secrets\.mjs$/];
 
-const files = execSync("git ls-files", { encoding: "utf8" })
-  .split(/\r?\n/)
-  .filter(Boolean)
-  .filter((f) => !SKIP.some((re) => re.test(f)));
+// Full-history scanning is deliberately separate from the quick working-tree gate.
+if (process.argv.includes("--history")) {
+  const result = spawnSync("gitleaks", ["git", "--redact=100", "--log-opts=--all", "--no-banner", "."], { stdio: "ignore" });
+  if (result.error || result.status !== 0) {
+    console.error("SECRET HISTORY SCAN FAILED OR UNAVAILABLE: check gitleaks installation, repository history and redacted results locally.");
+    process.exit(1);
+  }
+  console.log("SECRET HISTORY SCAN PASSED: available Git history (gitleaks).");
+  process.exit(0);
+}
 
+const tracked = execFileSync("git", ["ls-files", "-z"], { encoding: "utf8" })
+  .split("\0")
+  .filter(Boolean);
+const files = tracked.filter((f) => !SKIP.some((re) => re.test(f)));
 const findings = [];
+const failures = [];
+let scanned = 0;
+let oversized = 0;
+let symlinks = 0;
+
 for (const file of files) {
   try {
-    if (statSync(file).size > 2_000_000) continue;
+    const stat = lstatSync(file);
+    if (stat.isSymbolicLink()) { symlinks++; continue; }
+    if (!stat.isFile()) throw new Error("not a regular file");
+    if (stat.size > 2_000_000) { oversized++; continue; }
     const lines = readFileSync(file, "utf8").split(/\r?\n/);
     lines.forEach((line, idx) => {
       for (const p of PATTERNS) {
-        if (p.re.test(line)) {
-          findings.push(`${file}:${idx + 1} — ${p.name}`);
-        }
+        if (p.re.test(line)) findings.push(`${JSON.stringify(file)}:${idx + 1} — ${p.name}`);
       }
     });
-  } catch {}
+    scanned++;
+  } catch {
+    failures.push(JSON.stringify(file));
+  }
 }
-
-if (findings.length > 0) {
-  console.error(`SECRET SCAN FAILED: ${findings.length} potential hardcoded secret(s):`);
-  for (const f of findings) console.error(`  ${f}`);
+if (findings.length || failures.length) {
+  console.error(`SECRET SCAN FAILED: ${findings.length} potential leak(s), ${failures.length} unreadable file(s)`);
+  for (const f of findings) console.error(f);
+  for (const f of failures) console.error(`Unreadable: ${f}`);
   process.exit(1);
 }
-console.log(`SECRET SCAN PASSED: ${files.length} tracked files, 0 hardcoded secrets`);
+console.log(`SECRET SCAN PASSED: ${scanned} checked, ${tracked.length - files.length} excluded, ${oversized} oversized and ${symlinks} symlinks skipped; no matching patterns in checked files. Git history not checked.`);
