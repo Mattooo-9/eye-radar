@@ -231,8 +231,8 @@ export class LifecycleCleanupService {
           const cutoff48h = now - 48 * 60 * 60 * 1000;
           await query(
             `UPDATE bot_message_deletion_queue
-             SET status = 'completed', last_error = 'expired_telegram_48h_window'
-             WHERE status = 'pending' AND created_at < $1`,
+             SET status = 'failed', deleted_at = NULL, last_error = 'expired_telegram_48h_window'
+             WHERE status = 'pending' AND COALESCE(sent_at, created_at) < $1`,
             [cutoff48h]
           );
           const rq = await query(
