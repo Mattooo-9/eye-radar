@@ -2,10 +2,10 @@
 // Standalone scanner regression checks. Uses only a temporary Git repository.
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, copyFileSync, writeFileSync, unlinkSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, copyFileSync, writeFileSync, unlinkSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const cwd = mkdtempSync(join(tmpdir(), "eye-secret-scan-"));
 const scanner = fileURLToPath(new URL("./scan-secrets.mjs", import.meta.url));
@@ -38,7 +38,26 @@ try {
   git("add", "large.txt");
   result = run();
   check("oversized exclusion disclosed", result.status === 0 && result.stdout.includes("1 oversized"));
-  console.log(passed + "/4 scanner regression tests passed");
+  const oddName = process.platform === "win32" ? "line break.txt" : "line\nbreak.txt";
+  const odd = join(cwd, oddName);
+  writeFileSync(odd, dummy);
+  git("add", oddName);
+  result = run();
+  check("unusual tracked filename scanned safely", result.status === 1 && result.stderr.includes("Neon password token") && !result.stderr.includes(dummy));
+  writeFileSync(odd, "ordinary text");
+  if (process.platform !== "win32") {
+    symlinkSync("sample.txt", join(cwd, "link.txt"));
+    git("add", "link.txt");
+    result = run();
+    check("symlink exclusion disclosed", result.status === 0 && result.stdout.includes("1 symlinks skipped"));
+  }
+  git("add", ".");
+  git("-c", "user.name=Scanner test", "-c", "user.email=scanner@example.invalid", "commit", "-qm", "Test fixture");
+  const shallow = join(cwd, "shallow");
+  git("clone", "-q", "--depth=1", pathToFileURL(cwd).href, shallow);
+  result = spawnSync(process.execPath, ["scripts/scan-secrets.mjs", "--history"], { cwd: shallow, encoding: "utf8" });
+  check("shallow history rejected", result.status === 1 && result.stderr.includes("full Git history is required"));
+  console.log(passed + " scanner regression tests passed");
 } finally {
   rmSync(cwd, { recursive: true, force: true });
 }
