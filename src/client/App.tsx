@@ -135,12 +135,15 @@ export const App = () => {
   } = useTrustedLocation();
   const [isPickingLocation, setIsPickingLocation] = useState(false);
   const [locationSetupOpen, setLocationSetupOpen] = useState(false);
-  const { packets, impacts, uncertaintyEvents, connectionState, mapStyleUrl, pmtilesUrl } = useWsRadar(
+  const { packets, impacts: receivedImpacts, uncertaintyEvents, connectionState, mapStyleUrl, pmtilesUrl } = useWsRadar(
     userId,
     location,
     trustScore,
     flags
   );
+
+  // Public UI: never expose interception locations on the map or in event lists.
+  const impacts = useMemo(() => receivedImpacts.filter((event) => event.type === "impact"), [receivedImpacts]);
 
   const storedPrefs = useMemo(loadStoredUiPrefs, []);
   const [mapInstance, setMapInstance] = useState<Map | null>(null);
@@ -666,6 +669,7 @@ export const App = () => {
             setSelectedLocation(null);
           }}
           onSelectImpact={(event) => {
+            if (event.type !== "impact") return;
             setSelectedImpact(event);
             setSelectedTarget(null);
             setInspectedTarget(null);
