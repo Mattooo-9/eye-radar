@@ -55,6 +55,14 @@ export class ImpactManager {
     return [...this.events];
   }
 
+  /**
+   * Public-safe event list: strictly returns verified/reported strike impacts (`type === "impact"`),
+   * never air-defense interception locations (`type === "intercept"`).
+   */
+  getPublicEvents(now = Date.now()): ImpactEvent[] {
+    return this.getRecentEvents(now).filter((e) => e.type === "impact");
+  }
+
   clear(): void {
     this.events = [];
   }

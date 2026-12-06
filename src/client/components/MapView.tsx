@@ -150,12 +150,14 @@ const drawUavSilhouette = (
   ctx.translate(x, y);
   ctx.rotate((rotation * Math.PI) / 180);
 
-  const isJet = Boolean(model?.toLowerCase().includes("238") || model?.toLowerCase().includes("jet"));
+  const modelLc = model?.toLowerCase() ?? "";
+  const isJet = Boolean(modelLc.includes("238") || modelLc.includes("jet") || modelLc.includes("реактив"));
   const isRecon = Boolean(
-    model?.toLowerCase().includes("recon") ||
-    model?.toLowerCase().includes("supercam") ||
-    model?.toLowerCase().includes("orlan") ||
-    model?.toLowerCase().includes("zala")
+    modelLc.includes("recon") ||
+    modelLc.includes("розвід") ||
+    modelLc.includes("supercam") ||
+    modelLc.includes("orlan") ||
+    modelLc.includes("zala")
   );
 
   if (isRecon) {
@@ -1325,9 +1327,15 @@ const getOverlayLabelAnchor = (map: maplibregl.Map): string | undefined => {
   return undefined;
 };
 
-const syncWeatherLayer = async (map: maplibregl.Map, visible: boolean) => {
+const syncWeatherLayer = async (map: maplibregl.Map, visible: boolean, isLowTier = false) => {
   try {
-    if (!map || !map.isStyleLoaded()) return;
+    if (!map) return;
+    if (!map.isStyleLoaded()) {
+      map.once("idle", () => {
+        void syncWeatherLayer(map, visible, isLowTier);
+      });
+      return;
+    }
 
     if (!visible) {
       if (map.getLayer("rainviewer-radar-layer")) {
@@ -1336,7 +1344,7 @@ const syncWeatherLayer = async (map: maplibregl.Map, visible: boolean) => {
       return;
     }
 
-    const tileUrl = await getLiveWeatherRadarTileUrl();
+    const tileUrl = await getLiveWeatherRadarTileUrl(isLowTier);
     if (!tileUrl || !map || !map.isStyleLoaded()) return;
 
     if (!map.getSource("rainviewer-radar")) {
@@ -1345,7 +1353,7 @@ const syncWeatherLayer = async (map: maplibregl.Map, visible: boolean) => {
         tiles: [tileUrl],
         tileSize: 256,
         minzoom: 0,
-        maxzoom: 6 // RainViewer only serves radar up to zoom 6/7; higher requests return "Zoom Level Not Supported" tiles!
+        maxzoom: 6 // RainViewer serves radar tiles up to z6; MapLibre GPU-overscales smoothly above z6 with zero error tiles
       });
     }
 
@@ -1360,9 +1368,10 @@ const syncWeatherLayer = async (map: maplibregl.Map, visible: boolean) => {
           id: "rainviewer-radar-layer",
           type: "raster",
           source: "rainviewer-radar",
-          maxzoom: 7, // Automatically hides at zoom >= 7 so detailed city views are 100% crystal clear without error tiles!
+          maxzoom: 16,
           paint: {
             "raster-opacity": 0.45,
+            "raster-resampling": "linear",
             "raster-fade-duration": 200
           },
           layout: {
@@ -1769,12 +1778,16 @@ const drawTacticalImpactMarker = (
   ctx.lineWidth = isSelected ? 2.0 : 1.4;
   ctx.stroke();
 
-  // 3. Central text symbol (no emojis)
+  // 3. Central text symbol (impact warning only — air-defense positions are never rendered)
+  if (!isImpact) {
+    ctx.restore();
+    return;
+  }
   ctx.font = "bold 8.5px Inter, system-ui, sans-serif";
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
   ctx.fillStyle = "#ffffff";
-  ctx.fillText(isImpact ? "!" : "ППО", x, y + 0.5);
+  ctx.fillText("!", x, y + 0.5);
 
   // 4. Tactical label pill (clean background, shown only when showLabel is true)
   if (showLabel) {
@@ -1804,63 +1817,14 @@ const drawTacticalImpactMarker = (
 };
 
 const drawSatelliteReconLayer = (
-  ctx: CanvasRenderingContext2D,
-  map: maplibregl.Map,
-  satellites: SatelliteTrack[],
+  _ctx: CanvasRenderingContext2D,
+  _map: maplibregl.Map,
+  _satellites: SatelliteTrack[],
   _now: number,
-  width: number,
-  height: number
+  _width: number,
+  _height: number
 ) => {
-  ctx.save();
-  for (const sat of satellites) {
-    const satPt = map.project([sat.lon, sat.lat]);
-
-    // Draw only if within viewing margin
-    if (satPt.x < -120 || satPt.x > width + 120 || satPt.y < -120 || satPt.y > height + 120) {
-      continue;
-    }
-
-    // Sleek minimal satellite diamond marker
-    ctx.save();
-    ctx.translate(satPt.x, satPt.y);
-    const sensorColor =
-      sat.type === "sar_radar"
-        ? "#c084fc"
-        : sat.type === "thermal"
-        ? "#fb923c"
-        : sat.type === "atmospheric"
-        ? "#34d399"
-        : "#38bdf8";
-    ctx.fillStyle = sensorColor;
-    ctx.beginPath();
-    ctx.moveTo(0, -4);
-    ctx.lineTo(4, 0);
-    ctx.lineTo(0, 4);
-    ctx.lineTo(-4, 0);
-    ctx.closePath();
-    ctx.fill();
-    ctx.restore();
-
-    // Clean Earth Observation metadata without emojis
-    const typeLabel =
-      sat.type === "sar_radar"
-        ? "SAR"
-        : sat.type === "thermal"
-        ? "Thermal"
-        : sat.type === "atmospheric"
-        ? "Meteo"
-        : "MSI";
-    drawTextWithOutline(
-      ctx,
-      `${sat.name} [${typeLabel} • ${sat.resolutionMeters}м]`,
-      satPt.x + 8,
-      satPt.y - 4,
-      sensorColor,
-      "rgba(0, 0, 0, 0.95)",
-      "9px Inter, monospace"
-    );
-  }
-  ctx.restore();
+  // Synthetic orbital ephemeris rendering is disabled: only measured thermal/EO observations are allowed.
 };
 
 const TARGET_COLORS: Record<string, string> = {
@@ -2107,13 +2071,13 @@ export const MapView = memo(({
   selectedLocation,
   isPickingLocation,
   showDayNight = true,
-  showWeather = true,
-  showSatellites = true,
+  showWeather = false,
+  showSatellites = false,
   showFrontline = true,
   showFirms = false,
   showAviation = true,
   showAlerts = true,
-  showUncertainty = true,
+  showUncertainty = false,
   followingTargetId,
   onStopFollow,
   onMapReady,
@@ -2657,25 +2621,22 @@ export const MapView = memo(({
       map.once("styledata", () => {
         syncUkraineBorders(map, showFrontlineRef.current !== false);
         syncUkraineAlerts(map, activeAlertsRef.current, showAlertsRef.current !== false, alertStatusRef.current !== "fresh");
-        if (performanceTierRef.current !== "LOW") {
-          syncWeatherLayer(map, showWeatherRef.current !== false);
-        }
+        void syncWeatherLayer(map, Boolean(showWeatherRef.current), performanceTierRef.current === "LOW");
       });
     }
   }, [mapStyleUrl, pmtilesUrl, preferLocalPmtiles, performanceTier, visionMode]);
 
-  // 3. Live Weather Radar synchronization with RainViewer
+  // 3. Live Weather Radar synchronization with RainViewer (preserved across all tiers when enabled)
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
-    if (performanceTier === "LOW") {
-      syncWeatherLayer(map, false);
-      return;
-    }
+    const isLow = performanceTier === "LOW";
     if (map.isStyleLoaded()) {
-      syncWeatherLayer(map, showWeather !== false);
+      void syncWeatherLayer(map, Boolean(showWeather), isLow);
     } else {
-      map.once("styledata", () => syncWeatherLayer(map, showWeather !== false));
+      map.once("styledata", () => {
+        void syncWeatherLayer(map, Boolean(showWeather), isLow);
+      });
     }
   }, [performanceTier, showWeather, visionMode]);
 
@@ -2684,7 +2645,7 @@ export const MapView = memo(({
     const map = mapRef.current;
     if (!map) return;
     const visibility = showFrontline !== false ? "visible" : "none";
-    const layerIds = ["frontline-glow", "frontline-dash", "frontline-core"];
+    const layerIds = ["frontline-occupied-fill", "frontline-occupied-outline", "frontline-glow", "frontline-dash", "frontline-core"];
     const applyVisibility = () => {
       for (const id of layerIds) {
         try {
@@ -3581,9 +3542,10 @@ export const MapView = memo(({
           const activeImpacts: ActiveImpactItem[] = [];
 
           for (const evt of impactsRef.current) {
+            if (evt.type !== "impact") continue;
             const elapsedMs = Math.max(0, now - evt.timestamp);
-            const isImpact = evt.type === "impact";
-            const ttlMs = isImpact ? 60 * 60 * 1000 : 10 * 60 * 1000;
+            const isImpact = true;
+            const ttlMs = 60 * 60 * 1000;
             if (elapsedMs > ttlMs) continue;
 
             const pt = map.project([evt.lon, evt.lat]);

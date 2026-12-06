@@ -207,6 +207,37 @@ async function main() {
   });
   check("DOMAIN 1: SECURITY", "Citizen /api/report rejects out-of-Ukraine HTTP 400", badReportRes.status === 400, `HTTP ${badReportRes.status}`);
 
+  const pvoReportRes = await fetchWithRetry(`${RENDER_BASE}/api/report`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ type: "visual", lat: 50.45, lon: 30.52, comment: "Робота ППО мобільна вогнева група РЛС" })
+  });
+  check(
+    "DOMAIN 1: SECURITY",
+    "Citizen /api/report blocks OPSEC air-defense/radar coordinates (HTTP 403)",
+    pvoReportRes.status === 403,
+    `HTTP ${pvoReportRes.status}`
+  );
+
+  const anonLoc = await fetchJson(`${RENDER_BASE}/api/location?userId=anon-privacy-check-00000`);
+  check(
+    "DOMAIN 1: SECURITY",
+    "GET /api/location isolates user privacy (0 cross-user location leak)",
+    anonLoc.status === 200 && anonLoc.json?.ok === false && !anonLoc.json?.location,
+    JSON.stringify(anonLoc.json)
+  );
+
+  const impactsCheck = await fetchJson(`${RENDER_BASE}/api/impacts`);
+  const interceptLeaks = Array.isArray(impactsCheck.json?.events)
+    ? impactsCheck.json.events.filter((e) => e.type !== "impact")
+    : [];
+  check(
+    "DOMAIN 1: SECURITY",
+    "Public /api/impacts exposes 0 air-defense interception coordinates",
+    impactsCheck.status === 200 && interceptLeaks.length === 0,
+    `events=${impactsCheck.json?.count ?? 0}, interceptLeaks=${interceptLeaks.length}`
+  );
+
   const alertHistory = await fetchJson(`${RENDER_BASE}/api/alerts/history`);
   check(
     "DOMAIN 1: OPERABILITY",
@@ -311,6 +342,23 @@ async function main() {
     return t.type !== "unknown" || prov.includes("Ймовірність:");
   });
   const evidenceBloat = tracks.filter((t) => Array.isArray(t.evidence) && t.evidence.length > 24);
+  // Sirens are NOT airborne targets: /api/targets must contain 0 unconfirmed-siren markers
+  const sirenMarkersAsTargets = tracks.filter(
+    (t) => t.type === "unknown" || /повітряна тривога|тип не підтверджено/i.test(String(t.model || ""))
+  );
+  // Sitrep targets must never sit on an oblast capital because of an "<Oblast> region:" header
+  const sitrepWithoutOverClause = tracks.filter((t) => {
+    if (!String(t.id || "").startsWith("osint-sitrep-")) return false;
+    const prov = String((t.provenanceChain || [])[0]?.provenanceStr || "");
+    return prov.includes("alerts.in.ua") && !/\bover\s/i.test(prov);
+  });
+
+  check(
+    "DOMAIN 2: AUTHENTICITY",
+    "Map targets = airborne objects only (0 siren markers, 0 §6-resurrected sitrep targets)",
+    sirenMarkersAsTargets.length === 0 && sitrepWithoutOverClause.length === 0,
+    `sirenMarkers=${sirenMarkersAsTargets.map((t) => t.id).join(",") || "0"}, sitrepNoOver=${sitrepWithoutOverClause.map((t) => t.id).join(",") || "0"}`
+  );
 
   check("DOMAIN 2: AUTHENTICITY", "0 synthetic tracks & 0 commercial airliners", synthCount === 0 && civilLeak.length === 0, `synthetic=${synthCount}, civilLeak=${civilLeak.length}`);
   check(
@@ -357,6 +405,23 @@ async function main() {
     vercelApp.status === 200 && Boolean(scriptMatch),
     `HTTP ${vercelApp.status}, bundle=${scriptMatch?.[0] ?? "none"}, sha=${vercelSha.slice(0, 7)}`
   );
+
+  if (scriptMatch?.[0]) {
+    const bundleRes = await fetchWithRetry(`${VERCEL_BASE}${scriptMatch[0]}`);
+    const bundleJs = await bundleRes.text();
+    const hasWeatherRadar = bundleJs.includes("api.rainviewer.com");
+    const hasForbiddenPvoStrings =
+      bundleJs.includes("air_defense_intercept") ||
+      bundleJs.includes("УСПІШНЕ ПЕРЕХОПЛЕННЯ ППО") ||
+      bundleJs.includes("ЗБИТТЯ ППО");
+    const hasSecretLeak = /npg_[A-Za-z0-9]{12,}|\b\d{8,11}:AA[A-Za-z0-9_-]{31,36}\b/.test(bundleJs);
+    check(
+      "DOMAIN 3: UI",
+      "Client bundle preserves weather radar & excludes ППО report/interception UI & server secrets",
+      hasWeatherRadar && !hasForbiddenPvoStrings && !hasSecretLeak,
+      `weatherRadar=${hasWeatherRadar}, pvoUiLeak=${hasForbiddenPvoStrings}, secretLeak=${hasSecretLeak}`
+    );
+  }
 
   const pmtilesRes = await fetchWithRetry(`${VERCEL_BASE}/tiles/ukraine-overview.pmtiles`, {
     headers: { Range: "bytes=0-126" }

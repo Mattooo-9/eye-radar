@@ -161,7 +161,9 @@ describe("Unified Information Lifecycle & Self-Cleaning Policy", () => {
 
     await service.scheduleDeletion(6001, 201, 1000, t0);
     await service.scheduleDeletion(6001, 202, 1000, t0);
+    await service.scheduleDeletion(6001, 203, 1000, t0);
 
+    let calls202 = 0;
     const mockTg = {
       deleteMessage: async (_cId: number, mId: number) => {
         if (mId === 201) {
@@ -169,16 +171,25 @@ describe("Unified Information Lifecycle & Self-Cleaning Policy", () => {
           err.response = { parameters: { retry_after: 45 } };
           throw err;
         }
-        throw new Error("Bad Request: message can't be deleted");
+        if (mId === 202) {
+          calls202 += 1;
+          throw new Error("Bad Request: message can't be deleted");
+        }
+        throw new Error("Bad Request: message to delete not found");
       }
     };
 
     const res = await service.processPendingDeletions(mockTg, t0 + 5_000);
-    // 202 is completed terminally (48h Telegram limit), 201 is rescheduled +45s
+    // 203 is confirmed absent (deleted=1); 202 fails terminally without claiming deletion; 201 reschedules +45s
     expect(res.deleted).toBe(1);
-    expect(res.errors).toBe(1);
+    expect(res.errors).toBe(2);
     const job201 = service.getJob(6001, 201);
     expect(job201?.deleteAt).toBe(t0 + 5_000 + 45_000);
+    expect(service.getJob(6001, 202)).toBeUndefined();
+
+    // Second sweep confirms 202 is never retried in an infinite loop
+    await service.processPendingDeletions(mockTg, t0 + 10_000);
+    expect(calls202).toBe(1);
 
     if (existsSync(testPath)) unlinkSync(testPath);
   });

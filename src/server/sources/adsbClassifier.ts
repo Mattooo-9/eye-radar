@@ -60,9 +60,24 @@ function isPassengerAirlinerAirframe(desc?: string, model?: string): boolean {
   return CIVIL_AIRFRAME_MARKERS.some((m) => text.includes(m));
 }
 
+const UKRAINIAN_DEFENSE_CALLSIGN_PREFIXES = [
+  "UKR", "UAF", "PSU", "SBGS", "DSNS", "NGU"
+];
+
+function isFriendlyUkrainianDefenseFlight(callsign?: string, desc?: string, model?: string): boolean {
+  const upperCall = (callsign ?? "").trim().toUpperCase();
+  if (!upperCall) return false;
+  if (UKRAINIAN_DEFENSE_CALLSIGN_PREFIXES.some((p) => upperCall.startsWith(p))) {
+    return true;
+  }
+  const text = `${upperCall} ${desc ?? ""} ${model ?? ""}`.toUpperCase();
+  return text.includes("UKRAINIAN AIR FORCE") || text.includes("UKRAINE AIR FORCE");
+}
+
 /**
  * Operational intake gate:
  * - Excludes all commercial airlines and passenger airliner airframes (even VIP government B738/A319/A321neo).
+ * - Excludes friendly Ukrainian Air Force / defense aviation transponders (OPSEC).
  * - Admits non-civilian contacts STRICTLY inside Ukraine's national border polygon (`UKRAINE_BORDER_POLYGON`).
  */
 export function shouldIngestAdsbContact(
@@ -72,6 +87,9 @@ export function shouldIngestAdsbContact(
   desc?: string,
   model?: string
 ): { allowed: boolean; isMil: boolean; isInsideUkraine: boolean } {
+  if (isFriendlyUkrainianDefenseFlight(callsign, desc, model)) {
+    return { allowed: false, isMil: true, isInsideUkraine: false };
+  }
   const isMil = isMilitaryAircraft(callsign, desc, model);
   const isCivil = isCivilAirliner(callsign, desc, model);
   if (isCivil || isPassengerAirlinerAirframe(desc, model)) {

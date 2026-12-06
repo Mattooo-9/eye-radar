@@ -93,19 +93,20 @@ export class UncertaintyEventManager {
   }
 
   /**
-   * Return all currently active events
+   * Return all currently active public events (excludes ground military radar sensor positions).
    */
   getActiveEvents(now = Date.now()): UncertaintyEvent[] {
     this.pruneExpired(now);
-    return Array.from(this.events.values()).map(({ expiresAt, ...event }) => event);
+    return Array.from(this.events.values())
+      .filter((e) => e.sourceFamily !== "radar")
+      .map(({ expiresAt, ...event }) => event);
   }
 
   /**
-   * Get count of active events
+   * Get count of active public events
    */
   getCount(now = Date.now()): number {
-    this.pruneExpired(now);
-    return this.events.size;
+    return this.getActiveEvents(now).length;
   }
 
   /**

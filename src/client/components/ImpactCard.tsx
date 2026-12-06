@@ -8,7 +8,7 @@ interface ImpactCardProps {
 }
 
 export const ImpactCard: React.FC<ImpactCardProps> = ({ event, onClose, onCenter }) => {
-  const isImpact = event.type === "impact";
+  if (event.type !== "impact") return null;
   const dateStr = new Date(event.timestamp).toLocaleTimeString("uk-UA", {
     hour: "2-digit",
     minute: "2-digit",
@@ -16,13 +16,11 @@ export const ImpactCard: React.FC<ImpactCardProps> = ({ event, onClose, onCenter
   });
 
   return (
-    <div className={`impact-card ${isImpact ? "impact-card-red" : "impact-card-cyan"}`}>
+    <div className="impact-card impact-card-red">
       <div className="impact-card-header">
         <div className="impact-card-title-group">
           <div>
-            <div className="impact-card-headline">
-              {isImpact ? "ЗАФІКСОВАНО ПРИЛІТ / ВИБУХ" : "УСПІШНЕ ПЕРЕХОПЛЕННЯ ППО"}
-            </div>
+            <div className="impact-card-headline">ПОВІДОМЛЕННЯ ПРО ВИБУХ / ПРИЛІТ</div>
             <div className="impact-card-sub">Фіксація: {dateStr}</div>
           </div>
         </div>
@@ -41,9 +39,9 @@ export const ImpactCard: React.FC<ImpactCardProps> = ({ event, onClose, onCenter
           <span className="prop-val">{event.region}</span>
         </div>
         <div className="impact-prop-row">
-          <span className="prop-label">Координати:</span>
+          <span className="prop-label">Орієнтовний сектор:</span>
           <span className="prop-val mono">
-            {event.lat.toFixed(4)}°N, {event.lon.toFixed(4)}°E
+            ~{event.lat.toFixed(2)}°N, ~{event.lon.toFixed(2)}°E
           </span>
         </div>
         {event.details && (

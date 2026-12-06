@@ -17,6 +17,10 @@ import { findCityInText, isControlledUkraineLocation, UKRAINE_CITIES } from "../
 import { alertStateMachine } from "../core/alertStateMachine.js";
 import { parseOsintText } from "../ingest/osintParser.js";
 import type { Observation } from "../domain/types.js";
+import {
+  isCitizenAirDefenseOrMilitaryReport,
+  isProtectedDefenseInfrastructureText
+} from "../domain/opsecGuard.js";
 
 function findNearestOblast(lat: number, lon: number): { nameUk: string; oblast: string } {
   let closest = UKRAINE_CITIES.kyiv;
@@ -418,7 +422,7 @@ export class EyeRadarBotManager {
         `📡 Активні повітряні цілі: *${trackCount}*\n` +
         `👥 Підписників на гео-оповіщення: *${subsCount}*\n\n` +
         `🔌 *Статус адаптерів даних:*\n` +
-        (sourcesReport || "• alerts.in.ua: 🟢 OK\n• kpszsu/osint: 🟢 OK\n• adsb-mil: 🟢 OK\n• open-meteo: 🟢 OK")
+        (sourcesReport || "• Дані моніторингу джерел недоступні")
       );
     };
 
@@ -534,6 +538,15 @@ export class EyeRadarBotManager {
         await replyAndSchedule(ctx, "Вкажіть спостереження після команди. Приклад: `/report Чую звук БпЛА біля Білої Церкви`", {
           parse_mode: "Markdown"
         });
+        return;
+      }
+
+      if (isCitizenAirDefenseOrMilitaryReport("", text) || isProtectedDefenseInfrastructureText(text)) {
+        await replyAndSchedule(
+          ctx,
+          "⛔ Публікація координат роботи ППО, радарів та військових об'єктів суворо заборонена.",
+          { parse_mode: "Markdown" }
+        );
         return;
       }
 

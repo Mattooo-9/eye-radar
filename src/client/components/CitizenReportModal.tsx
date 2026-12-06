@@ -11,7 +11,6 @@ interface CitizenReportModalProps {
 type ReportCategory =
   | "uav_sound"
   | "munition_visual"
-  | "air_defense_intercept"
   | "ground_explosion_impact"
   | "explosion"
   | "visual";
@@ -146,21 +145,6 @@ export const CitizenReportModal = ({
                   <div className="cat-info">
                     <strong className="cat-name">Ракета / Свист</strong>
                     <span className="cat-sub">Реактивний низьковисотний звук</span>
-                  </div>
-                </button>
-
-                <button
-                  type="button"
-                  className={`category-card ${category === "air_defense_intercept" ? "active" : ""}`}
-                  onClick={() => {
-                    triggerHaptic();
-                    setCategory("air_defense_intercept");
-                  }}
-                >
-                  <span className="cat-icon">🛡️</span>
-                  <div className="cat-info">
-                    <strong className="cat-name">Робота ППО / Збиття</strong>
-                    <span className="cat-sub">Мобільна вогнева група, перехоплення цілі</span>
                   </div>
                 </button>
 

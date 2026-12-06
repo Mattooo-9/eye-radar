@@ -358,7 +358,92 @@ export class AlertsInUaSource {
       return { source: "siren.pp.ua", regions };
     };
 
-    const mirrorResults = await Promise.allSettled([pollUbilling(), pollSirenPpUa()]);
+    const pollVadimKlimenko = async (): Promise<MirrorResult> => {
+      const response = await fetch("https://vadimklimenko.com/map/statuses.json", {
+        headers: { "User-Agent": "EyeRadar/2.0 (Civil Airspace Awareness)" },
+        signal: AbortSignal.timeout(6500)
+      });
+      if (!response.ok) throw new Error(`vadimklimenko HTTP ${response.status}`);
+      const data = (await response.json()) as {
+        version?: number;
+        states?: Record<
+          string,
+          {
+            enabled?: boolean;
+            enabled_at?: string | null;
+            disabled_at?: string | null;
+            districts?: Record<
+              string,
+              { enabled?: boolean; enabled_at?: string | null; disabled_at?: string | null }
+            >;
+          }
+        >;
+      };
+      if (typeof data.version !== "number" || !data.states || typeof data.states !== "object") {
+        throw new Error("vadimklimenko invalid payload");
+      }
+
+      let newestEventTs = 0;
+      const regions: AlertRegion[] = [];
+      for (const [stateNameRaw, stateInfo] of Object.entries(data.states)) {
+        if (!stateInfo || typeof stateInfo !== "object") continue;
+        const stateName = stateNameRaw === "АР Крим" ? "Автономна Республіка Крим" : stateNameRaw;
+        const stateKey = normalizeAlertKey(stateName);
+        const stateStartedAt = parseChangedTimestamp(stateInfo.enabled_at);
+        const stateDisabledAt = parseChangedTimestamp(stateInfo.disabled_at);
+        if (stateStartedAt && stateStartedAt > newestEventTs) newestEventTs = stateStartedAt;
+        if (stateDisabledAt && stateDisabledAt > newestEventTs) newestEventTs = stateDisabledAt;
+
+        if (stateInfo.enabled) {
+          if (STANDING_OCCUPIED_ALERT_KEYS.has(stateKey) || (stateStartedAt && now - stateStartedAt <= 24 * 3600 * 1000)) {
+            regions.push({
+              id: stateKey,
+              name: stateName,
+              active: true,
+              type: stateName.includes("область") ? "oblast" : "city",
+              updatedAt: now,
+              changedAt: stateInfo.enabled_at || undefined,
+              startedAt: stateStartedAt
+            });
+          }
+        } else if (stateInfo.districts && typeof stateInfo.districts === "object") {
+          let freshestDistTs = 0;
+          let freshestDistStr: string | undefined;
+          for (const distInfo of Object.values(stateInfo.districts)) {
+            const dEn = parseChangedTimestamp(distInfo?.enabled_at);
+            const dDis = parseChangedTimestamp(distInfo?.disabled_at);
+            if (dEn && dEn > newestEventTs) newestEventTs = dEn;
+            if (dDis && dDis > newestEventTs) newestEventTs = dDis;
+            if (distInfo?.enabled && dEn && now - dEn <= 4 * 3600 * 1000 && dEn > freshestDistTs) {
+              freshestDistTs = dEn;
+              freshestDistStr = distInfo.enabled_at || undefined;
+            }
+          }
+          if (freshestDistTs > 0) {
+            regions.push({
+              id: stateKey,
+              name: stateName,
+              active: true,
+              type: stateName.includes("область") ? "oblast" : "city",
+              updatedAt: now,
+              changedAt: freshestDistStr,
+              startedAt: freshestDistTs
+            });
+          }
+        }
+      }
+
+      if (newestEventTs === 0 || now - newestEventTs > 72 * 3600 * 1000) {
+        throw new Error("vadimklimenko stale (>72h without updates)");
+      }
+      return { source: "vadimklimenko", regions };
+    };
+
+    const mirrorResults = await Promise.allSettled([
+      pollUbilling(),
+      pollSirenPpUa(),
+      pollVadimKlimenko()
+    ]);
     const succeededSources: string[] = [];
     const fused = new Map<string, AlertRegion>();
 

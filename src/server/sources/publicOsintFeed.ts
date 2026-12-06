@@ -25,6 +25,10 @@ import {
   type ThermalCorroborationPoint
 } from "../core/realDataClassifier.js";
 import { parseAlertsInUaSitrep, type SitrepAirThreat } from "./alertsSitrepParser.js";
+import {
+  isCitizenAirDefenseOrMilitaryReport,
+  isProtectedDefenseInfrastructureText
+} from "../domain/opsecGuard.js";
 
 export { isActiveAirThreatBulletin };
 
@@ -126,6 +130,26 @@ const OFFICIAL_WEB_RSS_FEEDS: NonTelegramWebFeed[] = [
     id: "web:ZAXID.NET",
     label: "ZAXID.NET (Західний регіон)",
     url: "https://zaxid.net/rss/all.xml"
+  },
+  {
+    id: "web:Дзеркало тижня",
+    label: "Дзеркало тижня (ZN.UA)",
+    url: "https://zn.ua/ukr/rss/full.rss"
+  },
+  {
+    id: "web:Фокус Україна",
+    label: "Фокус Україна (Оперативна стрічка)",
+    url: "https://focus.ua/uk/modules/rss.php"
+  },
+  {
+    id: "web:Накипіло (Харків)",
+    label: "Накипіло (Харківський регіон)",
+    url: "https://nakypilo.ua/feed/"
+  },
+  {
+    id: "web:Кордон.Медіа (Суми)",
+    label: "Кордон.Медіа (Північний кордон / Суми)",
+    url: "https://kordon.org.ua/feed/"
   }
 ];
 
@@ -458,12 +482,23 @@ export class PublicOsintFeedSource {
 
   getLiveFeed(limit = 25): Array<PersistedOsintBulletin & { channelLabel: string }> {
     return intelligenceStore
-      .getLatestFeedItems(limit)
-      .filter((b) => b.channel.startsWith("gov:") || b.channel.startsWith("web:"))
-      .map((b) => ({
-        ...b,
-        channelLabel: b.channel.replace(/^(gov|web):/i, "")
-      }));
+      .getLatestFeedItems(limit * 2)
+      .filter(
+        (b) =>
+          (b.channel.startsWith("gov:") || b.channel.startsWith("web:")) &&
+          !isProtectedDefenseInfrastructureText(b.text)
+      )
+      .slice(0, limit)
+      .map((b) => {
+        // OPSEC: strip coordinates if text mentions air-defense shootdowns/interceptions
+        const redactCoords = isCitizenAirDefenseOrMilitaryReport("", b.text);
+        return {
+          ...b,
+          lat: redactCoords ? undefined : b.lat,
+          lon: redactCoords ? undefined : b.lon,
+          channelLabel: b.channel.replace(/^(gov|web):/i, "")
+        };
+      });
   }
 
   setActiveAlertOblasts(oblasts: string[]): void {
@@ -517,6 +552,19 @@ export class PublicOsintFeedSource {
       }
     }
     return { speedKmh: best.speedKmh, directionDeg: best.directionDeg };
+  }
+
+  /** Live alerts.in.ua §4 THREAT ACTIVITY targets (authoritative real-time list, <= 40 min, alarmed oblast only). */
+  private getLiveSitrepTargets(now: number): SitrepAirThreat[] {
+    return this.cachedSitrepActiveThreats.filter(
+      (t) => now - t.publishedAt <= 40 * 60 * 1000 && this.isPlaceInActiveOblast(t.place, now)
+    );
+  }
+
+  private isCoveredByLiveSitrep(lat: number, lon: number, now: number, radiusM = 25_000): boolean {
+    return this.getLiveSitrepTargets(now).some(
+      (t) => haversineMeters(lat, lon, t.place.lat, t.place.lon) < radiusM
+    );
   }
 
   private isPlaceInActiveOblast(place: GeoPoint, now: number): boolean {
@@ -583,7 +631,7 @@ export class PublicOsintFeedSource {
           const md = await sitrepRes.text();
           const parsed = parseAlertsInUaSitrep(md, now);
           this.cachedSitrepActiveThreats = parsed.activeThreats.filter(
-            (t) => now - t.publishedAt <= 35 * 60 * 1000
+            (t) => now - t.publishedAt <= 40 * 60 * 1000
           );
           this.cachedSitrepAirForceMessages = parsed.airForceMessages.filter(
             (t) => now - t.publishedAt <= 2 * 3600 * 1000
@@ -842,6 +890,12 @@ export class PublicOsintFeedSource {
             const liveLat = place.lat;
             const liveLon = place.lon;
 
+            // A civil-defense siren is NOT an airborne target. Unconfirmed sirens (unknown type) stay on the
+            // oblast alert layer (/api/alerts) only, and a district already covered by a live alerts.in.ua §4
+            // settlement target (<= 25 km) never duplicates or overrides it.
+            const emitAsMapTarget =
+              classified.trackType !== "unknown" && !this.isCoveredByLiveSitrep(liveLat, liveLon, now);
+
             toPersist.push({
               postRef,
               channel: "gov:ДСНС / ППО (тривоги районів)",
@@ -881,9 +935,11 @@ export class PublicOsintFeedSource {
               threatEvidence: classified.evidence,
               provenance: classified.provenanceSummary
             });
-            bestByKey.set(objectId, unified);
+            if (emitAsMapTarget) {
+              bestByKey.set(objectId, unified);
+            }
           }
-          this.lastConfirmedAlarmObs = Array.from(bestByKey.values());
+          this.lastConfirmedAlarmObs = Array.from(bestByKey.values()).filter((o) => o.object_type !== "unknown");
           this.lastConfirmedAlarmAt = now;
           this.recordFeedResult("gov:ukrainealarm_v3", "UkraineAlarm v3 (ДСНС / ОВА)", {
             ok: true,
@@ -961,6 +1017,7 @@ export class PublicOsintFeedSource {
           recentBulletins: this.recentCorroboratingBulletins,
           thermalHotspots: this.thermalHotspots
         });
+        if (classified.trackType === "unknown" || this.isCoveredByLiveSitrep(place.lat, place.lon, now)) continue;
         bestByKey.set(
           objectId,
           createUnifiedObservation({
@@ -991,33 +1048,24 @@ export class PublicOsintFeedSource {
       }
     }
 
-    // 1.5 Direct Live Air Targets from alerts.in.ua SITREP §4 (THREAT ACTIVITY) & fresh §6 (Повітряні сили ЗСУ <= 25 min):
-    //     Ensures any actively tracked UAV / Jet UAV / Missile / KAB reported by the Air Force appears immediately
-    //     even if no UkraineAlarm district sits within 15 km!
-    const liveSitrepTargets = [
-      ...this.cachedSitrepActiveThreats.filter((t) => now - t.publishedAt <= 30 * 60 * 1000),
-      ...this.cachedSitrepAirForceMessages.filter((t) => now - t.publishedAt <= 25 * 60 * 1000)
-    ];
+    // 1.5 Direct Live Air Targets from alerts.in.ua SITREP §4 (THREAT ACTIVITY) — the authoritative real-time list.
+    //     §6 (LAST THREAT MESSAGES) is a historical log: it feeds /api/osint/feed and enriches §4 entries,
+    //     but NEVER spawns separate map targets (that resurrected expired targets onto oblast capitals).
+    //     §4 targets override any district-siren marker at the same settlement.
+    const liveSitrepTargets = this.getLiveSitrepTargets(now);
     for (const st of liveSitrepTargets) {
-      if (!this.isPlaceInActiveOblast(st.place, now)) continue;
-      const alreadyNear = Array.from(bestByKey.values()).some(
-        (existingU) =>
+      for (const [key, existingU] of bestByKey) {
+        if (
+          key.startsWith("osint-dsns-") &&
           typeof existingU.lat === "number" &&
           typeof existingU.lon === "number" &&
-          haversineMeters(st.place.lat, st.place.lon, existingU.lat, existingU.lon) < 15_000
-      );
-      if (alreadyNear) continue;
-      const liveFront = this.getNearestLiveFrontline(st.place.lat, st.place.lon);
-      const orientHeading =
-        typeof st.heading === "number"
-          ? st.heading
-          : liveFront.distKm < 145
-          ? computeInwardThreatHeading(
-              st.place.lat,
-              st.place.lon,
-              calculateBearing(liveFront.lat, liveFront.lon, st.place.lat, st.place.lon)
-            )
-          : computeInwardThreatHeading(st.place.lat, st.place.lon);
+          haversineMeters(st.place.lat, st.place.lon, existingU.lat, existingU.lon) < 25_000
+        ) {
+          bestByKey.delete(key);
+        }
+      }
+      // Heading only when the Air Force text states it (explicit cardinal or named destination) — never a frontline guess.
+      const orientHeading = typeof st.heading === "number" ? st.heading : undefined;
       const slug = st.place.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
       const objId = `osint-sitrep-${slug}`;
       bestByKey.set(
@@ -1248,23 +1296,25 @@ export class PublicOsintFeedSource {
             text: string;
             timestamp: number;
           }>;
-          for (const item of items) {
-            if (!item?.text || /t\.me|telegram|@/i.test(item.source || "")) continue;
-            const ts = item.timestamp || now;
-            if (now - ts > 12 * 60 * 1000) continue;
+            for (const item of items) {
+              if (!item?.text || /t\.me|telegram|@/i.test(item.source || "")) continue;
+              if (isProtectedDefenseInfrastructureText(item.text)) continue;
+              const ts = item.timestamp || now;
+              if (now - ts > 12 * 60 * 1000) continue;
 
-            const sourceKey = `gov:${(item.source || "official-web").slice(0, 48)}`;
-            if (!this.seenImpactRefs.has(item.id)) {
-              const impact = parseOsintImpact(item.text, ts);
-              if (impact) {
-                this.seenImpactRefs.add(item.id);
-                this.pendingImpactEvents.push({
-                  ...impact,
-                  id: `gov-evt-${item.id.replace(/[^a-zA-Z0-9_-]/g, "-")}`,
-                  channel: item.source || "Офіційне повідомлення"
-                });
+              const sourceKey = `gov:${(item.source || "official-web").slice(0, 48)}`;
+              if (!this.seenImpactRefs.has(item.id)) {
+                const impact = parseOsintImpact(item.text, ts);
+                // OPSEC: record ONLY strike impacts (`type === "impact"`), NEVER air-defense interception coordinates
+                if (impact && impact.type === "impact") {
+                  this.seenImpactRefs.add(item.id);
+                  this.pendingImpactEvents.push({
+                    ...impact,
+                    id: `gov-evt-${item.id.replace(/[^a-zA-Z0-9_-]/g, "-")}`,
+                    channel: item.source || "Офіційне повідомлення"
+                  });
+                }
               }
-            }
 
             const parsedList = parseOsintText(item.text, ts);
             for (const p of parsedList) {
@@ -1378,14 +1428,16 @@ export class PublicOsintFeedSource {
             const effectiveTs = pubTs;
             if (now - effectiveTs > 12 * 3600 * 1000) continue;
 
+            if (isProtectedDefenseInfrastructureText(title)) continue;
+
             const cleanRef = `rss-${feed.id}-${decodeXmlEntities(rawGuid)
               .replace(/[^a-zA-Z0-9_-]/g, "")
               .slice(-36)}`;
 
-            // Still extract verified impact / interception events from fresh news wires
+            // OPSEC: extract ONLY verified strike impact events (`type === "impact"`), never air-defense interceptions
             if (!this.seenImpactRefs.has(cleanRef) && now - effectiveTs <= 90 * 60 * 1000) {
               const impact = parseOsintImpact(title, effectiveTs);
-              if (impact) {
+              if (impact && impact.type === "impact") {
                 this.seenImpactRefs.add(cleanRef);
                 this.pendingImpactEvents.push({
                   ...impact,

@@ -28,6 +28,7 @@ import { LocationSetupModal, type ConfirmedLocation } from "./components/Locatio
 import { isControlledUkraineLocationClient } from "./lib/ukraineBorders";
 import { detectHardwareTier } from "./lib/hardwareBenchmark.js";
 import { trackStore, isCivilAviation } from "./lib/trackStore.js";
+import { isConfirmedAirTargetPacket } from "./lib/uiTruthfulnessGuard.js";
 
 const getUserId = (): string => {
   const tgUserId = window.Telegram?.WebApp?.initDataUnsafe?.user?.id;
@@ -46,7 +47,7 @@ const getUserId = (): string => {
 };
 
 const ALERTS_CACHE_KEY = "eye-radar-last-alerts-v1";
-const UI_PREFS_STORAGE_KEY = "eye-radar-ui-prefs-v1";
+const UI_PREFS_STORAGE_KEY = "eye-radar-ui-prefs-v2";
 const ALERTS_STALE_MS = 3 * 60 * 1000;
 const CLOUD_ALERTS_FALLBACK_URL = "https://eye-radar.onrender.com/api/alerts";
 
@@ -228,10 +229,10 @@ export const App = () => {
   });
 
   const [showFrontline, setShowFrontline] = useState(storedPrefs.showFrontline ?? true);
-  const [showFirms, setShowFirms] = useState(storedPrefs.showFirms ?? true);
+  const [showFirms, setShowFirms] = useState(storedPrefs.showFirms ?? false);
   const [showAviation, setShowAviation] = useState(storedPrefs.showAviation ?? false);
   const [showAlerts, setShowAlerts] = useState(storedPrefs.showAlerts ?? true);
-  const [showUncertainty, setShowUncertainty] = useState(storedPrefs.showUncertainty ?? true);
+  const [showUncertainty, setShowUncertainty] = useState(storedPrefs.showUncertainty ?? false);
   const [currentZoom, setCurrentZoom] = useState(5.5);
 
   // Persist user UI preferences across sessions
@@ -402,6 +403,11 @@ export const App = () => {
       const [, type, , , , speed] = p;
       const speedKmh = speed * 3.6;
 
+      // Sirens without a confirmed weapon type are not airborne targets (shown only on the oblast alert layer)
+      if (!isConfirmedAirTargetPacket(p)) {
+        return false;
+      }
+
       if (speedKmh < tacticalFilters.minSpeedKmh || speedKmh > tacticalFilters.maxSpeedKmh) {
         return false;
       }
@@ -446,6 +452,7 @@ export const App = () => {
     let militaryAircraft = 0;
     let helo = 0;
     for (const p of packets) {
+      if (!isConfirmedAirTargetPacket(p)) continue;
       const type = p[1];
       const isCivil = isCivilAviation(p);
       if (type === "uav") uav++;

@@ -105,7 +105,7 @@ const SOURCE_LABELS_UK: Record<string, string> = {
   "open-meteo": "Open-Meteo (Вітер / Метео)",
   "private.intel": "Закриті розвідджерела (Авторизований канал)",
   "sdr.receiver": "Локальний SDR-приймач",
-  "ground.sensor": "Наземний радар / акустика",
+  "ground.sensor": "Акустичні сенсори",
   "satellite.eo_coords": "Супутникова оптика EO",
   "manual": "Рапорти очевидців"
 };
@@ -669,37 +669,35 @@ export const TacticalMenuModal: React.FC<TacticalMenuModalProps> = ({
             </div>
           )}
 
-          {/* TAB 5: IMPACTS & INTERCEPTIONS */}
+          {/* TAB 5: IMPACTS (public UI never exposes air-defense interception positions) */}
           {activeTab === "impacts" && (
             <div className="tactical-tab-pane">
-              <div className="tactical-section-title">ХРОНОЛОГІЯ ЗАФІКСОВАНИХ ПРИЛЬОТІВ ТА ЗБИТТЯ</div>
+              <div className="tactical-section-title">ХРОНОЛОГІЯ ПОВІДОМЛЕНЬ ПРО ВИБУХИ ТА ПРИЛЬОТИ</div>
 
-              {impacts.length === 0 ? (
+              {impacts.filter((e) => e.type === "impact").length === 0 ? (
                 <div className="empty-state-box">
                   <span className="empty-icon">🛡️</span>
-                  <div className="empty-title">Активних прильотів або збиття не зафіксовано</div>
+                  <div className="empty-title">Підтверджених прильотів або вибухів за останню годину немає</div>
                   <div className="empty-desc">
-                    Система веде безперервний акустичний, супутниковий та радарний моніторинг повітряного простору.
+                    Координати роботи ППО та військових об'єктів у публічному інтерфейсі не публікуються.
                   </div>
                 </div>
               ) : (
                 <div className="impacts-list">
-                  {impacts.map((evt) => {
-                    const isImpact = evt.type === "impact";
-                    return (
+                  {impacts
+                    .filter((evt) => evt.type === "impact")
+                    .map((evt) => (
                       <div
                         key={evt.id}
-                        className={`impact-item-card ${isImpact ? "item-impact" : "item-intercept"}`}
+                        className="impact-item-card item-impact"
                         onClick={() => {
                           onFlyToCoord(evt.lat, evt.lon);
                           onClose();
                         }}
                       >
                         <div className="impact-item-header">
-                          <span className="impact-icon">{isImpact ? "💥" : "🛡️"}</span>
-                          <strong className="impact-type-label">
-                            {isImpact ? "ПРИЛІТ / ДЕТОНАЦІЯ" : "ЗБИТТЯ ППО"}
-                          </strong>
+                          <span className="impact-icon">💥</span>
+                          <strong className="impact-type-label">ПРИЛІТ / ДЕТОНАЦІЯ</strong>
                           <span className="impact-time">{formatTimeAgo(evt.timestamp)}</span>
                         </div>
                         <div className="impact-item-body">
@@ -710,11 +708,10 @@ export const TacticalMenuModal: React.FC<TacticalMenuModalProps> = ({
                           {evt.details && <div className="impact-details">{evt.details}</div>}
                         </div>
                         <div className="impact-action-hint">
-                          🔍 Натисніть для переходу на карті ({evt.lat.toFixed(2)}°N, {evt.lon.toFixed(2)}°E)
+                          🔍 Перейти до сектору (~{evt.lat.toFixed(2)}°N, ~{evt.lon.toFixed(2)}°E)
                         </div>
                       </div>
-                    );
-                  })}
+                    ))}
                 </div>
               )}
             </div>

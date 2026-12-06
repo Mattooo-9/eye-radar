@@ -76,6 +76,18 @@ export function getPacketEpistemicState(
 }
 
 /**
+ * Map-target gate: a civil-defense siren without a confirmed weapon type is NOT an airborne target.
+ * Such sirens are shown only on the oblast alert layer, never as a target icon on the radar map.
+ */
+export function isConfirmedAirTargetPacket(packet: TrackPacket): boolean {
+  const type = packet[1];
+  const model = String(packet[11] || "");
+  if (type === "unknown") return false;
+  if (UNKNOWN_SIREN_MODEL_RE.test(model)) return false;
+  return true;
+}
+
+/**
  * Independent client-side verification gate: rejects any packet showing signs of
  * fabrication, synthetic simulation, Telegram handle leakage, commercial airliner
  * clutter, out-of-Ukraine bounds, false sub-2.5km OSINT precision, or news contamination.

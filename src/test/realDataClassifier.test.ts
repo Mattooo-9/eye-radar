@@ -12,8 +12,10 @@ import {
 import { filterFreshAlertsComUaStates } from "../server/sources/alertsInUa.js";
 import {
   parseAlertsInUaSitrep,
-  parseEnglishAirForceDirection
+  parseEnglishAirForceDirection,
+  stripRegionPrefix
 } from "../server/sources/alertsSitrepParser.js";
+import { isConfirmedAirTargetPacket } from "../client/lib/uiTruthfulnessGuard.js";
 import { TrackManager } from "../server/core/trackManager.js";
 import { createUnifiedObservation, toObservation } from "../server/domain/unifiedObservation.js";
 import { sourceRegistry } from "../server/sources/SourceRegistry.js";
@@ -562,5 +564,110 @@ NSTR.`;
     expect(track!.uncertaintyRadius).toBeGreaterThanOrEqual(3500);
     expect(track!.model).toBe("Реактивний БпЛА · Златопіль");
     expect(track!.model).not.toBe("Shahed-136");
+  });
+
+  it("matches the real 2026-12-03 11:40 Kyiv alerts.in.ua/llm snapshot 1-to-1 (exact settlements, jet UAVs, headings, no oblast-capital teleport)", () => {
+    const now = Date.parse("2026-12-03T09:40:30.000Z"); // 11:40:30 Kyiv (EET)
+    const md = `# SITREP
+## 4. THREAT ACTIVITY
+
+- **11:39 — attack drones** over m. Vyshhorod (м. Вишгород) — 🛵 The threat of using UAVs
+- **11:38 — attack drones** over m. Kyiv (м. Київ) — 🛵 The threat of using UAVs
+- **11:35 — attack drones** over smt Chabany (смт Чабани) — 🛵 The threat of using UAVs
+- **11:35 — attack drones** over Feodosiivska terytorialna hromada (Феодосіївська територіальна громада) — 🛵 The threat of using UAVs
+- **11:31 — attack drones (1 tracked)** over Mala Divytsia (Мала Дівиця) — 🏍 Chernihiv region: a jet-powered drone heading toward Mala Divytsia from the east
+- **11:31 — attack drones (1 tracked)** over Chernihivska oblast (Чернігівська область) — 🏍 Chernihiv region: a jet-powered drone heading toward Mala Divytsia from the east
+- **11:31 — attack drones** over smt Raukhivka (смт Раухівка) — 🛵 The threat of using UAVs
+- **11:31 — attack drones** over smt Skorokhodove (смт Скороходове) — 🛵 The threat of using UAVs
+- **11:30 — attack drones (1 tracked)** over m. Snovsk (м. Сновськ) — Jet-powered UAV detected from northern Chernihiv Oblast heading toward northern Kyiv Oblast
+- **11:29 — attack drones (1 tracked)** over Dobroslav (Доброслав) — | 🏍 Odesa region: a jet-powered drone toward Pivdenne from the waters of the Black Sea
+
+🏍 Odesa region: a jet-powered drone toward Dobroslav
+- **11:29 — attack drones (1 tracked)** over Odeska oblast (Одеська область) — | 🏍 Odesa region: a jet-powered drone toward Pivdenne from the waters of the Black Sea
+
+🏍 Odesa region: a jet-powered drone toward Dobroslav
+- **11:25 — attack drones (2 tracked)** over Zaporizhzhia (Запоріжжя) — 🛵 Strike drones on Zaporizhzhia from the south
+- **11:23 — attack drones (1 tracked)** over Opishnia (Опішня) — 🏍 Poltava region: jet-powered drones past Zavodske, Opishnya ➡️ in a north-western direction
+- **11:23 — attack drones (1 tracked)** over Zavodske (Заводське) — 🏍 Poltava region: jet-powered drones past Zavodske, Opishnya ➡️ in a north-western direction
+- **11:22 — attack drones** over smt Kushuhum (смт Кушугум) — 🛵 The threat of using UAVs
+
+## 5. INCIDENT REPORTS
+
+- **11:38 — m. Kyiv (м. Київ)** — explosions: ЗМІ повідомляють про вибухи. Будьте обережні
+
+## 6. LAST THREAT MESSAGES (Повітряні сили ЗСУ / War Monitor)
+
+- **11:35** — Повітряні сили ЗСУ, official ([source](https://t.me/kpszsu/101595)): Jet-powered drone (jet UAV) to Kyiv To Vita-Lytovska
+- **11:31** — Повітряні сили ЗСУ, official ([source](https://t.me/kpszsu/101593)): Chernihiv region: a jet-powered drone heading toward Mala Divytsia from the east
+- **11:24** — Повітряні сили ЗСУ, official ([source](https://t.me/kpszsu/101587)): Cherkasy region: jet-powered drone past Vilshana heading toward Kyiv region Kyiv region: jet-powered drone past Bohuslav heading north
+- **11:23** — Повітряні сили ЗСУ, official ([source](https://t.me/kpszsu/101586)): Poltava region: jet-powered drones past Zavodske, Opishnya in a north-western direction
+`;
+
+    const parsed = parseAlertsInUaSitrep(md, now);
+    const byName = new Map(parsed.activeThreats.map((t) => [t.place.nameUk, t]));
+
+    // Oblast summaries excluded; every settlement resolved to its own exact coordinates
+    expect([...byName.keys()].sort()).toEqual(
+      [
+        "Вишгород", "Київ", "Чабани", "Ходосівка", "Мала Дівиця", "Раухівка", "Скороходове",
+        "Сновськ", "Доброслав", "Запоріжжя", "Опішня", "Заводське", "Кушугум"
+      ].sort()
+    );
+    expect(byName.has("Полтава")).toBe(false);
+    expect(byName.has("Черкаси")).toBe(false);
+    expect(byName.has("Одеса")).toBe(false);
+
+    const opishnia = byName.get("Опішня")!;
+    expect(opishnia.place.lat).toBeCloseTo(50.057, 2);
+    expect(opishnia.place.lon).toBeCloseTo(34.614, 2);
+    expect(opishnia.modelUk).toBe("Реактивний БпЛА");
+    expect(opishnia.heading).toBe(315);
+    expect(byName.get("Заводське")!.heading).toBe(315);
+
+    // Multiline continuation preserved: jet drone, heading from the Black Sea (northbound)
+    const dobroslav = byName.get("Доброслав")!;
+    expect(dobroslav.modelUk).toBe("Реактивний БпЛА");
+    expect(dobroslav.heading).toBe(0);
+
+    const malaDivytsia = byName.get("Мала Дівиця")!;
+    expect(malaDivytsia.modelUk).toBe("Реактивний БпЛА");
+    expect(malaDivytsia.heading).toBe(270);
+
+    // "heading toward northern Kyiv Oblast" -> real bearing Snovsk -> Kyiv (south-west), never "north"
+    const snovsk = byName.get("Сновськ")!;
+    expect(snovsk.modelUk).toBe("Реактивний БпЛА");
+    expect(snovsk.heading).toBeGreaterThan(200);
+    expect(snovsk.heading).toBeLessThan(240);
+
+    expect(byName.get("Запоріжжя")!.heading).toBe(0);
+    // Generic UAV threat over Kyiv enriched by the §6 jet-drone dispatch
+    expect(byName.get("Київ")!.modelUk).toBe("Реактивний БпЛА");
+    // Plain threat lines stay generic, with unknown heading (no fabricated vector)
+    expect(byName.get("Кушугум")!.modelUk).toBe("Ударний БпЛА");
+    expect(byName.get("Кушугум")!.heading).toBeUndefined();
+
+    // §6: "Cherkasy region:" header never resolves to Cherkasy city
+    const vilshanaMsg = parsed.airForceMessages.find((m) => m.rawText.includes("Vilshana"))!;
+    expect(vilshanaMsg.place.nameUk).toBe("Вільшана");
+    expect(stripRegionPrefix("Poltava region: jet-powered drones past Zavodske")).toBe("jet-powered drones past Zavodske");
+    expect(parseEnglishAirForceDirection("in a north-western direction")).toBe(315);
+    expect(parseEnglishAirForceDirection("рухається у південно-західному напрямку")).toBe(225);
+  });
+
+  it("never renders unconfirmed civil-defense sirens as airborne map targets", () => {
+    const siren = [
+      "osint-dsns-sumy", "unknown", 50.9, 34.8, 0, 0, Date.now(), 0.55, 6000, "medium", undefined,
+      "Повітряна тривога (тип не підтверджено) · Суми", "ДСНС / ППО"
+    ] as any;
+    const jet = [
+      "osint-sitrep-opishnia", "uav", 50.057, 34.614, 315, 0, Date.now(), 0.88, 3800, "high", undefined,
+      "Реактивний БпЛА · Опішня", "ПС ЗСУ / alerts.in.ua"
+    ] as any;
+    const adsb = [
+      "adsb-NATO08", "aircraft", 49.84, 24.03, 90, 200, Date.now(), 0.95, 200, "low", 9000, "Boeing E-3A Sentry", "NATO08"
+    ] as any;
+    expect(isConfirmedAirTargetPacket(siren)).toBe(false);
+    expect(isConfirmedAirTargetPacket(jet)).toBe(true);
+    expect(isConfirmedAirTargetPacket(adsb)).toBe(true);
   });
 });

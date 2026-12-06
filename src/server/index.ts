@@ -34,6 +34,10 @@ import { resilientPollerManager } from "./core/resilientPoller.js";
 import crypto from "node:crypto";
 import { timeCalibrationService } from "./core/timeCalibration.js";
 import { impactManager } from "./core/impactManager.js";
+import {
+  isCitizenAirDefenseOrMilitaryReport,
+  isProtectedDefenseInfrastructureText
+} from "./domain/opsecGuard.js";
 import { sourceRegistry } from "./sources/SourceRegistry.js";
 import { earthObservationService } from "./sources/earthObservation.js";
 import { backendAiEngine } from "./core/backendAiEngine.js";
@@ -1220,30 +1224,16 @@ const server = createServer(async (req, res) => {
     try {
       const pool = getPool();
       let row: any = null;
-      if (pool) {
-        if (!isNaN(chatId) && chatId > 0) {
-          const resDb = await query(
-            `SELECT chat_id as "chatId", lat, lon, city_name as "cityName", radius_km as "radiusKm",
-                    enabled, sound_enabled as "soundEnabled", last_alert_state as "lastAlertState",
-                    last_notified as "lastNotified", updated_at as "updatedAt"
-             FROM user_preferences WHERE chat_id = $1`,
-            [chatId]
-          );
-          if (resDb.rows.length > 0) {
-            row = resDb.rows[0];
-          }
-        }
-        if (!row) {
-          // Fallback to most recently updated user preference in Neon
-          const resDb = await query(
-            `SELECT chat_id as "chatId", lat, lon, city_name as "cityName", radius_km as "radiusKm",
-                    enabled, sound_enabled as "soundEnabled", last_alert_state as "lastAlertState",
-                    last_notified as "lastNotified", updated_at as "updatedAt"
-             FROM user_preferences ORDER BY updated_at DESC LIMIT 1`
-          );
-          if (resDb.rows.length > 0) {
-            row = resDb.rows[0];
-          }
+      if (pool && !isNaN(chatId) && chatId > 0) {
+        const resDb = await query(
+          `SELECT chat_id as "chatId", lat, lon, city_name as "cityName", radius_km as "radiusKm",
+                  enabled, sound_enabled as "soundEnabled", last_alert_state as "lastAlertState",
+                  last_notified as "lastNotified", updated_at as "updatedAt"
+           FROM user_preferences WHERE chat_id = $1`,
+          [chatId]
+        );
+        if (resDb.rows.length > 0) {
+          row = resDb.rows[0];
         }
       }
 
@@ -1451,6 +1441,18 @@ const server = createServer(async (req, res) => {
       }
       const { lat, lon, type: reportType, direction, comment: safeComment } = result.data;
 
+      // OPSEC guard: strictly reject reports of Ukrainian air-defense (ППО), mobile fire groups, military radars, or military infrastructure
+      if (
+        isCitizenAirDefenseOrMilitaryReport(reportType, safeComment) ||
+        isProtectedDefenseInfrastructureText(safeComment)
+      ) {
+        json(res, 403, {
+          ok: false,
+          error: "Публікація координат роботи ППО, радарів та військових об'єктів суворо заборонена."
+        });
+        return;
+      }
+
       let headingDeg: number | undefined;
       switch (direction) {
         case "N": headingDeg = 0; break;
@@ -1498,15 +1500,6 @@ const server = createServer(async (req, res) => {
       };
 
       const lowerComment = safeComment.toLowerCase();
-      const isIntercept =
-        reportType.includes("air_defense") ||
-        reportType.includes("intercept") ||
-        lowerComment.includes("збито") ||
-        lowerComment.includes("збили") ||
-        lowerComment.includes("ппо") ||
-        lowerComment.includes("перехоп") ||
-        lowerComment.includes("мінус");
-
       const isImpact =
         reportType.includes("explosion") ||
         reportType.includes("impact") ||
@@ -1516,18 +1509,7 @@ const server = createServer(async (req, res) => {
         lowerComment.includes("детонація") ||
         lowerComment.includes("пожежа");
 
-      if (isIntercept) {
-        impactManager.createAndRecord(
-          "intercept",
-          lat,
-          lon,
-          isMunition ? "Повітряна ціль (непідтверджено)" : "БпЛА (непідтверджено)",
-          isMunition ? "munition" : "uav",
-          "За повідомленням очевидця",
-          safeComment || "Повідомлення очевидця про роботу ППО (потребує підтвердження)"
-        );
-        hub.broadcastImpacts(impactManager.getRecentEvents());
-      } else if (isImpact) {
+      if (isImpact) {
         impactManager.createAndRecord(
           "impact",
           lat,
@@ -1537,7 +1519,7 @@ const server = createServer(async (req, res) => {
           "За повідомленням очевидця",
           safeComment || "Повідомлення очевидця про вибух на місцевості (потребує підтвердження)"
         );
-        hub.broadcastImpacts(impactManager.getRecentEvents());
+        hub.broadcastImpacts(impactManager.getPublicEvents());
       }
 
       ingestBatch([observation], hub);
@@ -1554,7 +1536,7 @@ const server = createServer(async (req, res) => {
   }
 
   if (req.method === "GET" && url.pathname === "/api/impacts") {
-    const events = impactManager.getRecentEvents();
+    const events = impactManager.getPublicEvents();
     json(res, 200, {
       count: events.length,
       events
@@ -1722,9 +1704,10 @@ startIsolatedPoller("public.osint", 10_000, 150, async () => {
       trackManager.ingest(toObservation(uo), ingestNow);
     }
     for (const evt of publicOsintSource.drainImpactEvents()) {
+      if (evt.type !== "impact") continue;
       impactManager.recordEvent({
         id: evt.id,
-        type: evt.type,
+        type: "impact",
         lat: Number(evt.lat.toFixed(5)),
         lon: Number(evt.lon.toFixed(5)),
         timestamp: evt.timestamp,
@@ -1918,7 +1901,7 @@ setInterval(() => {
   productionObservability.recordTracksSent(tracksToBroadcast.length);
 
   if (currentCycle % 3 === 0) {
-    hub.broadcastImpacts(impactManager.getRecentEvents());
+    hub.broadcastImpacts(impactManager.getPublicEvents());
     hub.broadcastUncertaintyEvents(uncertaintyEventManager.getActiveEvents(now));
   }
 
