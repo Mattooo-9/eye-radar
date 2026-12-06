@@ -70,6 +70,8 @@ describe('MessageDeletionService (6-hour Auto-Deletion Queue)', () => {
     const res = await service.processPendingDeletions(mockTelegram);
     expect(res.errors).toBe(1);
     expect(attempts).toBe(1);
+    expect(service.getJob(chatId, messageId)?.lastError).toBe("telegram_deletion_unconfirmed");
+    expect(service.getJob(chatId, messageId)?.lastError).not.toContain("Network timeout");
     if (existsSync(testPath)) unlinkSync(testPath);
   });
 
@@ -96,6 +98,7 @@ describe('MessageDeletionService (6-hour Auto-Deletion Queue)', () => {
     const job = service2.getJob(555000, 9001);
     expect(job?.status).toBe('pending');
     expect(job?.retryCount).toBe(0);
+    expect(job?.lastError).toBe("telegram_rate_limited");
     expect(job?.deleteAt).toBeGreaterThanOrEqual(now + 12_000);
     if (existsSync(testPath)) unlinkSync(testPath);
   });
