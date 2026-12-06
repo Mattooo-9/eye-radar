@@ -550,9 +550,15 @@ export class TrackManager {
         measuredLat: observation.lat,
         measuredLon: observation.lon,
         measuredHeading: isTextReport
-          ? (obsEvidenceList.includes("explicit_air_force_heading") ? observation.heading : undefined)
+          ? (obsEvidenceList.includes("explicit_air_force_heading") || obsEvidenceList.includes("corridor_sequence_verified")
+              ? observation.heading
+              : undefined)
           : observation.heading,
-        measuredHistory: [[observation.lat, observation.lon, observation.timestamp]],
+        measuredHistory:
+          Array.isArray((observation.meta as any)?.trailHistory) &&
+          ((observation.meta as any).trailHistory as unknown[]).length >= 2
+            ? (((observation.meta as any).trailHistory as Array<[number, number, number]>).slice(-5))
+            : [[observation.lat, observation.lon, observation.timestamp]],
         evidence: classification.evidence,
         evidenceFamilies: [sourceFamily],
         propulsion: classification.propulsion,
@@ -726,10 +732,21 @@ export class TrackManager {
         ? "CONFIRMED"
         : ((sourceFamily === "acoustic" || sourceFamily === "manual") && !isMultiFamily ? "TENTATIVE" : (previous.lifecycle || "CONFIRMED"));
 
-    // Update measured history ring buffer (keep last 5 measured points)
-    const updatedHistory = previous.measuredHistory ? [...previous.measuredHistory] : [];
-    updatedHistory.push([observation.lat, observation.lon, observation.timestamp]);
-    if (updatedHistory.length > 5) updatedHistory.shift();
+    // Update measured history ring buffer (keep last 5 measured points; prefer verified corridor trail when provided)
+    const obsMetaTrail = Array.isArray((observation.meta as any)?.trailHistory)
+      ? ((observation.meta as any).trailHistory as Array<[number, number, number]>)
+      : undefined;
+    let updatedHistory: Array<[number, number, number]>;
+    if (obsMetaTrail && obsMetaTrail.length >= 2) {
+      updatedHistory = obsMetaTrail.slice(-5);
+    } else {
+      updatedHistory = previous.measuredHistory ? [...previous.measuredHistory] : [];
+      const lastPt = updatedHistory[updatedHistory.length - 1];
+      if (!lastPt || Math.abs(lastPt[0] - observation.lat) > 0.0001 || Math.abs(lastPt[1] - observation.lon) > 0.0001) {
+        updatedHistory.push([observation.lat, observation.lon, observation.timestamp]);
+        if (updatedHistory.length > 5) updatedHistory.shift();
+      }
+    }
 
     // Update provenance chain ring buffer (keep last 8 entries)
     const updatedProvenance = previous.provenanceChain ? [provenanceEntry, ...previous.provenanceChain] : [provenanceEntry];
@@ -767,7 +784,9 @@ export class TrackManager {
       measuredLat: observation.lat,
       measuredLon: observation.lon,
       measuredHeading: isTextReportUpdate
-        ? (obsEvTokens.includes("explicit_air_force_heading") ? observation.heading : undefined)
+        ? (obsEvTokens.includes("explicit_air_force_heading") || obsEvTokens.includes("corridor_sequence_verified")
+            ? observation.heading
+            : undefined)
         : (observation.heading ?? previous.measuredHeading),
       measuredHistory: updatedHistory,
       evidence: classification.evidence,
@@ -934,21 +953,32 @@ export class TrackManager {
   toPackets(includeSynthetic = true): CompactTrackPacket[] {
     return this.snapshot(includeSynthetic)
       .filter((track) => track.lifecycle !== "TENTATIVE" || track.confidence >= 0.20)
-      .map((track) => [
-        track.id,
-        track.type,
-        Math.round(track.lat * 1_000_000) / 1_000_000,
-        Math.round(track.lon * 1_000_000) / 1_000_000,
-        Math.round(track.heading * 100) / 100,
-        Math.round(track.speed * 100) / 100,
-        track.timestamp,
-        track.confidence,
-        track.uncertaintyRadius,
-        track.threatLevel,
-        track.altitude,
-        track.model,
-        track.callsign
-      ]);
+      .map((track) => {
+        const isTextual =
+          track.dataCategory === "osint_message" ||
+          track.evidenceFamilies?.includes("osint") ||
+          track.evidenceFamilies?.includes("manual");
+        const packetHeading = isTextual
+          ? (typeof track.measuredHeading === "number" && Number.isFinite(track.measuredHeading)
+              ? Math.round(track.measuredHeading * 100) / 100
+              : -1)
+          : Math.round(track.heading * 100) / 100;
+        return [
+          track.id,
+          track.type,
+          Math.round(track.lat * 1_000_000) / 1_000_000,
+          Math.round(track.lon * 1_000_000) / 1_000_000,
+          packetHeading,
+          Math.round(track.speed * 100) / 100,
+          track.timestamp,
+          track.confidence,
+          track.uncertaintyRadius,
+          track.threatLevel,
+          track.altitude,
+          track.model,
+          track.callsign
+        ];
+      });
   }
 
   /**

@@ -69,7 +69,11 @@ export const LiveThreatDrawer: React.FC<LiveThreatDrawerProps> = ({
         const isSensor = dataCategory === "sensor_observation";
         const speedKmh = isSensor && speed > 0 ? Math.round(speed * 3.6) : null;
         const altM = isSensor && typeof altitude === "number" && altitude > 0 ? Math.round(altitude) : null;
-        const hasVector = speed > 0;
+        const hasVector =
+          typeof heading === "number" &&
+          Number.isFinite(heading) &&
+          heading >= 0 &&
+          (isSensor ? speed > 0 : true);
         const landmark = findNearestLandmark(lat, lon);
         const shortPlace = landmark.replace(/^~?\d+\s*км\s+[^\s]+\s+(від\s+)?/i, "").split("(")[0].trim();
 
@@ -84,7 +88,7 @@ export const LiveThreatDrawer: React.FC<LiveThreatDrawerProps> = ({
           dataCategory,
           epistemicState,
           isSensor,
-          heading: Math.round(heading || 0),
+          heading: hasVector ? Math.round(((heading % 360) + 360) % 360) : -1,
           hasVector,
           speedKmh,
           altM,
@@ -145,7 +149,7 @@ export const LiveThreatDrawer: React.FC<LiveThreatDrawerProps> = ({
             {item.isSensor && item.speedKmh !== null
               ? `${compassArrow(item.heading)} ${item.speedKmh} км/год${item.altM ? ` · ${item.altM} м` : ""}`
               : item.hasVector
-              ? `${compassArrow(item.heading)} ${item.uncertaintyStr || "±6 км"}`
+              ? `${compassArrow(item.heading)} ${item.heading}° · ${item.uncertaintyStr || "±4 км"}`
               : item.uncertaintyStr || "Район"}
           </span>
         </div>

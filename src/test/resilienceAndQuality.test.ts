@@ -2,10 +2,20 @@ import crypto from "node:crypto";
 import { describe, expect, it } from "vitest";
 import {
   computeNoisyOrReliability,
+  correlateCorridorSequence,
   deduplicateBulletins,
   evaluateMessageQuality,
-  resolveContradictions
+  resolveContradictions,
+  validatePublicWarningAuthenticity
 } from "../server/core/dataQualityEngine.js";
+import { parseAlertsInUaSitrep } from "../server/sources/alertsSitrepParser.js";
+import {
+  decodeBinaryTracks,
+  encodeBinaryDelta,
+  encodeBinarySnapshot,
+  UNKNOWN_HEADING_SENTINEL
+} from "../common/binaryCodec.js";
+import type { CompactTrackPacket } from "../server/domain/types.js";
 import { ResilientPollerManager } from "../server/core/resilientPoller.js";
 import {
   PrivateIntelConnector,
@@ -253,5 +263,198 @@ describe("PrivateIntelConnector — Honest Unconfigured State, Auth Signature & 
     expect(accepted[0].altitude).toBe(420);
     expect(accepted[0].evidence).toContain("private_authenticated_intel");
     expect(connector.isConfigured()).toBe(true);
+  });
+});
+
+describe("Syndication De-Inflation, 5-Axis Warning Authenticity, Corridor Continuity & Unknown-Heading Codec", () => {
+  it("prevents copy/repost reliability inflation when multiple media outlets syndicate the same primary Air Force post", () => {
+    const now = Date.now();
+    const singlePrimary = evaluateMessageQuality({
+      channel: "gov:Повітряні сили ЗСУ",
+      text: "ПС ЗСУ: ударний БпЛА курсом на Полтаву з півночі",
+      publishedAt: now - 3 * 60_000,
+      now,
+      lat: 49.59,
+      lon: 34.55,
+      hasExplicitClass: true,
+      hasExplicitDirection: true
+    });
+
+    const fiveMediaCopies = evaluateMessageQuality({
+      channel: "web:УНІАН",
+      corroboratingChannels: ["web:ТСН", "web:РБК-Україна", "web:NV.ua", "web:24 Канал"],
+      corroboratingTexts: [
+        "Повітряні сили ЗСУ повідомили про ударний БпЛА курсом на Полтаву з півночі",
+        "У Повітряних силах повідомили: ударний БпЛА курсом на Полтаву з півночі",
+        "ПС ЗСУ повідомили про ударний БпЛА курсом на Полтаву з півночі України"
+      ],
+      text: "Повітряні сили ЗСУ повідомили про ударний БпЛА курсом на Полтаву з півночі",
+      publishedAt: now - 3 * 60_000,
+      now,
+      lat: 49.59,
+      lon: 34.55,
+      hasExplicitClass: true,
+      hasExplicitDirection: true
+    });
+
+    // 5 copies quoting the same primary Air Force bulletin have ONLY 1 independent origin and do NOT outrank or inflate above primary!
+    expect(fiveMediaCopies.independentOriginsCount).toBe(1);
+    expect(fiveMediaCopies.isSyndicatedCopy).toBe(true);
+    expect(fiveMediaCopies.reliability).toBeLessThanOrEqual(singlePrimary.reliability);
+  });
+
+  it("enforces mandatory 5-axis public warning authenticity (rejects synthetic, Telegram, OPSEC, future-skew, stale, and aftermath)", () => {
+    const now = Date.now();
+    expect(
+      validatePublicWarningAuthenticity({
+        channel: "gov:Повітряні сили ЗСУ",
+        text: "simulation drill Shahed",
+        publishedAt: now - 60_000,
+        now,
+        hasExplicitClass: true,
+        isSynthetic: true
+      }).valid
+    ).toBe(false);
+
+    expect(
+      validatePublicWarningAuthenticity({
+        channel: "@some_tg_channel",
+        text: "БпЛА курсом на Суми",
+        publishedAt: now - 60_000,
+        now,
+        hasExplicitClass: true
+      }).rejectedReason
+    ).toBe("telegram_scraping_disallowed");
+
+    expect(
+      validatePublicWarningAuthenticity({
+        channel: "web:Новини",
+        text: "Позиції ППО та військовий радар біля міста",
+        publishedAt: now - 60_000,
+        now,
+        hasExplicitClass: true
+      }).rejectedReason
+    ).toBe("protected_defense_infrastructure");
+
+    expect(
+      validatePublicWarningAuthenticity({
+        channel: "gov:Повітряні сили ЗСУ",
+        text: "БпЛА курсом на Чернігів",
+        publishedAt: now + 10 * 60_000,
+        now,
+        hasExplicitClass: true
+      }).rejectedReason
+    ).toBe("future_timestamp_anomaly");
+
+    const validAirForce = validatePublicWarningAuthenticity({
+      channel: "gov:Повітряні сили ЗСУ / alerts.in.ua",
+      text: "A jet-powered drone passed Dymer heading toward Kyiv",
+      publishedAt: now - 4 * 60_000,
+      now,
+      lat: 50.78,
+      lon: 30.30,
+      targetType: "uav",
+      hasExplicitClass: true,
+      hasExplicitDirection: true
+    });
+    expect(validAirForce.valid).toBe(true);
+  });
+
+  it("links consecutive sightings (Yahotyn -> Pereiaslav) into a verified corridor trail and supersedes upstream ghost", () => {
+    const t0 = Date.parse("2026-12-06T16:29:00Z");
+    const t1 = Date.parse("2026-12-06T16:50:00Z");
+    const corridor = correlateCorridorSequence([
+      {
+        id: "sitrep-yahotyn",
+        publishedAt: t0,
+        lat: 50.257,
+        lon: 31.764,
+        trackType: "uav",
+        isJet: false,
+        heading: 215
+      },
+      {
+        id: "sitrep-pereiaslav",
+        publishedAt: t1,
+        lat: 50.073,
+        lon: 31.445,
+        trackType: "uav",
+        isJet: false,
+        heading: undefined
+      }
+    ]);
+
+    expect(corridor.supersededIds.has("sitrep-yahotyn")).toBe(true);
+    expect(corridor.supersededIds.has("sitrep-pereiaslav")).toBe(false);
+    const trail = corridor.trailById.get("sitrep-pereiaslav");
+    expect(trail).toBeDefined();
+    expect(trail?.length).toBe(2);
+    const derivedHeading = corridor.derivedHeadingById.get("sitrep-pereiaslav");
+    expect(derivedHeading).toBeGreaterThan(210);
+    expect(derivedHeading).toBeLessThan(245);
+  });
+
+  it("suppresses origin+destination clone on 'passed Dymer heading toward Kyiv', guards multi-destination Zlatopil, and flags generic sirens", () => {
+    const now = Date.parse("2026-12-06T16:57:00Z");
+    const sampleSitrep = [
+      "## 4. THREAT ACTIVITY",
+      "### Active local threats",
+      "- **18:45** (+02:00) over Dymer (Vyshhorodskyi district, Kyiv oblast) (1 tracked) — 🛵 A jet-powered drone passed Dymer heading toward Kyiv.",
+      "- **18:45** (+02:00) over m. Kyiv (1 tracked) — 🛵 A jet-powered drone passed Dymer heading toward Kyiv.",
+      "- **18:49** (+02:00) over Zlatopil (Lozivskyi district, Kharkiv oblast) (1 tracked) — 🛵 Kharkiv region: Strike drones toward Balakliia and toward Zlatopil.",
+      "- **18:52** (+02:00) over Chorne more — 🛵 A UAV in the Black Sea heading toward Pivdenne from the sea.",
+      "- **18:30** (+02:00) over Ovruch (Korostenskyi district, Zhytomyr oblast) — 🛵 The threat of using UAVs.",
+      "## 6. LAST THREAT MESSAGES"
+    ].join("\n");
+
+    const parsed = parseAlertsInUaSitrep(sampleSitrep, now);
+    const dymer = parsed.activeThreats.find((t) => t.place.nameUk === "Димер");
+    const kyivClone = parsed.activeThreats.find((t) => t.place.nameUk === "Київ");
+    expect(dymer).toBeDefined();
+    expect(dymer?.isTrackedTarget).toBe(true);
+    expect(dymer?.destinationPlace?.nameUk).toBe("Київ");
+    expect(dymer?.heading).toBeGreaterThan(145);
+    expect(dymer?.heading).toBeLessThan(170);
+    // Destination-only duplicate row on Kyiv MUST be suppressed!
+    expect(kyivClone).toBeUndefined();
+
+    // Multi-destination note on Zlatopil must NOT invent a backward Eastbound 80° bearing to Balakliia!
+    const zlatopil = parsed.activeThreats.find((t) => t.place.nameUk === "Златопіль");
+    expect(zlatopil).toBeDefined();
+    expect(zlatopil?.isTrackedTarget).toBe(true);
+    expect(zlatopil?.heading).toBeUndefined();
+
+    // Sea approach resolves to coastal Pivdenne with 0° Northbound heading!
+    const pivdenne = parsed.activeThreats.find((t) => t.place.nameUk === "Південне");
+    expect(pivdenne).toBeDefined();
+    expect(pivdenne?.isTrackedTarget).toBe(true);
+    expect(pivdenne?.heading).toBe(0);
+
+    // Boilerplate district UAV siren without (N tracked) is marked isTrackedTarget = false!
+    const ovruch = parsed.activeThreats.find((t) => t.place.nameUk === "Овруч");
+    expect(ovruch).toBeDefined();
+    expect(ovruch?.isTrackedTarget).toBe(false);
+  });
+
+  it("binary codec preserves BOTH unknown heading (-1 / 0xFFFF) and true due-North heading (0.0°)", () => {
+    const now = Date.now();
+    const packets: CompactTrackPacket[] = [
+      ["osint-sitrep-zlatopil", "uav", 49.38, 36.22, UNKNOWN_HEADING_SENTINEL, 0, now, 0.88, 3800, "high", 0, "БпЛА · Златопіль", "ПС ЗСУ"],
+      ["osint-sitrep-pivdenne", "uav", 46.62, 31.10, 0, 0, now, 0.88, 3800, "high", 0, "БпЛА · Південне", "ПС ЗСУ"]
+    ];
+    const snapBuf = encodeBinarySnapshot(packets, 1, now);
+    const decodedSnap = decodeBinaryTracks(snapBuf);
+    expect(decodedSnap.tracks[0][4]).toBe(-1);
+    expect(decodedSnap.tracks[1][4]).toBe(0);
+
+    const prevMap = new Map<string, CompactTrackPacket>(packets.map((p) => [p[0], p]));
+    const updated: CompactTrackPacket[] = [
+      ["osint-sitrep-zlatopil", "uav", 49.38, 36.22, 265.5, 0, now + 1000, 0.9, 3800, "high", 0, "БпЛА · Златопіль", "ПС ЗСУ"],
+      ["osint-sitrep-pivdenne", "uav", 46.62, 31.10, UNKNOWN_HEADING_SENTINEL, 0, now + 1000, 0.9, 3800, "high", 0, "БпЛА · Південне", "ПС ЗСУ"]
+    ];
+    const deltaBuf = encodeBinaryDelta(updated, [], 2, now + 1000, prevMap);
+    const decodedDelta = decodeBinaryTracks(deltaBuf, prevMap);
+    expect(decodedDelta.tracks[0][4]).toBeCloseTo(265.5, 1);
+    expect(decodedDelta.tracks[1][4]).toBe(-1);
   });
 });

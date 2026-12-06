@@ -141,11 +141,17 @@ export const TargetCard = ({
     : liveDiag?.measuredAltitude ?? null;
   const altSummary = getAltitudeAnalysis(actualAltM);
 
+  const resolvedHeading =
+    typeof liveDiag?.measuredHeading === "number" && Number.isFinite(liveDiag.measuredHeading)
+      ? liveDiag.measuredHeading
+      : typeof heading === "number" && Number.isFinite(heading) && heading >= 0
+      ? heading
+      : undefined;
   const hasKnownHeading = isSensor
-    ? (Number.isFinite(heading) && speed > 0) || liveDiag?.measuredHeading !== undefined
-    : liveDiag?.measuredHeading !== undefined || (Number.isFinite(heading) && heading !== 0 && speed > 0);
+    ? typeof resolvedHeading === "number" && (speed > 0 || liveDiag?.measuredHeading !== undefined)
+    : typeof resolvedHeading === "number";
   const headingDesc = getHeadingVectorDescription(
-    liveDiag?.measuredHeading ?? heading,
+    resolvedHeading ?? 0,
     hasKnownHeading
   );
 

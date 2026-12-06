@@ -35,9 +35,12 @@ interface TargetApiResponse {
   tracks?: Array<{
     id: string;
     type: any;
+    dataCategory?: string;
     lat: number;
     lon: number;
     heading: number;
+    measuredHeading?: number;
+    measuredHistory?: Array<[number, number, number]>;
     speed: number;
     timestamp: number;
     confidence?: number;
@@ -242,22 +245,44 @@ export const useWsRadar = (
         try {
           const data = (await targetsOutcome.value.json()) as TargetApiResponse;
           if (Array.isArray(data.tracks)) {
-            const converted: TrackPacket[] = data.tracks.map((t) => [
-              t.id,
-              t.type,
-              t.lat,
-              t.lon,
-              t.heading,
-              t.speed,
-              t.timestamp,
-              t.confidence,
-              t.uncertaintyRadius,
-              t.threatLevel as ThreatLevel | undefined,
-              t.altitude,
-              t.model,
-              t.callsign
-            ]);
+            const converted: TrackPacket[] = data.tracks.map((t) => {
+              const isTextual =
+                t.dataCategory === "osint_message" ||
+                t.dataCategory === "unverified_report" ||
+                t.id.startsWith("osint-") ||
+                t.id.startsWith("citizen-");
+              const resolvedHeading = isTextual
+                ? (typeof t.measuredHeading === "number" && Number.isFinite(t.measuredHeading)
+                    ? t.measuredHeading
+                    : typeof t.heading === "number" && t.heading >= 0
+                    ? t.heading
+                    : -1)
+                : t.heading;
+              return [
+                t.id,
+                t.type,
+                t.lat,
+                t.lon,
+                resolvedHeading,
+                t.speed,
+                t.timestamp,
+                t.confidence,
+                t.uncertaintyRadius,
+                t.threatLevel as ThreatLevel | undefined,
+                t.altitude,
+                t.model,
+                t.callsign
+              ];
+            });
             trackStore.replaceSnapshot(converted);
+            for (const t of data.tracks) {
+              if (Array.isArray(t.measuredHistory) && t.measuredHistory.length >= 2) {
+                trackStore.seedTrail(
+                  t.id,
+                  t.measuredHistory.map(([hLat, hLon]) => [hLat, hLon] as [number, number])
+                );
+              }
+            }
             throttledSetPackets(converted, true);
             try {
               sessionStorage.setItem("eye-radar-tracks-v1", JSON.stringify({ ts: Date.now(), tracks: converted }));

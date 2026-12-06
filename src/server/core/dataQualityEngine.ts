@@ -1,21 +1,19 @@
 // src/server/core/dataQualityEngine.ts
-// Mathematical Data Quality Scoring, Spatio-Temporal/Semantic Deduplication & Contradiction Resolution Engine.
+// Mathematical Data Quality Scoring, Source-Lineage Independence, Spatio-Temporal/Semantic Deduplication,
+// Contradiction/Anomaly Detection & Corridor Sequence Correlation Engine.
 //
-// Evaluates every public bulletin, civil-defense siren, and private intelligence record across
-// 4 orthogonal mathematical dimensions in [0.00, 1.00]:
-//   R (Reliability)  = Noisy-OR fusion across distinct independent source tiers: 1 - Π(1 - r_i)
-//   F (Freshness)    = Exponential time decay exp(-λ * Δt_min) calibrated per source family
-//   C (Completeness) = Weighted ratio of genuinely present factual fields (NEVER fabricates missing fields)
-//   P (Provenance)   = Origin authority & timestamp verifiability score
-//   Q (Composite)    = 0.35*R + 0.25*F + 0.20*C + 0.20*P
-//
-// Also performs:
-// - Semantic Jaccard + spatio-temporal deduplication (merges duplicate dispatches cleanly)
-// - Explicit contradiction resolution (all-clear supersedes stale threat; class conflicts resolved via
-//   quality-weighted voting with Shannon disagreement entropy penalty)
+// Evaluates every public bulletin, civil-defense siren, and sensor/intel record across
+// 5 mandatory verification axes:
+//   1. Authenticity  — non-synthetic, active in-flight threat (rejects aftermath, Red Cross, commentary, OPSEC leaks)
+//   2. Provenance    — verifiable authority & timestamp (zero @-Telegram scraping)
+//   3. Freshness     — exponential decay F = exp(-λ * Δt_min), rejects stale or future-skewed timestamps
+//   4. Completeness  — weighted ratio C of genuinely present factual fields (NEVER fabricates missing fields)
+//   5. Independence  — lineage-grouped Noisy-OR R = 1 - Π_{g ∈ Origins}(1 - max_{i ∈ g} r_i),
+//                      so syndicated copies / mirror reposts of the same primary message NEVER inflate reliability!
 
 import { haversineMeters } from "../domain/geo.js";
 import type { TrackType } from "../domain/types.js";
+import { isProtectedDefenseInfrastructureText } from "../domain/opsecGuard.js";
 
 export type FactStatus = "confirmed_fact" | "corroborated_bulletin" | "unconfirmed_alert";
 
@@ -27,6 +25,9 @@ export interface DataQualityBreakdown {
   qualityScore: number;
   factStatus: FactStatus;
   distinctSourcesCount: number;
+  independentOriginsCount: number;
+  isSyndicatedCopy: boolean;
+  anomalies: string[];
   contradictionEntropy: number;
   contradictionResolved?: string;
 }
@@ -45,7 +46,87 @@ export interface QualityInputRecord {
   hasMeasuredKinematics?: boolean;
   isOfficialSiren?: boolean;
   corroboratingChannels?: string[];
+  corroboratingTexts?: string[];
   isAllClear?: boolean;
+}
+
+export interface PublicWarningValidationResult {
+  valid: boolean;
+  rejectedReason?:
+    | "synthetic_or_simulation"
+    | "telegram_scraping_disallowed"
+    | "protected_defense_infrastructure"
+    | "missing_provenance_or_timestamp"
+    | "future_timestamp_anomaly"
+    | "stale_warning"
+    | "aftermath_or_non_threat_news";
+  quality: DataQualityBreakdown;
+}
+
+const AFTERMATH_OR_NON_THREAT_RE =
+  /учх|червон[а-яіїєґ']*\s+хрест|постраждал|загибл|поранен|пошкоджен|зруйнован|посол|криволап|гордість|бібліотек|відреагував|розкрив\s+мету|наслідк[иів]|через\s+російську\s+атаку|внаслідок\s+(?:атаки|удару)/i;
+
+const STAND_DOWN_OR_LIFTED_RE =
+  /відбій\s+(?:повітрян|тривог|загроз)|загроз[уа]\s+(?:скасовано|мину[лв]а)|has\s+been\s+lifted|threat\s+.*?\blifted\b|no\s+further\s+sightings|all\s+clear/i;
+
+/**
+ * Extracts a cited primary authority when secondary media/aggregators repost the same official statement
+ * (e.g. 5 news outlets quoting "ПС ЗСУ" / "Повітряні сили").
+ */
+export function extractCitedPrimaryOrigin(text?: string | null): string | null {
+  if (!text) return null;
+  const t = text.toLowerCase();
+  if (/повітрян[іи]\s+сил|пс\s+зсу|\bkpszsu\b|air\s+force/i.test(t)) {
+    return "origin:air_force_ps_zsu";
+  }
+  if (/дснс|державн[а-яіїєґ']*\s+служб[а-яіїєґ']*\s+з\s+надзвичайн/i.test(t)) {
+    return "origin:dsns";
+  }
+  if (/\bова\b|\bмва\b|військов[а-яіїєґ']*\s+адміністраці/i.test(t)) {
+    return "origin:regional_ova";
+  }
+  return null;
+}
+
+/**
+ * Maps a channel + optional message text to its canonical independent origin lineage group.
+ * Downstream mirrors of the same system (e.g. siren.pp.ua + ubilling + vadimklimenko, or adsb.fi + adsb.lol)
+ * share a single lineage key so copying/mirroring NEVER inflates Noisy-OR reliability.
+ */
+export function getSourceLineageGroup(channel: string, citedOrigin?: string | null): string {
+  const c = (channel || "").trim().toLowerCase();
+  if (!c) return "origin:unknown";
+  if (
+    c.includes("ukrainealarm") ||
+    c.includes("siren.pp.ua") ||
+    c.includes("ubilling") ||
+    c.includes("vadimklimenko") ||
+    c.includes("alerts.com.ua") ||
+    c.includes("тривоги районів") ||
+    c.includes("резервний канал")
+  ) {
+    return "origin:civil_defense_siren";
+  }
+  if (c.includes("пс зсу") || c.includes("повітряні сили") || c.includes("alerts.in.ua")) {
+    return "origin:air_force_ps_zsu";
+  }
+  if (c.includes("adsb") || c.includes("airplanes.live") || c.includes("opensky")) {
+    return "origin:adsb_transponder";
+  }
+  if (c.includes("firms") || c.includes("viirs")) {
+    return "origin:nasa_firms";
+  }
+  if (c.includes("manual") || c.includes("citizen")) {
+    return "origin:eyewitness";
+  }
+  if (c.startsWith("private:") || c.includes("private.intel")) {
+    return `origin:${c}`;
+  }
+  // Secondary media outlet quoting a primary authority collapses into that primary authority's lineage
+  if (citedOrigin && c.startsWith("web:")) {
+    return citedOrigin;
+  }
+  return `channel:${c}`;
 }
 
 /**
@@ -53,15 +134,14 @@ export interface QualityInputRecord {
  */
 export function getChannelBaseReliability(channel: string): number {
   const c = (channel || "").toLowerCase();
-  // Tier 0: Authorized private / closed intelligence or direct radar/ISR feeds
   if (c.startsWith("private:") || c.includes("private.intel") || c.includes("ground.radar") || c.includes("sdr")) {
     return 0.94;
   }
-  // Tier 1: Official state / military / civil defense APIs & state news agencies
   if (
     c.includes("ukrainealarm") ||
     c.includes("дснс") ||
     c.includes("пс зсу") ||
+    c.includes("повітряні сили") ||
     c.includes("alerts.in.ua") ||
     c.includes("арміяinform") ||
     c.includes("укрінформ") ||
@@ -71,21 +151,19 @@ export function getChannelBaseReliability(channel: string): number {
   ) {
     return 0.84;
   }
-  // Tier 2: Fast verified Ukrainian operational breaking wires
   if (
     c.includes("рбк") ||
     c.includes("правда") ||
     c.includes("уніан") ||
     c.includes("тсн") ||
-    c.includes("свобода")
+    c.includes("свобода") ||
+    c.includes("дзеркало тижня")
   ) {
     return 0.72;
   }
-  // Tier 3: Other verified public Ukrainian media
   if (c.startsWith("web:") || c.startsWith("gov:")) {
     return 0.62;
   }
-  // Tier 4: Unverified eyewitness / manual spotter
   if (c.includes("manual") || c.includes("citizen")) {
     return 0.38;
   }
@@ -93,36 +171,85 @@ export function getChannelBaseReliability(channel: string): number {
 }
 
 /**
- * Noisy-OR reliability fusion across distinct independent channels:
- *   R = 1 - Π_{i=1..k} (1 - r_i)
+ * Lineage-aware Noisy-OR reliability fusion:
+ *   R = 1 - Π_{g ∈ IndependentOrigins} (1 - max_{i ∈ g} r_i)
+ * Multiple mirrors or syndicated reposts within the same origin lineage group take max(r_i)
+ * instead of multiplying, preventing copy/repost reliability inflation.
  * Capped at 0.97 so certainty never reaches an unphysical 100%.
  */
-export function computeNoisyOrReliability(channels: string[]): { reliability: number; distinctCount: number } {
+export function computeNoisyOrReliability(
+  channels: string[],
+  opts?: { citedOrigin?: string | null; collapseIdenticalWebCopies?: boolean }
+): { reliability: number; distinctCount: number; independentOriginsCount: number } {
   const unique = Array.from(new Set(channels.map((c) => c.trim().toLowerCase()).filter(Boolean)));
-  if (unique.length === 0) return { reliability: 0.4, distinctCount: 0 };
-  let probAllWrong = 1.0;
+  if (unique.length === 0) {
+    return { reliability: 0.4, distinctCount: 0, independentOriginsCount: 0 };
+  }
+
+  const maxByLineage = new Map<string, number>();
   for (const ch of unique) {
+    const lineage = opts?.collapseIdenticalWebCopies && ch.startsWith("web:")
+      ? (opts.citedOrigin || "origin:syndicated_web_copy")
+      : getSourceLineageGroup(ch, opts?.citedOrigin);
     const r = getChannelBaseReliability(ch);
+    const prev = maxByLineage.get(lineage) ?? 0;
+    if (r > prev) maxByLineage.set(lineage, r);
+  }
+
+  let probAllWrong = 1.0;
+  for (const r of maxByLineage.values()) {
     probAllWrong *= 1 - r;
   }
   return {
     reliability: Number(Math.min(0.97, 1 - probAllWrong).toFixed(3)),
-    distinctCount: unique.length
+    distinctCount: unique.length,
+    independentOriginsCount: maxByLineage.size
   };
 }
 
 /**
- * Evaluates a public message, civil alert, or private intelligence record across
- * reliability (R), freshness (F), completeness (C), and provenance (P).
+ * Evaluates a public message, civil alert, or sensor intelligence record across
+ * reliability (R), freshness (F), completeness (C), provenance (P), and independence.
  */
 export function evaluateMessageQuality(input: QualityInputRecord): DataQualityBreakdown {
-  const allChannels = [input.channel, ...(input.corroboratingChannels ?? [])];
-  const { reliability, distinctCount } = computeNoisyOrReliability(allChannels);
+  const anomalies: string[] = [];
+  const allChannels = [input.channel, ...(input.corroboratingChannels ?? [])].filter(Boolean);
+  const citedOrigin = extractCitedPrimaryOrigin(input.text);
+
+  // Detect verbatim copy-paste syndication across multiple web outlets
+  let collapseIdenticalWebCopies = false;
+  if (input.corroboratingTexts && input.corroboratingTexts.length >= 2) {
+    const sims: number[] = [];
+    for (let i = 1; i < input.corroboratingTexts.length; i++) {
+      sims.push(jaccardSimilarity(input.corroboratingTexts[0], input.corroboratingTexts[i]));
+    }
+    if (sims.length > 0 && sims.every((s) => s >= 0.78)) {
+      collapseIdenticalWebCopies = true;
+    }
+  }
+
+  const { reliability, distinctCount, independentOriginsCount } = computeNoisyOrReliability(allChannels, {
+    citedOrigin,
+    collapseIdenticalWebCopies
+  });
+  const isSyndicatedCopy = distinctCount > independentOriginsCount;
+
+  // Anomaly 1: Future timestamp skew (> 2 min ahead of clock)
+  const rawDeltaMs = input.now - input.publishedAt;
+  if (rawDeltaMs < -120_000) {
+    anomalies.push("future_timestamp_skew");
+  }
+  const ageMin = Math.max(0, rawDeltaMs / 60_000);
+  if (!input.isOfficialSiren && ageMin > 45) {
+    anomalies.push("stale_warning");
+  }
 
   // Freshness F = exp(-λ * ageMin)
-  const ageMin = Math.max(0, (input.now - input.publishedAt) / 60_000);
   const lambda = input.hasMeasuredKinematics ? 0.35 : input.isOfficialSiren ? 0.012 : 0.032;
-  const freshness = Number(Math.max(0.05, Math.min(1.0, Math.exp(-lambda * ageMin))).toFixed(3));
+  let freshness = Number(Math.max(0.05, Math.min(1.0, Math.exp(-lambda * ageMin))).toFixed(3));
+  if (anomalies.includes("future_timestamp_skew")) {
+    freshness = Number(Math.min(freshness, 0.35).toFixed(3));
+  }
 
   // Completeness C: strictly counts genuinely known factual attributes (missing fields lower C honestly)
   let completenessSum = 0;
@@ -143,14 +270,14 @@ export function evaluateMessageQuality(input: QualityInputRecord): DataQualityBr
   }
   const completeness = Number(Math.min(1.0, completenessSum).toFixed(3));
 
-  // Provenance P: origin verifiability
+  // Provenance P: origin verifiability (boosted ONLY by genuinely independent origins, never syndicated copies!)
   const chLower = (input.channel || "").toLowerCase();
   let provenance = 0.55;
   if (chLower.startsWith("private:") || chLower.includes("private.intel")) provenance = 0.96;
   else if (input.isOfficialSiren || chLower.startsWith("gov:")) provenance = 0.90;
   else if (chLower.startsWith("web:")) provenance = 0.76;
   else if (chLower.includes("manual") || chLower.includes("citizen")) provenance = 0.42;
-  if (distinctCount >= 2) {
+  if (independentOriginsCount >= 2) {
     provenance = Math.min(0.98, provenance + 0.06);
   }
   provenance = Number(provenance.toFixed(3));
@@ -159,8 +286,13 @@ export function evaluateMessageQuality(input: QualityInputRecord): DataQualityBr
     (0.35 * reliability + 0.25 * freshness + 0.20 * completeness + 0.20 * provenance).toFixed(3)
   );
 
+  // Strict 3-state epistemic separation:
+  // - confirmed_fact requires physical sensor kinematics OR explicit class backed by >=2 INDEPENDENT origins (or official ПС ЗСУ tracked target)
+  const isOfficialTracked =
+    (chLower.includes("пс зсу") || chLower.includes("повітряні сили") || chLower.includes("alerts.in.ua")) &&
+    /\(\d+\s+tracked\)/i.test(input.text || "");
   const factStatus: FactStatus =
-    input.hasMeasuredKinematics || (input.hasExplicitClass && distinctCount >= 2)
+    input.hasMeasuredKinematics || (input.hasExplicitClass && (independentOriginsCount >= 2 || isOfficialTracked))
       ? "confirmed_fact"
       : input.hasExplicitClass
       ? "corroborated_bulletin"
@@ -174,8 +306,47 @@ export function evaluateMessageQuality(input: QualityInputRecord): DataQualityBr
     qualityScore,
     factStatus,
     distinctSourcesCount: distinctCount,
+    independentOriginsCount,
+    isSyndicatedCopy,
+    anomalies,
     contradictionEntropy: 0
   };
+}
+
+/**
+ * Mandatory 5-axis public warning verification gate:
+ * Rejects synthetic, Telegram-scraped, OPSEC-sensitive, provenance-missing, future-skewed, stale, or aftermath records.
+ */
+export function validatePublicWarningAuthenticity(
+  input: QualityInputRecord & { maxAgeMs?: number; isSynthetic?: boolean }
+): PublicWarningValidationResult {
+  const quality = evaluateMessageQuality(input);
+  const text = (input.text || "").trim();
+  const ch = (input.channel || "").trim();
+
+  if (input.isSynthetic || /\bsimulation\b|симуляц|synthetic|dummy|drill/i.test(`${ch} ${text}`)) {
+    return { valid: false, rejectedReason: "synthetic_or_simulation", quality };
+  }
+  if (ch.startsWith("@") || /t\.me\/|telegram\.org/i.test(`${ch} ${text}`)) {
+    return { valid: false, rejectedReason: "telegram_scraping_disallowed", quality };
+  }
+  if (isProtectedDefenseInfrastructureText(text)) {
+    return { valid: false, rejectedReason: "protected_defense_infrastructure", quality };
+  }
+  if (!ch || !Number.isFinite(input.publishedAt) || input.publishedAt <= 0 || text.length < 5) {
+    return { valid: false, rejectedReason: "missing_provenance_or_timestamp", quality };
+  }
+  if (input.publishedAt - input.now > 120_000) {
+    return { valid: false, rejectedReason: "future_timestamp_anomaly", quality };
+  }
+  const maxAgeMs = input.maxAgeMs ?? 45 * 60_000;
+  if (input.now - input.publishedAt > maxAgeMs) {
+    return { valid: false, rejectedReason: "stale_warning", quality };
+  }
+  if (!input.isOfficialSiren && AFTERMATH_OR_NON_THREAT_RE.test(text)) {
+    return { valid: false, rejectedReason: "aftermath_or_non_threat_news", quality };
+  }
+  return { valid: true, quality };
 }
 
 function tokenizeUk(text: string): Set<string> {
@@ -217,8 +388,8 @@ export interface DeduplicatedBulletin extends BulletinCandidate {
 }
 
 /**
- * Removes semantic & spatio-temporal duplicates (Jaccard >= 0.60 within 25 km & 20 min)
- * and merges corroborating channels cleanly into the highest-authority surviving record.
+ * Removes semantic & spatio-temporal duplicates (Jaccard >= 0.58 within 25 km & 20 min)
+ * while tracking raw texts so verbatim reposts across media do NOT artificially inflate reliability.
  */
 export function deduplicateBulletins(items: BulletinCandidate[], now: number): DeduplicatedBulletin[] {
   const sorted = [...items].sort((a, b) => {
@@ -227,7 +398,7 @@ export function deduplicateBulletins(items: BulletinCandidate[], now: number): D
     return b.publishedAt - a.publishedAt;
   });
 
-  const kept: Array<BulletinCandidate & { channels: Set<string> }> = [];
+  const kept: Array<BulletinCandidate & { channels: Set<string>; texts: string[] }> = [];
 
   for (const item of sorted) {
     let merged = false;
@@ -238,6 +409,7 @@ export function deduplicateBulletins(items: BulletinCandidate[], now: number): D
         const sim = jaccardSimilarity(existing.text, item.text);
         if (sim >= 0.58 || (existing.channel === item.channel && existing.targetType === item.targetType)) {
           existing.channels.add(item.channel);
+          existing.texts.push(item.text);
           if (item.publishedAt > existing.publishedAt) {
             existing.publishedAt = item.publishedAt;
           }
@@ -250,18 +422,20 @@ export function deduplicateBulletins(items: BulletinCandidate[], now: number): D
       }
     }
     if (!merged) {
-      kept.push({ ...item, channels: new Set([item.channel]) });
+      kept.push({ ...item, channels: new Set([item.channel]), texts: [item.text] });
     }
   }
 
   return kept.map((k) => {
     const corroboratingChannels = Array.from(k.channels);
-    const hasExplicitClass = /бпла|дрон|геран|гербер|італмас|ракет|баліст|калібр|іскандер|кинджал|каб|умпк|авіабомб|шахед/i.test(
-      k.text
-    );
+    const hasExplicitClass =
+      /бпла|дрон|геран|гербер|італмас|ракет|баліст|калібр|іскандер|кинджал|каб|умпк|авіабомб|шахед|drone|\buav\b|missile|guided aerial bomb/i.test(
+        k.text
+      );
     const quality = evaluateMessageQuality({
       channel: k.channel,
       corroboratingChannels,
+      corroboratingTexts: k.texts,
       text: k.text,
       publishedAt: k.publishedAt,
       now,
@@ -294,15 +468,20 @@ export interface ContradictionResolutionResult {
   entropyPenaltyBySector: Map<string, { entropy: number; winningType: TrackType; note: string }>;
 }
 
+function angularDiffDeg(a: number, b: number): number {
+  const d = Math.abs((((a - b) % 360) + 540) % 360 - 180);
+  return d;
+}
+
 /**
  * Detects and resolves contradictions across deduplicated bulletins:
- * 1) Official all-clear ("відбій тривоги") suppresses older active threat bulletins within 35 km.
- * 2) Conflicting threat types (e.g. `munition` vs `uav`) within 30 km & 15 min are resolved via
- *    quality-weighted authority voting, and Shannon disagreement entropy H is computed so callers
- *    honestly widen uncertainty / lower certainty rather than masking contradictions.
+ * 1) Official stand-downs / all-clears (Ukrainian & English: "відбій", "has been lifted", "no further sightings")
+ *    suppress older active threat bulletins within 35 km.
+ * 2) Conflicting threat classes (e.g. `munition` vs `uav`) or opposing headings (>120°) within 30 km & 15 min
+ *    are resolved via quality-weighted voting with Shannon disagreement entropy penalty H.
  */
 export function resolveContradictions(items: DeduplicatedBulletin[]): ContradictionResolutionResult {
-  const allClears = items.filter((i) => i.isAllClear || /відбій\s+(повітрян|тривог)/i.test(i.text));
+  const allClears = items.filter((i) => i.isAllClear || STAND_DOWN_OR_LIFTED_RE.test(i.text));
   const activeCandidates = items.filter((i) => !allClears.includes(i));
 
   let suppressedByAllClear = 0;
@@ -321,7 +500,6 @@ export function resolveContradictions(items: DeduplicatedBulletin[]): Contradict
     surviving.push(item);
   }
 
-  // Group overlapping reports within 30 km & 15 min to detect class contradictions
   let classConflictsResolved = 0;
   const entropyPenaltyBySector = new Map<string, { entropy: number; winningType: TrackType; note: string }>();
 
@@ -334,6 +512,20 @@ export function resolveContradictions(items: DeduplicatedBulletin[]): Contradict
     );
     if (cluster.length < 2) continue;
 
+    // Detect opposing direction anomalies (> 120° divergence at same settlement)
+    const withHeadings = cluster.filter((c) => typeof c.heading === "number");
+    if (withHeadings.length >= 2) {
+      for (let a = 1; a < withHeadings.length; a++) {
+        if (angularDiffDeg(withHeadings[0].heading!, withHeadings[a].heading!) > 120) {
+          for (const c of cluster) {
+            if (!c.quality.anomalies.includes("opposing_direction_reports")) {
+              c.quality.anomalies.push("opposing_direction_reports");
+            }
+          }
+        }
+      }
+    }
+
     const votes = new Map<TrackType, number>();
     let totalWeight = 0;
     for (const c of cluster) {
@@ -343,7 +535,6 @@ export function resolveContradictions(items: DeduplicatedBulletin[]): Contradict
     }
     if (votes.size <= 1 || totalWeight <= 0) continue;
 
-    // Shannon entropy H = -Σ p_k log2(p_k) normalized to [0, 1]
     let entropy = 0;
     let winningType: TrackType = anchor.targetType;
     let maxVote = -1;
@@ -365,7 +556,6 @@ export function resolveContradictions(items: DeduplicatedBulletin[]): Contradict
       for (const c of cluster) {
         c.quality.contradictionEntropy = normalizedEntropy;
         c.quality.contradictionResolved = note;
-        // Reduce composite quality honestly proportional to source disagreement
         c.quality.qualityScore = Number(
           Math.max(0.25, c.quality.qualityScore * (1 - 0.22 * normalizedEntropy)).toFixed(3)
         );
@@ -379,4 +569,97 @@ export function resolveContradictions(items: DeduplicatedBulletin[]): Contradict
     classConflictsResolved,
     entropyPenaltyBySector
   };
+}
+
+export interface CorridorPointCandidate {
+  id: string;
+  publishedAt: number;
+  lat: number;
+  lon: number;
+  trackType: TrackType;
+  isJet: boolean;
+  heading?: number;
+}
+
+export interface CorridorCorrelationOutcome {
+  supersededIds: Set<string>;
+  derivedHeadingById: Map<string, number>;
+  trailById: Map<string, Array<[number, number, number]>>;
+}
+
+function bearingDeg(lat1: number, lon1: number, lat2: number, lon2: number): number {
+  const toRad = Math.PI / 180;
+  const dLon = (lon2 - lon1) * toRad;
+  const y = Math.sin(dLon) * Math.cos(lat2 * toRad);
+  const x =
+    Math.cos(lat1 * toRad) * Math.sin(lat2 * toRad) -
+    Math.sin(lat1 * toRad) * Math.cos(lat2 * toRad) * Math.cos(dLon);
+  return ((Math.atan2(y, x) * 180) / Math.PI + 360) % 360;
+}
+
+/**
+ * Mathematically links consecutive real Air Force sightings P1(t1) -> P2(t2) of the same aerial threat class
+ * along a physically valid speed & bearing corridor:
+ * - Propeller UAV: 85 .. 310 km/h
+ * - Jet-powered UAV: 210 .. 720 km/h
+ * - Cruise missile: 450 .. 1400 km/h
+ * Suppresses the upstream stale ghost P1 once superseded by P2 and records the verified [P1, P2] trail!
+ */
+export function correlateCorridorSequence(candidates: CorridorPointCandidate[]): CorridorCorrelationOutcome {
+  const supersededIds = new Set<string>();
+  const derivedHeadingById = new Map<string, number>();
+  const trailById = new Map<string, Array<[number, number, number]>>();
+
+  const sorted = [...candidates].sort((a, b) => a.publishedAt - b.publishedAt);
+  for (let i = 0; i < sorted.length; i++) {
+    const prev = sorted[i];
+    if (supersededIds.has(prev.id)) continue;
+
+    let bestNext: { item: CorridorPointCandidate; brg: number; distM: number } | null = null;
+    for (let j = i + 1; j < sorted.length; j++) {
+      const curr = sorted[j];
+      if (curr.trackType !== prev.trackType || curr.isJet !== prev.isJet) continue;
+      const dtHours = (curr.publishedAt - prev.publishedAt) / 3_600_000;
+      // Require 2 .. 28 minutes separation
+      if (dtHours < 2 / 60 || dtHours > 28 / 60) continue;
+
+      const distM = haversineMeters(prev.lat, prev.lon, curr.lat, curr.lon);
+      if (distM < 8_000 || distM > 180_000) continue;
+
+      const speedKmh = (distM / 1000) / dtHours;
+      const [minKmh, maxKmh] =
+        prev.trackType === "munition"
+          ? [450, 1400]
+          : prev.isJet
+          ? [210, 720]
+          : [85, 310];
+      if (speedKmh < minKmh || speedKmh > maxKmh) continue;
+
+      const brg = Math.round(bearingDeg(prev.lat, prev.lon, curr.lat, curr.lon)) % 360;
+      if (typeof prev.heading === "number" && angularDiffDeg(prev.heading, brg) > 50) {
+        continue;
+      }
+      if (typeof curr.heading === "number" && angularDiffDeg(curr.heading, brg) > 65) {
+        continue;
+      }
+
+      if (!bestNext || distM < bestNext.distM) {
+        bestNext = { item: curr, brg, distM };
+      }
+    }
+
+    if (bestNext) {
+      supersededIds.add(prev.id);
+      const prevTrail = trailById.get(prev.id) ?? [[prev.lat, prev.lon, prev.publishedAt]];
+      trailById.set(bestNext.item.id, [
+        ...prevTrail,
+        [bestNext.item.lat, bestNext.item.lon, bestNext.item.publishedAt]
+      ]);
+      if (typeof bestNext.item.heading !== "number") {
+        derivedHeadingById.set(bestNext.item.id, bestNext.brg);
+      }
+    }
+  }
+
+  return { supersededIds, derivedHeadingById, trailById };
 }

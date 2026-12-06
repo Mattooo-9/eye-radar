@@ -10,7 +10,7 @@
 | Verification Domain | Gate / Artifact | Strict Non-Overlap Rule |
 |---|---|---|
 | **Domain 1: Technical Operability & Empty-State Honesty** | `npm run acceptance` + `verify-production.mjs` (§1) | Health, Neon Postgres latency, RAM (<180 MB), security HTTP 401/400 guards, centralized self-cleaning, GitHub ↔ Render ↔ Vercel SHA parity, and explicit empty-data status (`EMPTY_ACTIVE_SET` / `AVAILABLE` with 0 targets — never a forced non-empty check). |
-| **Domain 2: Substantive Authenticity & Epistemic Separation** | Live upstream parity audit (`verify-production.mjs` §2) | Cross-checks `/api/alerts` directly against raw `ubilling.net.ua` + `siren.pp.ua`; verifies 3-state separation (`confirmed` vs `unverified` vs `unknown_state`); bans uncorroborated sirens from claiming `Ракетна загроза` / `Ударний БпЛА` / `Shahed-136`, bans speculative `Ймовірність:` prose on `unknown` sirens, bans aftermath-news contamination, and enforces `UKRAINE_BORDER_POLYGON`. |
+| **Domain 2: Substantive Authenticity & Live Source Parity** | Live upstream parity audit (`verify-production.mjs` §2) | Cross-checks `/api/alerts` directly against raw `ubilling.net.ua` + `siren.pp.ua` AND `/api/targets` directly against raw `alerts.in.ua/llm` §4; verifies 3-state separation (`confirmed` vs `unverified` vs `unknown_state`); suppresses origin+destination clones (`passed X heading toward Y`) and boilerplate district sirens (`— 🛵 The threat of using UAVs`); preserves `-1` sentinel for unknown headings (zero fake `0°`-North arrows); de-inflates syndicated media reposts (`independentOriginsCount`); and enforces `UKRAINE_BORDER_POLYGON` + OPSEC (`0` ППО / military radar coordinates). |
 | **Domain 3: UI Quality & Independent Client Truthfulness Guard** | `src/client/lib/uiTruthfulnessGuard.ts` + Chrome verification (`1280×800` & `375×812`) | Independent client-side filter rejects fabricated, synthetic, `@`-Telegram, civil airliner, fake-speed/altitude/precision OSINT, aftermath news, and out-of-theater packets before display; visually separates confirmed targets, unverified eyewitness reports, and unknown-type sirens. |
 
 ---
@@ -48,10 +48,10 @@
 
 ---
 
-## Текущий статус приёмки (Stage 3 — Anti-False-Positive Audit & UI Truthfulness Guard — 2026-12-03)
+## Текущий статус приёмки (Stage 4 — Lineage-Aware DataQualityEngine & Live Target Parity — 2026-12-06)
 
 | Домен | Критерий | Статус | Доказательство |
 |---|---|---|---|
-| **Домен 1** | Техническая работоспособность, честный empty-state и SHA-синхронизация | **Verified (Post-Deploy Gate)** | `npm run acceptance` + `verify-production.mjs` проверяют `/health`, Neon Postgres, security 401/400, self-cleaning, адаптивные тайлы `PMTiles v3`, явный статус при пустых лентах (`EMPTY_ACTIVE_SET` / `AVAILABLE`) и точность SHA. |
-| **Домен 2** | Подлинность публичных оповещений и 3-состоянное разделение фактов | **Verified (Upstream Parity)** | `/api/alerts` сопоставляется вживую с `ubilling.net.ua` и `siren.pp.ua` (`0` зависшего `alerts.com.ua` без свежести); неподтверждённые сирены жёстко имеют `type="unknown"` без спекуляций `Ймовірність:` и ложных `Ракетна загроза`; 100% целей внутри `UKRAINE_BORDER_POLYGON`. |
-| **Домен 3** | Независимая проверка UI и вёрстка Desktop + Mobile WebView | **Verified (Code + Chrome)** | `uiTruthfulnessGuard.ts` отбрасывает недостоверные пакеты на клиенте; `TargetCard` и `LiveThreatDrawer` визуально разделяют `confirmed`, `unverified`, `unknown_state`; живая проверка в Chrome `1280×800` и `375×812`. |
+| **Домен 1** | Техническая работоспособность, OPSEC, честный empty-state и SHA-синхронизация | **PASS** | `npm run acceptance` + `verify-production.mjs` проверяют `/health`, Neon Postgres, security 401/403/400, OPSEC (`0` координат ППО и РЛС), self-cleaning, `PMTiles v3`, явный статус при пустых лентах (`EMPTY_ACTIVE_SET`) и точность SHA. |
+| **Домен 2** | Подлинность публичных оповещений, независимость источников и живое совпадение целей | **PASS** | `DataQualityEngine` различает независимые первоисточники и копирующие СМИ (`independentOriginsCount`), связывает коридоры последовательных фиксаций (`correlateCorridorSequence`), исключает клонов `origin + destination` и шаблонные районные сирены; `verify-production.mjs` сверяет `/api/alerts` и `/api/targets` вживую с `ubilling.net.ua`, `siren.pp.ua` и `alerts.in.ua/llm`. |
+| **Домен 3** | Независимая проверка UI, векторы курса и вёрстка Desktop + Mobile WebView | **PASS** | `uiTruthfulnessGuard.ts` отбрасывает недостоверные пакеты на клиенте; бинарный кодек (`0xFFFF` -> `-1`) отделяет неизвестный курс (ромб без ложного носа `0°`) от реального движения на север (`0°` + стрелка курса); живая проверка в Chrome и Telegram Mini App. |

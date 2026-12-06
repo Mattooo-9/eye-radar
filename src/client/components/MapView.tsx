@@ -2948,6 +2948,7 @@ export const MapView = memo(({
           lon: number;
           scale: number;
           screenHeadingDeg: number;
+          hasKnownHeading: boolean;
           color: string;
           packetModel?: string;
           speedKmh: number;
@@ -3005,12 +3006,19 @@ export const MapView = memo(({
             }
           }
 
+          const isSensorTrack = id.startsWith("adsb-") || id.startsWith("sdr-") || id.startsWith("gnd-");
+          const hasKnownHeading =
+            typeof heading === "number" &&
+            Number.isFinite(heading) &&
+            heading >= 0 &&
+            (isSensorTrack ? speed > 0 || heading >= 0 : true);
+
           // Aerodynamic geographic propagation & smooth kinematic interpolation (60/120 FPS)
           let curLat = lat;
           let curLon = lon;
-          let curHeading = heading;
+          let curHeading = hasKnownHeading ? heading : -1;
 
-          if (offsetSec > 0 && speed > 2) {
+          if (offsetSec > 0 && speed > 2 && hasKnownHeading) {
             const backH = (heading + 180) % 360;
             const hRad = (backH * Math.PI) / 180;
             const dist = speed * offsetSec;
@@ -3023,9 +3031,9 @@ export const MapView = memo(({
             const latCos = Math.cos((lat * Math.PI) / 180) || 1;
             const packetAgeSec = Math.max(0, Math.min(6.0, (now - (timestamp || now)) / 1000));
 
-            // Dead-reckoned true position calculated from latest packet timestamp
-            const pHeadingRad = (heading * Math.PI) / 180;
-            const pDistM = speed * packetAgeSec;
+            // Dead-reckoned true position calculated from latest packet timestamp (speed === 0 on OSINT -> zero drift)
+            const pHeadingRad = ((hasKnownHeading ? heading : 0) * Math.PI) / 180;
+            const pDistM = hasKnownHeading ? speed * packetAgeSec : 0;
             const targetLatNow = lat + (pDistM * Math.cos(pHeadingRad)) / 111139;
             const targetLonNow = lon + (pDistM * Math.sin(pHeadingRad)) / (111139 * latCos);
 
@@ -3033,13 +3041,14 @@ export const MapView = memo(({
               // Initial contact or major teleport (> 45 km): seed directly
               curLat = targetLatNow;
               curLon = targetLonNow;
-              curHeading = heading;
+              curHeading = hasKnownHeading ? heading : -1;
             } else {
               const dtSec = Math.min(0.08, Math.max(0.001, (now - prev.lastTime) / 1000));
 
               // 1. Continuous aerodynamic forward glide along current smoothed heading
-              const moveHeadingRad = (prev.heading * Math.PI) / 180;
-              const moveDistM = speed * dtSec;
+              const prevValidHeading = prev.heading >= 0;
+              const moveHeadingRad = ((prevValidHeading ? prev.heading : 0) * Math.PI) / 180;
+              const moveDistM = prevValidHeading ? speed * dtSec : 0;
               const forwardLat = prev.lat + (moveDistM * Math.cos(moveHeadingRad)) / 111139;
               const forwardLon = prev.lon + (moveDistM * Math.sin(moveHeadingRad)) / (111139 * latCos);
 
@@ -3050,10 +3059,18 @@ export const MapView = memo(({
               curLat = forwardLat + dLatErr * posAlpha;
               curLon = forwardLon + dLonErr * posAlpha;
 
-              // 3. Smooth aerodynamic heading turn (shortest angular arc)
-              const dH = (heading - prev.heading + 540) % 360 - 180;
-              const turnAlpha = 1 - Math.exp(-7.0 * dtSec);
-              curHeading = (prev.heading + dH * turnAlpha + 360) % 360;
+              // 3. Smooth aerodynamic heading turn (shortest angular arc) ONLY when heading is genuinely known
+              if (hasKnownHeading) {
+                if (prevValidHeading) {
+                  const dH = (heading - prev.heading + 540) % 360 - 180;
+                  const turnAlpha = 1 - Math.exp(-7.0 * dtSec);
+                  curHeading = (prev.heading + dH * turnAlpha + 360) % 360;
+                } else {
+                  curHeading = heading;
+                }
+              } else {
+                curHeading = -1;
+              }
             }
 
             targetInterpRef.current[id] = {
@@ -3115,12 +3132,11 @@ export const MapView = memo(({
           const scale = Math.max(16, Math.min(28, 12 + zoom * 1.2));
           const renderX = groundPoint.x;
           const renderY = groundPoint.y;
-          const renderHeading = (curHeading - mapBearing + 360) % 360;
+          const renderHeading = hasKnownHeading && curHeading >= 0 ? (curHeading - mapBearing + 360) % 360 : 0;
 
           const isSelected = Boolean(currentSelected && currentSelected[0] === id);
           const color = isCivil ? "#94a3b8" : (TARGET_COLORS[type] ?? "#7dd3fc");
 
-          const isSensorTrack = id.startsWith("adsb-") || id.startsWith("sdr-") || id.startsWith("gnd-");
           const isCitizenReport = id.startsWith("citizen-");
           const measuredAltM =
             isSensorTrack && !isCitizenReport && altitude !== undefined && altitude !== null && altitude > 0
@@ -3188,6 +3204,7 @@ export const MapView = memo(({
             lon: curLon,
             scale,
             screenHeadingDeg: renderHeading,
+            hasKnownHeading,
             color,
             packetModel,
             speedKmh,
@@ -3412,9 +3429,7 @@ export const MapView = memo(({
               ctx.stroke();
               ctx.restore();
             }
-            const itemHasDirection =
-              item.type !== "unknown" &&
-              (item.isSensor ? item.speedKmh > 0 || item.screenHeadingDeg !== 0 : item.screenHeadingDeg !== 0);
+            const itemHasDirection = item.type !== "unknown" && item.hasKnownHeading;
             const angleRad = itemHasDirection ? (item.screenHeadingDeg * Math.PI) / 180 : 0;
             const sinA = Math.sin(angleRad);
             const cosA = Math.cos(angleRad);
@@ -3469,9 +3484,7 @@ export const MapView = memo(({
               ctx.stroke();
               ctx.restore();
             }
-            const itemHasDirection2 =
-              item.type !== "unknown" &&
-              (item.isSensor ? item.speedKmh > 0 || item.screenHeadingDeg !== 0 : item.screenHeadingDeg !== 0);
+            const itemHasDirection2 = item.type !== "unknown" && item.hasKnownHeading;
             const angleRad2 = itemHasDirection2 ? (item.screenHeadingDeg * Math.PI) / 180 : 0;
             const sinB = Math.sin(angleRad2);
             const cosB = Math.cos(angleRad2);

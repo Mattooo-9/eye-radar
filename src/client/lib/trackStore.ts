@@ -208,7 +208,7 @@ export class MutableTrackStore {
 
       this.tracks.set(id, packet);
 
-      // Maintain fixed-size ring buffer for target trails
+      // Maintain fixed-size ring buffer for target trails (deduplicate stationary repeats so multi-town wakes persist)
       let trail = this.trails.get(id);
       if (!trail || trail.capacity !== trailCapacity) {
         trail = {
@@ -220,12 +220,22 @@ export class MutableTrackStore {
         this.trails.set(id, trail);
       }
 
-      const idx = (trail.head * 2) % (trail.capacity * 2);
-      trail.buffer[idx] = lat;
-      trail.buffer[idx + 1] = lon;
-      trail.head = (trail.head + 1) % trail.capacity;
-      if (trail.count < trail.capacity) {
-        trail.count++;
+      let shouldPush = trail.count === 0;
+      if (!shouldPush) {
+        const prevIdx = (((trail.head - 1 + trail.capacity) % trail.capacity) * 2);
+        const prevLat = trail.buffer[prevIdx];
+        const prevLon = trail.buffer[prevIdx + 1];
+        shouldPush = Math.abs(prevLat - lat) > 0.0001 || Math.abs(prevLon - lon) > 0.0001;
+      }
+
+      if (shouldPush) {
+        const idx = (trail.head * 2) % (trail.capacity * 2);
+        trail.buffer[idx] = lat;
+        trail.buffer[idx + 1] = lon;
+        trail.head = (trail.head + 1) % trail.capacity;
+        if (trail.count < trail.capacity) {
+          trail.count++;
+        }
       }
     }
 
@@ -247,6 +257,43 @@ export class MutableTrackStore {
       }
     }
     this.ingestDelta(allTracks, removedIds);
+  }
+
+  /**
+   * Seeds verified multi-point corridor history (e.g. from /api/targets measuredHistory)
+   * when the client does not yet hold a multi-point trail for this track.
+   */
+  seedTrail(id: string, points: Array<[number, number]>): void {
+    if (!id || !Array.isArray(points) || points.length < 2) return;
+    if (!this.tracks.has(id)) return;
+    const existing = this.trails.get(id);
+    if (existing && existing.count >= points.length) return;
+
+    const config = getTierConfig(this.tier);
+    const trailCapacity = config.trailPoints;
+    const trail: RingBufferTrail = {
+      buffer: new Float32Array(trailCapacity * 2),
+      capacity: trailCapacity,
+      count: 0,
+      head: 0
+    };
+    for (const [lat, lon] of points.slice(-trailCapacity)) {
+      if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
+      if (trail.count > 0) {
+        const prevIdx = (((trail.head - 1 + trail.capacity) % trail.capacity) * 2);
+        if (Math.abs(trail.buffer[prevIdx] - lat) <= 0.0001 && Math.abs(trail.buffer[prevIdx + 1] - lon) <= 0.0001) {
+          continue;
+        }
+      }
+      const idx = (trail.head * 2) % (trail.capacity * 2);
+      trail.buffer[idx] = lat;
+      trail.buffer[idx + 1] = lon;
+      trail.head = (trail.head + 1) % trail.capacity;
+      if (trail.count < trail.capacity) trail.count++;
+    }
+    if (trail.count >= 2) {
+      this.trails.set(id, trail);
+    }
   }
 
   /**

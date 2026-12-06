@@ -9,6 +9,9 @@ export const MSG_IMPACTS = 0x02;
 export const MSG_RESYNC = 0x08;
 export const MSG_HEARTBEAT = 0x09;
 
+export const UNKNOWN_HEADING_SENTINEL = -1;
+export const BINARY_HEADING_UNKNOWN = 0xffff;
+
 export const clamp = (val: number, min: number, max: number): number => {
   if (Number.isNaN(val) || !Number.isFinite(val)) return min;
   return Math.min(max, Math.max(min, val));
@@ -254,8 +257,12 @@ export const encodeBinarySnapshot = (
     w.writeInt32(Math.round(clamp(lat, -90, 90) * 1_000_000));
     w.writeInt32(Math.round(clamp(lon, -180, 180) * 1_000_000));
 
-    // Heading: Uint16 (0.1 deg, normalized to 0–359.9)
-    w.writeUint16(Math.round(sanitizeHeading(heading) * 10));
+    // Heading: Uint16 (0.1 deg, normalized to 0–359.9; 0xFFFF encodes unknown heading -1)
+    w.writeUint16(
+      heading < 0 || !Number.isFinite(heading)
+        ? BINARY_HEADING_UNKNOWN
+        : Math.round(sanitizeHeading(heading) * 10)
+    );
 
     // Speed: Uint16 (0.1 m/s, clamped to 0–6553.5 m/s)
     w.writeUint16(Math.round(clamp(speed, 0, 6553.5) * 10));
@@ -333,7 +340,11 @@ export const encodeBinaryDelta = (
       const lonChanged = Math.abs(prev[3] - lon) > 0.000001;
       if (latChanged || lonChanged) bitmask |= FLAG_COORDS;
 
-      if (Math.abs(prev[4] - heading) > 0.1) bitmask |= FLAG_HEADING;
+      const prevUnknown = prev[4] < 0 || !Number.isFinite(prev[4]);
+      const nextUnknown = heading < 0 || !Number.isFinite(heading);
+      if (prevUnknown !== nextUnknown || (!nextUnknown && Math.abs(prev[4] - heading) > 0.1)) {
+        bitmask |= FLAG_HEADING;
+      }
       if (Math.abs(prev[5] - speed) > 0.1) bitmask |= FLAG_SPEED;
       if (Math.abs((prev[10] ?? 0) - altitude) > 1) bitmask |= FLAG_ALTITUDE;
       if (Math.abs((prev[7] ?? 0.8) - confidence) > 0.02) bitmask |= FLAG_CONFIDENCE;
@@ -360,7 +371,11 @@ export const encodeBinaryDelta = (
     }
 
     if (bitmask & FLAG_HEADING) {
-      w.writeUint16(Math.round(sanitizeHeading(heading) * 10));
+      w.writeUint16(
+        heading < 0 || !Number.isFinite(heading)
+          ? BINARY_HEADING_UNKNOWN
+          : Math.round(sanitizeHeading(heading) * 10)
+      );
     }
 
     if (bitmask & FLAG_SPEED) {
@@ -437,7 +452,11 @@ export const decodeBinaryTracks = (
       const type = codeToTrackType(r.readUint8());
       const lat = clamp(r.readInt32() / 1_000_000, -90, 90);
       const lon = clamp(r.readInt32() / 1_000_000, -180, 180);
-      const heading = sanitizeHeading(r.readUint16() / 10);
+      const rawHeading = r.readUint16();
+      const heading =
+        rawHeading === BINARY_HEADING_UNKNOWN
+          ? UNKNOWN_HEADING_SENTINEL
+          : sanitizeHeading(rawHeading / 10);
       const speed = clamp(r.readUint16() / 10, 0, 6553.5);
       const altitude = clamp(r.readInt16(), -1000, 32767);
       const confidence = clamp(r.readUint8() / 100, 0, 1);
@@ -484,7 +503,7 @@ export const decodeBinaryTracks = (
     let type = existing ? existing[1] : "unknown";
     let lat = existing ? existing[2] : 0;
     let lon = existing ? existing[3] : 0;
-    let heading = existing ? existing[4] : 0;
+    let heading = existing ? existing[4] : UNKNOWN_HEADING_SENTINEL;
     let speed = existing ? existing[5] : 0;
     let timestamp = existing ? existing[6] : baseTimestamp;
     let confidence = existing ? existing[7] : 0.8;
@@ -504,7 +523,11 @@ export const decodeBinaryTracks = (
     }
 
     if (bitmask & FLAG_HEADING) {
-      heading = sanitizeHeading(r.readUint16() / 10);
+      const rawHeading = r.readUint16();
+      heading =
+        rawHeading === BINARY_HEADING_UNKNOWN
+          ? UNKNOWN_HEADING_SENTINEL
+          : sanitizeHeading(rawHeading / 10);
     }
 
     if (bitmask & FLAG_SPEED) {

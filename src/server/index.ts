@@ -1005,11 +1005,20 @@ const server = createServer(async (req, res) => {
       const osintMessages = list.filter((t) => t.dataCategory === "osint_message" || t.evidenceFamilies?.includes("osint") || t.evidenceFamilies?.includes("manual")).length;
       const sensorObservations = list.length - osintMessages;
       const alertMeta = alertsSource.getMetadata();
-      const compactTracks = list.map((t) => ({
-        ...t,
-        provenanceChain: Array.isArray(t.provenanceChain) ? t.provenanceChain.slice(0, 2) : [],
-        measuredHistory: Array.isArray(t.measuredHistory) ? t.measuredHistory.slice(-3) : []
-      }));
+      const compactTracks = list.map((t) => {
+        const isTextual =
+          t.dataCategory === "osint_message" ||
+          t.evidenceFamilies?.includes("osint") ||
+          t.evidenceFamilies?.includes("manual");
+        return {
+          ...t,
+          heading: isTextual
+            ? (typeof t.measuredHeading === "number" && Number.isFinite(t.measuredHeading) ? t.measuredHeading : -1)
+            : t.heading,
+          provenanceChain: Array.isArray(t.provenanceChain) ? t.provenanceChain.slice(0, 2) : [],
+          measuredHistory: Array.isArray(t.measuredHistory) ? t.measuredHistory.slice(-5) : []
+        };
+      });
       json(res, 200, {
         count: list.length,
         syncState: buildCanonicalSyncState(cachedHealthDb?.dbHealth.ok ?? true),

@@ -29,6 +29,12 @@ import {
   isCitizenAirDefenseOrMilitaryReport,
   isProtectedDefenseInfrastructureText
 } from "../domain/opsecGuard.js";
+import {
+  correlateCorridorSequence,
+  extractCitedPrimaryOrigin,
+  getSourceLineageGroup,
+  validatePublicWarningAuthenticity
+} from "../core/dataQualityEngine.js";
 
 export { isActiveAirThreatBulletin };
 
@@ -554,10 +560,16 @@ export class PublicOsintFeedSource {
     return { speedKmh: best.speedKmh, directionDeg: best.directionDeg };
   }
 
-  /** Live alerts.in.ua §4 THREAT ACTIVITY targets (authoritative real-time list, <= 40 min, alarmed oblast only). */
+  /**
+   * Live alerts.in.ua §4 THREAT ACTIVITY tracked targets (authoritative real-time list, <= 35 min, alarmed oblast only).
+   * Excludes boilerplate district UAV sirens (`isTrackedTarget === false`) that have zero tracked airborne contacts.
+   */
   private getLiveSitrepTargets(now: number): SitrepAirThreat[] {
     return this.cachedSitrepActiveThreats.filter(
-      (t) => now - t.publishedAt <= 40 * 60 * 1000 && this.isPlaceInActiveOblast(t.place, now)
+      (t) =>
+        t.isTrackedTarget &&
+        now - t.publishedAt <= 35 * 60 * 1000 &&
+        this.isPlaceInActiveOblast(t.place, now)
     );
   }
 
@@ -656,10 +668,16 @@ export class PublicOsintFeedSource {
             }
           }
 
-          // Feed §4 active threats and recent (§6 <= 35 min) Air Force dispatches into Bayesian corroboration
+          // Feed ONLY verified tracked §4 targets and recent (§6 <= 35 min) active Air Force dispatches
+          // into Bayesian corroboration — never generic district siren labels ("The threat of using UAVs")
+          // and never stand-down / lifted notices.
           const sitrepCorr = [
-            ...this.cachedSitrepActiveThreats,
-            ...this.cachedSitrepAirForceMessages.filter((m) => now - m.publishedAt <= 35 * 60 * 1000)
+            ...this.cachedSitrepActiveThreats.filter((t) => t.isTrackedTarget),
+            ...this.cachedSitrepAirForceMessages.filter(
+              (m) =>
+                now - m.publishedAt <= 35 * 60 * 1000 &&
+                !/has been lifted|stand-?down|all clear|відбій|скасовано/i.test(m.rawText)
+            )
           ];
           for (const st of sitrepCorr) {
             const exists = this.recentCorroboratingBulletins.some(
@@ -1051,9 +1069,42 @@ export class PublicOsintFeedSource {
     // 1.5 Direct Live Air Targets from alerts.in.ua SITREP §4 (THREAT ACTIVITY) — the authoritative real-time list.
     //     §6 (LAST THREAT MESSAGES) is a historical log: it feeds /api/osint/feed and enriches §4 entries,
     //     but NEVER spawns separate map targets (that resurrected expired targets onto oblast capitals).
-    //     §4 targets override any district-siren marker at the same settlement.
+    //     Corridor-sequence correlation links consecutive sightings (P1@t1 -> P2@t2) into verified trails
+    //     and supersedes stale upstream ghost clones when a target advances to the next settlement.
     const liveSitrepTargets = this.getLiveSitrepTargets(now);
+    const corridor = correlateCorridorSequence(
+      liveSitrepTargets.map((t) => ({
+        id: t.id,
+        publishedAt: t.publishedAt,
+        lat: t.place.lat,
+        lon: t.place.lon,
+        trackType: t.trackType,
+        isJet: /реактив|jet/i.test(t.modelUk) || /реактив|jet/i.test(t.rawText),
+        heading: t.heading
+      }))
+    );
+
     for (const st of liveSitrepTargets) {
+      if (corridor.supersededIds.has(st.id)) {
+        continue;
+      }
+
+      const auth = validatePublicWarningAuthenticity({
+        channel: "gov:Повітряні сили ЗСУ / alerts.in.ua",
+        text: st.rawText,
+        publishedAt: st.publishedAt,
+        now,
+        maxAgeMs: 35 * 60 * 1000,
+        lat: st.place.lat,
+        lon: st.place.lon,
+        targetType: st.trackType,
+        hasExplicitClass: st.trackType !== "unknown",
+        hasExplicitDirection: typeof st.heading === "number"
+      });
+      if (!auth.valid) {
+        continue;
+      }
+
       for (const [key, existingU] of bestByKey) {
         if (
           key.startsWith("osint-dsns-") &&
@@ -1064,8 +1115,19 @@ export class PublicOsintFeedSource {
           bestByKey.delete(key);
         }
       }
-      // Heading only when the Air Force text states it (explicit cardinal or named destination) — never a frontline guess.
-      const orientHeading = typeof st.heading === "number" ? st.heading : undefined;
+      // Heading only when stated by the Air Force text or mathematically verified across consecutive corridor sightings.
+      const corridorHeading = corridor.derivedHeadingById.get(st.id);
+      const orientHeading =
+        typeof st.heading === "number"
+          ? st.heading
+          : typeof corridorHeading === "number"
+          ? corridorHeading
+          : undefined;
+      const routeLabel =
+        st.destinationPlace && st.destinationPlace.nameUk !== st.place.nameUk
+          ? `${st.place.nameUk} → ${st.destinationPlace.nameUk}`
+          : st.place.nameUk;
+      const trailHistory = corridor.trailById.get(st.id);
       const slug = st.place.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
       const objId = `osint-sitrep-${slug}`;
       bestByKey.set(
@@ -1084,17 +1146,19 @@ export class PublicOsintFeedSource {
           speed: 0,
           altitude: undefined,
           object_type: st.trackType,
-          model: `${st.modelUk} · ${st.place.nameUk}`,
+          model: `${st.modelUk} · ${routeLabel}`,
           callsign: st.sourceLabel,
           measurement_accuracy: 3800,
           source_quality: 0.94,
-          confidence: 0.88,
+          confidence: trailHistory && trailHistory.length >= 2 ? 0.92 : 0.88,
           isSynthetic: false,
+          trailHistory,
           evidence: [
             "official_air_force_bulletin",
             "air_defense_osint",
             "alerts_in_ua_sitrep_verified",
-            ...(typeof st.heading === "number" ? ["explicit_air_force_heading"] : [])
+            ...(typeof orientHeading === "number" ? ["explicit_air_force_heading"] : []),
+            ...(trailHistory && trailHistory.length >= 2 ? ["corridor_sequence_verified"] : [])
           ],
           threatEvidence: ["official_air_force_bulletin", "air_defense_osint"],
           provenance: `Повітряні сили ЗСУ / alerts.in.ua: «${st.rawText}»`
@@ -1120,16 +1184,26 @@ export class PublicOsintFeedSource {
     const freshBulletins = this.recentCorroboratingBulletins.filter(
       (b) => now - b.publishedAt <= 20 * 60 * 1000 && isActiveAirThreatBulletin(b.text)
     );
-    const clustersByCity = new Map<string, { place: GeoPoint; items: CorroboratingBulletin[]; channels: Set<string> }>();
+    const clustersByCity = new Map<
+      string,
+      { place: GeoPoint; items: CorroboratingBulletin[]; channels: Set<string>; lineageGroups: Set<string> }
+    >();
     for (const b of freshBulletins) {
       const matchedCity = findCityInText(b.text);
       if (!matchedCity || !isControlledUkraineLocation(matchedCity.lat, matchedCity.lon)) continue;
       if (!this.isPlaceInActiveOblast(matchedCity, now)) continue;
       let cluster = clustersByCity.get(matchedCity.nameUk);
       if (!cluster) {
-        cluster = { place: matchedCity, items: [], channels: new Set<string>() };
+        cluster = {
+          place: matchedCity,
+          items: [],
+          channels: new Set<string>(),
+          lineageGroups: new Set<string>()
+        };
         clustersByCity.set(matchedCity.nameUk, cluster);
       }
+      const lineage = getSourceLineageGroup(b.channel, extractCitedPrimaryOrigin(b.text));
+      cluster.lineageGroups.add(lineage);
       if (!cluster.channels.has(b.channel)) {
         cluster.channels.add(b.channel);
         cluster.items.push(b);
@@ -1137,7 +1211,8 @@ export class PublicOsintFeedSource {
     }
 
     for (const cluster of clustersByCity.values()) {
-      if (cluster.channels.size < 2) continue;
+      // Strictly require >= 2 genuinely INDEPENDENT origin lineages — never promote 2 media copies of 1 primary post!
+      if (cluster.lineageGroups.size < 2) continue;
       const alreadyCovered = Array.from(bestByKey.values()).some(
         (existingU) =>
           typeof existingU.lat === "number" &&
@@ -1195,7 +1270,7 @@ export class PublicOsintFeedSource {
           altitude: undefined,
           object_type: classified.trackType,
           model: classified.modelName,
-          callsign: `Консенсус (${cluster.channels.size} дж.)`,
+          callsign: `Консенсус (${cluster.lineageGroups.size} дж.)`,
           measurement_accuracy: 4200,
           source_quality: Math.min(0.96, classified.sourceQuality),
           confidence: Math.min(0.94, classified.confidence),
@@ -1479,7 +1554,6 @@ export class PublicOsintFeedSource {
 
             const place = findCityInText(title);
             if (place && isInsideUkraineGeo(place.lat, place.lon)) {
-              matchedFeedRecords += 1;
               const rssTargetType: TrackType = /ракет|баліст|іскандер|кинджал|калібр|міг-31|х-101|х-59|х-69/i.test(title)
                 ? "munition"
                 : /каб|умпк|авіабомб|фаб/i.test(title)
@@ -1488,6 +1562,21 @@ export class PublicOsintFeedSource {
                 ? "uav"
                 : "unknown";
               if (rssTargetType === "unknown") continue;
+
+              const rssAuth = validatePublicWarningAuthenticity({
+                channel: feed.id,
+                text: title,
+                publishedAt: effectiveTs,
+                now,
+                maxAgeMs: 25 * 60 * 1000,
+                lat: place.lat,
+                lon: place.lon,
+                targetType: rssTargetType,
+                hasExplicitClass: true
+              });
+              if (!rssAuth.valid) continue;
+
+              matchedFeedRecords += 1;
 
               const rssModel =
                 rssTargetType === "munition"

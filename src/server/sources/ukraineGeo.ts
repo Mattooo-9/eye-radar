@@ -157,7 +157,7 @@ export const UKRAINE_CITIES: Record<string, GeoPoint> = {
   mayaky: { name: "Mayaky", nameUk: "Маяки", lat: 46.415, lon: 30.274, oblast: "Odesa", aliases: ["маяки"] },
   zakharivka: { name: "Zakharivka", nameUk: "Захарівка", lat: 47.332, lon: 29.756, oblast: "Odesa", aliases: ["захарівка", "захарівку", "захаровка"] },
   bilhorod_dnistrovskyi: { name: "Bilhorod-Dnistrovskyi", nameUk: "Білгород-Дністровський", lat: 46.192, lon: 30.344, oblast: "Odesa", aliases: ["білгород-дністровський", "белгород-днестровский"] },
-  yuzhne: { name: "Yuzhne", nameUk: "Южне", lat: 46.622, lon: 31.101, oblast: "Odesa", aliases: ["южне", "південне"] },
+  yuzhne: { name: "Pivdenne", nameUk: "Південне", lat: 46.622, lon: 31.101, oblast: "Odesa", aliases: ["південне", "южне"] },
   podilsk: { name: "Podilsk", nameUk: "Подільськ", lat: 47.742, lon: 29.534, oblast: "Odesa", aliases: ["подільськ", "подольск"] },
   zvenyhorodka: { name: "Zvenyhorodka", nameUk: "Звенигородка", lat: 49.071, lon: 30.967, oblast: "Cherkasy", aliases: ["звенигородка", "звенигородки"] },
   smila: { name: "Smila", nameUk: "Сміла", lat: 49.219, lon: 31.873, oblast: "Cherkasy", aliases: ["сміла", "смілу", "смела"] },
@@ -393,6 +393,13 @@ export const UKRAINE_CITIES: Record<string, GeoPoint> = {
   chaplyne: { name: "Chaplyne", nameUk: "Чаплине", lat: 48.128, lon: 36.236, oblast: "Dnipropetrovsk", isFrontline: true, aliases: ["чаплине", "чаплиного"] },
   dubovyky: { name: "Dubovyky", nameUk: "Дубовики", lat: 48.209, lon: 36.185, oblast: "Dnipropetrovsk", isFrontline: true, aliases: ["дубовики", "дубовиківська"] },
   narodychi: { name: "Narodychi", nameUk: "Народичі", lat: 51.203, lon: 29.082, oblast: "Zhytomyr", aliases: ["народичі", "народичів"] },
+  parafiivka: { name: "Parafiivka", nameUk: "Парафіївка", lat: 50.875, lon: 32.641, oblast: "Chernihiv", aliases: ["парафіївка", "парафіївку"] },
+  ichnia: { name: "Ichnia", nameUk: "Ічня", lat: 50.863, lon: 32.394, oblast: "Chernihiv", aliases: ["ічня", "ічню", "ічні"] },
+  korop: { name: "Korop", nameUk: "Короп", lat: 51.566, lon: 32.956, oblast: "Chernihiv", aliases: ["короп", "коропа"] },
+  komyshnia: { name: "Komyshnia", nameUk: "Комишня", lat: 50.184, lon: 33.686, oblast: "Poltava", aliases: ["комишня", "комишню"] },
+  petrivka_romenska: { name: "Petrivka-Romenska", nameUk: "Петрівка-Роменська", lat: 50.370, lon: 33.751, oblast: "Poltava", aliases: ["петрівка-роменська", "петрівку-роменську"] },
+  stepne_zp: { name: "Stepne", nameUk: "Степне", lat: 47.795, lon: 35.308, oblast: "Zaporizhzhia", isFrontline: true, aliases: ["степне", "степненська"] },
+  novooleksandrivka_dp: { name: "Novooleksandrivka", nameUk: "Новоолександрівка", lat: 48.348, lon: 34.996, oblast: "Dnipropetrovsk", aliases: ["новоолександрівка", "новоолександрівку"] },
 
   // Operational region centroids (matched only when no specific city/town fits)
   kyivshchyna: { name: "Kyiv Region", nameUk: "Київщина", lat: 50.45, lon: 30.52, oblast: "Kyiv", isRegion: true, aliases: ["київщина", "київщину", "київщині", "київська область", "киевская область"] },

@@ -715,14 +715,12 @@ export function classifyAirThreatSector(input: SectorClassificationInput): Secto
     `fact_${quality.factStatus}`
   ];
   const corroboratedBy: string[] = isOfficialSiren ? ["ДСНС / ОВА"] : [];
-  // Only orient confirmed threat glyphs when an explicit weapon class exists; keep unconfirmed sirens non-directional
+  // Never fabricate an inward frontline heading when no explicit course or verified wave vector exists
   let headingDeg: number | undefined =
-    hasExplicitFactualClass && factualTrackType !== "unknown"
-      ? upstreamCity
-        ? waveHeadingDeg
-        : inwardHeadingDeg
+    hasExplicitFactualClass && factualTrackType !== "unknown" && upstreamCity
+      ? waveHeadingDeg
       : undefined;
-  let hasExplicitHeading = false;
+  let hasExplicitHeading = Boolean(upstreamCity && hasExplicitFactualClass && factualTrackType !== "unknown");
   let callsign = isOfficialSiren ? "ДСНС / ППО" : "Консенсус ППО";
 
   if (matchedChannels.length > 0) {
@@ -734,10 +732,10 @@ export function classifyAirThreatSector(input: SectorClassificationInput): Secto
       corroboratedBy.push(`+${matchedChannels.length - 3} джерел`);
     }
     evidence.push("cross_source_bulletin_corroborated");
-    if (matchedChannels.length >= 2) {
+    if (quality.independentOriginsCount >= 2) {
       evidence.push("multi_source_consensus");
     }
-    callsign = isOfficialSiren ? "ДСНС / Зведення ППО" : `Консенсус (${matchedChannels.length} дж.)`;
+    callsign = isOfficialSiren ? "ДСНС / Зведення ППО" : `Консенсус (${quality.independentOriginsCount} дж.)`;
     if (explicitHeadingMatch && typeof explicitHeadingMatch.bulletin.heading === "number") {
       headingDeg = Math.round(explicitHeadingMatch.bulletin.heading);
       hasExplicitHeading = true;
@@ -758,10 +756,12 @@ export function classifyAirThreatSector(input: SectorClassificationInput): Secto
     evidence.push("contradiction_resolved");
   }
 
-  // Confidence strictly grounded in mathematical quality score Q and posterior probability (penalized on conflict)
+  // Confidence strictly grounded in independent origin count (syndicated copies do not boost certainty!)
   const freshnessFactor = Math.max(0.68, Math.exp(-ageMin / 140));
   const multiSourceBoost =
-    matchedChannels.length > 0 ? Math.min(0.16, 0.05 + (matchedChannels.length - 1) * 0.035) : 0;
+    quality.independentOriginsCount > 0
+      ? Math.min(0.16, 0.05 + Math.max(0, quality.independentOriginsCount - 1) * 0.045)
+      : 0;
   const rawCertainty = Math.min(
     0.95,
     (0.42 + quality.qualityScore * 0.30 + top.probability * 0.22 + multiSourceBoost + (nearThermal ? 0.05 : 0)) *

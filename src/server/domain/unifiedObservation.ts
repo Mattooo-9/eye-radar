@@ -67,6 +67,7 @@ export interface UnifiedObservation {
   // EW / Spoofing / Jamming Resiliency Flags
   isDegraded?: boolean;
   ewFlags?: string[];
+  trailHistory?: Array<[number, number, number]>;
 
   // Backward compatibility alias properties for legacy consumers
   id?: string;
@@ -169,6 +170,7 @@ export function createUnifiedObservation(partial: Partial<UnifiedObservation> & 
     isSynthetic: partial.isSynthetic ?? (sourceFamily === "simulation"),
     isDegraded: partial.isDegraded ?? false,
     ewFlags: partial.ewFlags ?? [],
+    trailHistory: partial.trailHistory,
 
     // Legacy backward-compatibility mirrors
     source_id: sourceId,
@@ -270,7 +272,8 @@ export function toObservation(u: UnifiedObservation): Observation {
       latency_ms: u.latency,
       isSynthetic: u.isSynthetic ?? false,
       isDegraded: u.isDegraded ?? false,
-      ewFlags: (u.ewFlags || []).join(",")
+      ewFlags: (u.ewFlags || []).join(","),
+      trailHistory: u.trailHistory
     }
   };
 }

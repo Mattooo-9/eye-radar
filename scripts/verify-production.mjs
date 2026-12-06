@@ -353,11 +353,77 @@ async function main() {
     return prov.includes("alerts.in.ua") && !/\bover\s/i.test(prov);
   });
 
+  // Independent Live SITREP Source Parity Check against raw https://alerts.in.ua/llm:
+  // 1) Boilerplate district sirens ("— 🛵 The threat of using UAVs." without "(N tracked)") MUST NOT appear as targets
+  // 2) No two active osint-sitrep-* targets may clone the exact same "passed X heading toward Y" provenance dispatch
+  // 3) OSINT targets with undefined measuredHeading MUST carry heading === -1 (NEVER fake 0° North)
+  const genericBoilerplateDroneLeaks = tracks.filter((t) => {
+    if (!String(t.id || "").startsWith("osint-sitrep-")) return false;
+    const prov = String((t.provenanceChain || [])[0]?.provenanceStr || "");
+    return !/\(\d+\s*tracked\)/i.test(prov) && /—\s*[^\w\n]*\s*The threat of using UAVs\.?«?$/i.test(prov);
+  });
+
+  const sitrepQuotes = new Map();
+  const clonedOriginDestPairs = [];
+  for (const t of tracks) {
+    if (!String(t.id || "").startsWith("osint-sitrep-")) continue;
+    const prov = String((t.provenanceChain || [])[0]?.provenanceStr || "");
+    const noteMatch = prov.match(/—\s*([^»]+?)»?\s*$/);
+    const note = (noteMatch?.[1] || "").trim().toLowerCase();
+    if (note && /\bpassed\b.+?\bheading\s+(?:toward|towards)\b/i.test(note)) {
+      if (sitrepQuotes.has(note)) {
+        clonedOriginDestPairs.push(`${sitrepQuotes.get(note)}+${t.id}`);
+      } else {
+        sitrepQuotes.set(note, t.id);
+      }
+    }
+  }
+
+  const fakeZeroNorthOsint = tracks.filter(
+    (t) =>
+      t.dataCategory === "osint_message" &&
+      (t.measuredHeading === undefined || t.measuredHeading === null) &&
+      t.heading !== -1
+  );
+
+  let liveSitrepParityDetail = "upstream_unreachable";
+  let liveSitrepParityOk = true;
+  try {
+    const rawSitrepRes = await fetchWithRetry("https://alerts.in.ua/llm", {
+      headers: { "User-Agent": "EyeRadar-Verifier/2.0" }
+    }, 2);
+    if (rawSitrepRes.ok) {
+      const md = await rawSitrepRes.text();
+      const sec4 = md.split(/##\s*4\.\s*THREAT ACTIVITY/i)[1]?.split(/##\s*[56]\./i)[0] || "";
+      const rawLines = sec4
+        .split(/\r?\n/)
+        .filter((l) => /^-\s*\*\*\d{1,2}:\d{2}\*\*/.test(l.trim()));
+      const trackedLines = rawLines.filter(
+        (l) => /\(\d+\s*tracked\)/i.test(l) || /heading|toward|towards|kab|guided aerial|missile|ballistic|high-speed/i.test(l)
+      );
+      const servedSitrepCount = tracks.filter((t) => String(t.id || "").startsWith("osint-sitrep-")).length;
+      liveSitrepParityDetail = `upstreamSec4Lines=${rawLines.length}, upstreamTrackedLines=${trackedLines.length}, servedSitrepTargets=${servedSitrepCount}`;
+      // If upstream clearly has >= 3 fresh tracked lines, /api/targets must not drop to 0 sitrep targets
+      if (trackedLines.length >= 3 && servedSitrepCount === 0 && (vercelAlerts.json?.count ?? 0) > 0) {
+        liveSitrepParityOk = false;
+      }
+    }
+  } catch {}
+
   check(
     "DOMAIN 2: AUTHENTICITY",
     "Map targets = airborne objects only (0 siren markers, 0 §6-resurrected sitrep targets)",
-    sirenMarkersAsTargets.length === 0 && sitrepWithoutOverClause.length === 0,
-    `sirenMarkers=${sirenMarkersAsTargets.map((t) => t.id).join(",") || "0"}, sitrepNoOver=${sitrepWithoutOverClause.map((t) => t.id).join(",") || "0"}`
+    sirenMarkersAsTargets.length === 0 &&
+      sitrepWithoutOverClause.length === 0 &&
+      genericBoilerplateDroneLeaks.length === 0,
+    `sirenMarkers=${sirenMarkersAsTargets.map((t) => t.id).join(",") || "0"}, boilerplateLeaks=${genericBoilerplateDroneLeaks.map((t) => t.id).join(",") || "0"}, sitrepNoOver=${sitrepWithoutOverClause.map((t) => t.id).join(",") || "0"}`
+  );
+
+  check(
+    "DOMAIN 2: LIVE PARITY",
+    "Independent live alerts.in.ua/llm parity (0 origin+dest clones, 0 fake 0°-North headings, live target correspondence)",
+    liveSitrepParityOk && clonedOriginDestPairs.length === 0 && fakeZeroNorthOsint.length === 0,
+    `${liveSitrepParityDetail}, clones=${clonedOriginDestPairs.join(",") || "0"}, fakeZeroNorth=${fakeZeroNorthOsint.map((t) => t.id).join(",") || "0"}`
   );
 
   check("DOMAIN 2: AUTHENTICITY", "0 synthetic tracks & 0 commercial airliners", synthCount === 0 && civilLeak.length === 0, `synthetic=${synthCount}, civilLeak=${civilLeak.length}`);
@@ -464,8 +530,17 @@ async function main() {
     `render=${renderSha.slice(0, 7)}, vercel=${vercelSha.slice(0, 7)}${expectRenderSha ? `, expectRender=${expectRenderSha.slice(0, 7)}` : ""}${expectVercelSha ? `, expectVercel=${expectVercelSha.slice(0, 7)}` : ""}`
   );
 
+  const d1 = results.filter((r) => r.domain.startsWith("DOMAIN 1"));
+  const d2 = results.filter((r) => r.domain.startsWith("DOMAIN 2"));
+  const d3 = results.filter((r) => r.domain.startsWith("DOMAIN 3"));
+  console.log(
+    `\nDOMAIN BREAKDOWN:\n` +
+      `  - DOMAIN 1 (Operability & Security):         ${d1.filter((r) => r.ok).length}/${d1.length} PASS\n` +
+      `  - DOMAIN 2 (Live Authenticity & Parity):     ${d2.filter((r) => r.ok).length}/${d2.length} PASS\n` +
+      `  - DOMAIN 3 (UI, Bundle & Offline Tiles):     ${d3.filter((r) => r.ok).length}/${d3.length} PASS`
+  );
   const failed = results.filter((r) => !r.ok);
-  console.log(`\nSUMMARY: ${results.length - failed.length}/${results.length} PASSED, ${failed.length} FAILED`);
+  console.log(`SUMMARY: ${results.length - failed.length}/${results.length} PASSED, ${failed.length} FAILED`);
   if (failed.length > 0) {
     process.exit(1);
   }
