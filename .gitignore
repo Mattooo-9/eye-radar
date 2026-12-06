@@ -7,3 +7,16 @@ data/
 .DS_Store
 
 .vercel
+
+# Local credentials and environment overrides
+.env.*
+!.env.example
+!.env.*.example
+*.pem
+*.key
+*.p12
+*.pfx
+.netrc
+.npmrc.local
+credentials.local.json
+secrets.local.json
