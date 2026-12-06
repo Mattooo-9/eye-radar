@@ -70,6 +70,8 @@ describe('MessageDeletionService (6-hour Auto-Deletion Queue)', () => {
     const res = await service.processPendingDeletions(mockTelegram);
     expect(res.errors).toBe(1);
     expect(attempts).toBe(1);
+    expect(service.getJob(chatId, messageId)?.lastError).toBe("telegram_deletion_unconfirmed");
+    expect(service.getJob(chatId, messageId)?.lastError).not.toContain("Network timeout");
     if (existsSync(testPath)) unlinkSync(testPath);
   });
 
@@ -96,7 +98,46 @@ describe('MessageDeletionService (6-hour Auto-Deletion Queue)', () => {
     const job = service2.getJob(555000, 9001);
     expect(job?.status).toBe('pending');
     expect(job?.retryCount).toBe(0);
+    expect(job?.lastError).toBe("telegram_rate_limited");
     expect(job?.deleteAt).toBeGreaterThanOrEqual(now + 12_000);
     if (existsSync(testPath)) unlinkSync(testPath);
+  });
+});
+
+describe('Message deletion — truthful outcomes', () => {
+  it('does not report a permanent Telegram rejection as deletion', async () => {
+    const testPath = resolve(process.cwd(), 'data', `test_del_denied_${Date.now()}.json`);
+    const service = new MessageDeletionService(testPath);
+    try {
+      await service.scheduleDeletion(1234567, 101, -5000);
+      const result = await service.processPendingDeletions({
+        deleteMessage: async () => { throw new Error("Bad Request: message can't be deleted"); }
+      });
+      expect(result.deleted).toBe(0);
+      expect(result.errors).toBe(1);
+      expect(service.getQueueDiagnostics().totalDeleted).toBe(0);
+    } finally {
+      if (existsSync(testPath)) unlinkSync(testPath);
+    }
+  });
+
+  it('keeps a failed manual purge pending for the deletion worker', async () => {
+    const testPath = resolve(process.cwd(), 'data', `test_del_purge_${Date.now()}.json`);
+    const service = new MessageDeletionService(testPath);
+    try {
+      await service.scheduleDeletion(1234567, 102);
+      const result = await service.purgeChatMessages(1234567, {
+        deleteMessage: async () => { throw new Error("Network timeout"); }
+      });
+      expect(result).toBe(0);
+      expect(service.getJob(1234567, 102)?.status).toBe('pending');
+      const confirmed = await service.purgeChatMessages(1234567, {
+        deleteMessage: async () => true
+      });
+      expect(confirmed).toBe(1);
+      expect(service.getJob(1234567, 102)).toBeUndefined();
+    } finally {
+      if (existsSync(testPath)) unlinkSync(testPath);
+    }
   });
 });

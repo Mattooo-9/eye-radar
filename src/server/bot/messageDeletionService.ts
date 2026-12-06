@@ -40,6 +40,9 @@ export const TEST_TTL_MS = RETENTION_POLICY.BOT_TEST_TTL_MS;
 const getBotTokenFromEnv = (): string =>
   (process.env.BOT_TOKEN || process.env.TELEGRAM_BOT_TOKEN || "").trim();
 
+const isAlreadyAbsentTelegramError = (msg: string): boolean =>
+  msg.toLowerCase().includes("message to delete not found");
+
 const isNonRetryableTelegramError = (msg: string): boolean => {
   const lower = msg.toLowerCase();
   return (
@@ -89,7 +92,7 @@ export class MessageDeletionService {
         }
       }
     } catch (err) {
-      log.warn({ err: err instanceof Error ? err.message : String(err) }, "Could not read local queue file");
+      log.warn("Could not read local queue file");
     }
   }
 
@@ -104,7 +107,7 @@ export class MessageDeletionService {
       writeFileSync(tempPath, data, "utf8");
       renameSync(tempPath, this.storagePath);
     } catch (err) {
-      log.warn({ err: err instanceof Error ? err.message : String(err) }, "Failed to persist local queue");
+      log.warn("Failed to persist local queue");
     }
   }
 
@@ -196,7 +199,7 @@ export class MessageDeletionService {
         client.release();
       }
     } catch (err) {
-      log.warn({ err: err instanceof Error ? err.message : String(err) }, "PostgreSQL queue unavailable, using local fallback");
+      log.warn("PostgreSQL queue unavailable, using local fallback");
       this.isPostgresAvailable = false;
     }
   }
@@ -255,7 +258,7 @@ export class MessageDeletionService {
           [chatId, messageId, now, deleteAt, now, category, opts.dedupKey ?? null, holdUntilClear]
         );
       } catch (err) {
-        log.warn({ err: err instanceof Error ? err.message : String(err) }, "Failed to insert deletion job into Postgres");
+        log.warn("Failed to insert deletion job into Postgres");
       }
     }
   }
@@ -414,7 +417,7 @@ export class MessageDeletionService {
             });
           }
         } catch (err) {
-          log.warn({ err: err instanceof Error ? err.message : String(err) }, "Postgres query failed during deletion sweep");
+          log.warn("Postgres query failed during deletion sweep");
         }
       }
 
@@ -462,14 +465,14 @@ export class MessageDeletionService {
                   retryAfterMs = Number(data.parameters.retry_after) * 1000;
                   throw new Error(desc);
                 }
-                if (isNonRetryableTelegramError(desc)) {
-                  success = true;
-                } else {
-                  throw new Error(desc);
-                }
+                throw new Error(desc);
               } else {
+                const data = await res.json() as { ok?: boolean; result?: boolean; description?: string };
+                if (data.ok !== true || data.result !== true) throw new Error(data.description || "Telegram deletion not confirmed");
                 success = true;
               }
+            } else {
+              throw new Error("Telegram bot token unavailable");
             }
           }
         } catch (err: any) {
@@ -478,17 +481,21 @@ export class MessageDeletionService {
           if (typeof tgRetryAfter === "number" && tgRetryAfter > 0) {
             retryAfterMs = tgRetryAfter * 1000;
           }
-          if (isNonRetryableTelegramError(errMsg)) {
+          if (isAlreadyAbsentTelegramError(errMsg)) {
             success = true;
+          } else if (isNonRetryableTelegramError(errMsg)) {
+            errorCount++;
+            job.status = "failed";
+            job.lastError = "telegram_deletion_not_permitted";
           } else if (retryAfterMs !== null) {
             // Respect Telegram API 429 retry_after cleanly WITHOUT consuming a failure retry slot
             errorCount++;
-            job.lastError = errMsg;
+            job.lastError = "telegram_rate_limited";
             job.deleteAt = now + retryAfterMs;
           } else {
             errorCount++;
             job.retryCount = (job.retryCount || 0) + 1;
-            job.lastError = errMsg;
+            job.lastError = "telegram_deletion_unconfirmed";
 
             if (job.retryCount >= RETENTION_POLICY.BOT_MAX_RETRY_COUNT) {
               job.status = "failed";
@@ -597,17 +604,29 @@ export class MessageDeletionService {
         if (tg) {
           await tg.deleteMessage(chatId, msgId);
         } else if (token) {
-          await fetch(`https://api.telegram.org/bot${token}/deleteMessage`, {
+          const response = await fetch(`https://api.telegram.org/bot${token}/deleteMessage`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ chat_id: chatId, message_id: msgId }),
             signal: AbortSignal.timeout(4000)
           });
+          const result = await response.json() as { ok?: boolean; result?: boolean; description?: string };
+          if (!response.ok || result.ok !== true || result.result !== true) {
+            throw new Error(result.description || "Telegram deletion not confirmed");
+          }
+        } else {
+          throw new Error("Telegram bot token unavailable");
         }
         await this.markCompleted(chatId, msgId);
         purged++;
-      } catch {
-        await this.markCompleted(chatId, msgId);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        if (isAlreadyAbsentTelegramError(message)) {
+          await this.markCompleted(chatId, msgId);
+        } else {
+          // Preserve the pending record for the regular deletion worker. Do not log personal identifiers or raw API errors.
+          log.warn("Chat message deletion not confirmed");
+        }
       }
     }
 
