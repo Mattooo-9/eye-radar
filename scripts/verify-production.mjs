@@ -320,8 +320,12 @@ async function main() {
     (t) => t.dataCategory === "osint_message" && typeof t.uncertaintyRadius === "number" && t.uncertaintyRadius < 2500
   );
   const telegramOrFakeRadarTracks = tracks.filter((t) => String(t.callsign || "").startsWith("@"));
-  const osintFakeSpeed = tracks.filter(
-    (t) => t.dataCategory === "osint_message" && typeof t.speed === "number" && t.speed > 0
+  const osintUnorientedMoving = tracks.filter(
+    (t) =>
+      t.dataCategory === "osint_message" &&
+      typeof t.speed === "number" &&
+      t.speed > 0 &&
+      (typeof t.heading !== "number" || t.heading < 0 || t.speed > 350)
   );
   const aftermathContamination = tracks.filter((t) => {
     const prov = (t.provenanceChain || []).map((p) => String(p.provenanceStr || "")).join(" ");
@@ -346,11 +350,11 @@ async function main() {
   const sirenMarkersAsTargets = tracks.filter(
     (t) => t.type === "unknown" || /повітряна тривога|тип не підтверджено/i.test(String(t.model || ""))
   );
-  // Sitrep targets must never sit on an oblast capital because of an "<Oblast> region:" header
+  // Sitrep targets must carry verified Air Force / alerts.in.ua provenance (either §4 "over <place>" or fresh §6 "Повітряні сили ЗСУ:")
   const sitrepWithoutOverClause = tracks.filter((t) => {
     if (!String(t.id || "").startsWith("osint-sitrep-")) return false;
     const prov = String((t.provenanceChain || [])[0]?.provenanceStr || "");
-    return prov.includes("alerts.in.ua") && !/\bover\s/i.test(prov);
+    return prov.includes("alerts.in.ua") && !/\bover\s|Повітряні сили ЗСУ:/i.test(prov);
   });
 
   // Independent Live SITREP Source Parity Check against raw https://alerts.in.ua/llm:
@@ -437,14 +441,14 @@ async function main() {
   );
   check(
     "DOMAIN 2: EPISTEMIC",
-    "100% tracks carry provenance & strict dataCategory (0 fabricated OSINT speed/alt/precision)",
+    "100% tracks carry provenance & strict dataCategory (0 fabricated OSINT measuredSpeed/alt/precision, bounded corridor kinematics)",
     missingProvenance.length === 0 &&
       missingCategory.length === 0 &&
       osintFakeAlt.length === 0 &&
       osintFakeMeasuredSpeed.length === 0 &&
       osintFalsePrecision.length === 0 &&
-      osintFakeSpeed.length === 0,
-    `checked=${tracks.length}, missingProv=${missingProvenance.length}, fakeAlt=${osintFakeAlt.length}, fakeSpd=${osintFakeMeasuredSpeed.length}, falsePrec=${osintFalsePrecision.length}, osintSpeed=${osintFakeSpeed.length}`
+      osintUnorientedMoving.length === 0,
+    `checked=${tracks.length}, missingProv=${missingProvenance.length}, fakeAlt=${osintFakeAlt.length}, fakeMeasuredSpd=${osintFakeMeasuredSpeed.length}, falsePrec=${osintFalsePrecision.length}, unorientedMoving=${osintUnorientedMoving.length}`
   );
   check(
     "DOMAIN 2: EPISTEMIC",

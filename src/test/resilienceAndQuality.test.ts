@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import { describe, expect, it } from "vitest";
 import {
+  computeCorridorKinematics,
   computeNoisyOrReliability,
   correlateCorridorSequence,
   deduplicateBulletins,
@@ -8,7 +9,7 @@ import {
   resolveContradictions,
   validatePublicWarningAuthenticity
 } from "../server/core/dataQualityEngine.js";
-import { parseAlertsInUaSitrep } from "../server/sources/alertsSitrepParser.js";
+import { parseAlertsInUaSitrep, parseEnglishAirForceDirection } from "../server/sources/alertsSitrepParser.js";
 import {
   decodeBinaryTracks,
   encodeBinaryDelta,
@@ -475,5 +476,72 @@ describe("Syndication De-Inflation, 5-Axis Warning Authenticity, Corridor Contin
     const decodedDelta = decodeBinaryTracks(deltaBuf, prevMap);
     expect(decodedDelta.tracks[0][4]).toBeCloseTo(265.5, 1);
     expect(decodedDelta.tracks[1][4]).toBe(-1);
+  });
+
+  it("resolves subregion corridors ('from the north of Chernihiv to the north of Kyiv'), urban §6 waypoint chains, and real-time corridor kinematics", () => {
+    // 1. "north of <Region>" is a geographic subregion, NEVER cardinal 180° South or 0° North!
+    const chernihivToKyiv = parseEnglishAirForceDirection(
+      "Jet-powered drone from the north of Chernihiv region to the north of Kyiv region"
+    );
+    expect(chernihivToKyiv).toBeGreaterThan(195);
+    expect(chernihivToKyiv).toBeLessThan(265);
+
+    const bryanskToChernihiv = parseEnglishAirForceDirection(
+      "Jet-powered drones from Bryansk region, Russia, to the north of Chernihiv region"
+    );
+    expect(bryanskToChernihiv).toBeGreaterThan(195);
+    expect(bryanskToChernihiv).toBeLessThan(255);
+
+    // 2. Minute-by-minute §6 urban waypoint chain across Kyiv + Zaporizhzhia oblast-approach rescue + KAB border guard
+    const now = Date.parse("2026-12-06T17:56:00Z"); // 19:56 Kyiv
+    const liveMd = [
+      "## 4. THREAT ACTIVITY",
+      "- **19:55 — missiles in flight** over Dniprovskyi raion (Дніпровський район) — | 💣guided aerial bombs (KAB) to Donetsk region",
+      "",
+      "Heading toward the eastern Dnipropetrovsk region",
+      "- **19:53 — attack drones (1 tracked)** over Zaporizka oblast (Запорізька область) — A jet drone is approaching Zaporizhzhia from the south",
+      "## 6. LAST THREAT MESSAGES",
+      "- **19:49** — Повітряні сили ЗСУ, official: Darnytskyi Bridge Poznyaky",
+      "- **19:49** — Повітряні сили ЗСУ, official: Podil Darnytskyi Bridge",
+      "- **19:48** — Повітряні сили ЗСУ, official: Pochaina Podil",
+      "- **19:48** — Повітряні сили ЗСУ, official: Vynohradar Pochaina",
+      "- **19:47** — Повітряні сили ЗСУ, official: Jet-powered drone to Kyiv from the north Vynohradar"
+    ].join("\n");
+
+    const parsed = parseAlertsInUaSitrep(liveMd, now);
+    // Zaporizhzhia approach rescued from over-oblast row with 0° Northbound vector
+    const zp = parsed.activeThreats.find((t) => t.place.nameUk === "Запоріжжя");
+    expect(zp).toBeDefined();
+    expect(zp?.heading).toBe(0);
+    expect(zp?.modelUk).toBe("Реактивний БпЛА");
+
+    // Frontline KABs anchored at Mezhova (eastern Dnipropetrovsk border) as bomb, NEVER Cruise Missile on Dnipro city!
+    const mezhova = parsed.activeThreats.find((t) => t.place.nameUk === "Межова");
+    expect(mezhova?.trackType).toBe("bomb");
+    expect(parsed.activeThreats.find((t) => t.place.nameUk === "Дніпро")).toBeUndefined();
+
+    // §6 urban chain resolves Poznyaky with SE bearing (Darnytskyi Bridge -> Poznyaky) and Реактивний БпЛА class!
+    const poznyaky = parsed.airForceMessages.find((m) => m.place.nameUk.startsWith("Позняки"));
+    expect(poznyaky).toBeDefined();
+    expect(poznyaky?.modelUk).toBe("Реактивний БпЛА");
+    expect(poznyaky?.heading).toBeGreaterThan(105);
+    expect(poznyaky?.heading).toBeLessThan(145);
+
+    // 3. Corridor kinematics advances target smoothly along course without overshooting destination
+    const kin = computeCorridorKinematics({
+      anchorLat: 47.943,
+      anchorLon: 35.432,
+      publishedAt: now - 120_000, // 2 min ago at Vilniansk
+      now,
+      headingDeg: 242,
+      trackType: "uav",
+      isJet: true,
+      destLat: 47.839,
+      destLon: 35.140 // Zaporizhzhia (~24.6 km)
+    });
+    expect(kin.liveSpeedMs).toBeGreaterThan(45);
+    expect(kin.lat).toBeLessThan(47.943);
+    expect(kin.lon).toBeLessThan(35.432);
+    expect(kin.lon).toBeGreaterThan(35.140); // Never overshoots Zaporizhzhia!
   });
 });

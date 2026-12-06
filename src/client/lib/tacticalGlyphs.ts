@@ -66,61 +66,6 @@ export function renderTacticalGlyph(
   ctx.lineJoin = "round";
   ctx.lineCap = "round";
 
-  // Non-directional contact (when Air Force / OSINT states settlement presence without a course vector):
-  // Render an omnidirectional tactical diamond + center core in the target's class color — NEVER a pointed nose faking 0° North!
-  if (!hasDirection && type !== "unknown") {
-    const r = s * 0.72;
-    ctx.beginPath();
-    ctx.moveTo(0, -r);
-    ctx.lineTo(r, 0);
-    ctx.lineTo(0, r);
-    ctx.lineTo(-r, 0);
-    ctx.closePath();
-    ctx.fillStyle = color;
-    ctx.globalAlpha = 0.28;
-    ctx.fill();
-    ctx.globalAlpha = 1;
-    ctx.strokeStyle = isSelected ? "#ffffff" : color;
-    ctx.lineWidth = 1.6;
-    ctx.stroke();
-
-    ctx.beginPath();
-    ctx.arc(0, 0, s * 0.24, 0, Math.PI * 2);
-    ctx.fillStyle = color;
-    ctx.fill();
-    ctx.strokeStyle = "#0f172a";
-    ctx.lineWidth = 1.0;
-    ctx.stroke();
-
-    ctx.restore();
-    return;
-  }
-
-  // Forward flight-course vector stem + arrowhead (oriented along -Y = 0° before canvas rotation)
-  if (hasDirection && type !== "unknown") {
-    const vecLen = speedKmh > 350 ? s * 2.15 : s * 1.85;
-    ctx.save();
-    ctx.strokeStyle = isSelected ? "#ffffff" : color;
-    ctx.lineWidth = isSelected ? 1.8 : 1.45;
-    ctx.beginPath();
-    ctx.moveTo(0, -s * 0.96);
-    ctx.lineTo(0, -vecLen);
-    ctx.stroke();
-
-    // Crisp tactical arrowhead at vector tip
-    const headLen = Math.max(3.6, s * 0.30);
-    const headHalfW = Math.max(2.6, s * 0.21);
-    ctx.fillStyle = isSelected ? "#ffffff" : color;
-    ctx.beginPath();
-    ctx.moveTo(0, -vecLen - 1.5);
-    ctx.lineTo(headHalfW, -vecLen + headLen);
-    ctx.lineTo(0, -vecLen + headLen * 0.68);
-    ctx.lineTo(-headHalfW, -vecLen + headLen);
-    ctx.closePath();
-    ctx.fill();
-    ctx.restore();
-  }
-
   if (type === "aircraft") {
     const isAwacs = /E-3|SENTRY|AWACS/i.test(model);
     // Swept-wing jet aircraft silhouette
@@ -324,33 +269,42 @@ export function renderTacticalGlyph(
     ctx.arc(0, 0, s * 0.17, 0, Math.PI * 2);
     ctx.fill();
   } else {
-    // Confirmed UAV (Geran / Italmas / Gerber / Recon) delta-wing silhouette
-    ctx.fillStyle = color;
+    // Confirmed UAV (Jet UAV / Geran / Italmas / Gerber / Recon) aerodynamic delta-wing silhouette
+    // Oriented strictly nose-forward (-Y = 0°) with ZERO sticking-out arrows!
+    const isJetUav = /реактив|jet/i.test(model);
+    ctx.fillStyle = isJetUav ? "#f43f5e" : color;
     ctx.strokeStyle = isSelected ? "#ffffff" : "#450a0a";
     ctx.lineWidth = 1.15;
 
     ctx.beginPath();
-    ctx.moveTo(0, -s * 0.92); // Pointed nose cone
-    ctx.lineTo(s * 0.16, -s * 0.42);
-    ctx.lineTo(s * 0.78, s * 0.45); // Delta wingtip leading edge
+    ctx.moveTo(0, -s * 0.98); // Sharp forward nose cone (ПЕРЕД)
+    ctx.lineTo(s * 0.15, -s * 0.44);
+    ctx.lineTo(s * 0.78, s * 0.44); // Delta wingtip leading edge
     ctx.lineTo(s * 0.78, s * 0.66); // Wingtip stabilizer fin
     ctx.lineTo(s * 0.20, s * 0.46);
-    ctx.lineTo(0, s * 0.64); // Rear pusher motor housing
+    ctx.lineTo(0, s * 0.64); // Rear motor / turbojet nozzle
     ctx.lineTo(-s * 0.20, s * 0.46);
     ctx.lineTo(-s * 0.78, s * 0.66);
-    ctx.lineTo(-s * 0.78, s * 0.45);
-    ctx.lineTo(-s * 0.16, -s * 0.42);
+    ctx.lineTo(-s * 0.78, s * 0.44);
+    ctx.lineTo(-s * 0.15, -s * 0.44);
     ctx.closePath();
     ctx.fill();
     ctx.stroke();
 
-    // Fuselage spine highlight
-    ctx.strokeStyle = "#fecaca";
-    ctx.lineWidth = 0.9;
+    // Forward nose & fuselage spine highlight so nose orientation is unmistakable at a glance
+    ctx.strokeStyle = "#ffe4e6";
+    ctx.lineWidth = 1.0;
     ctx.beginPath();
-    ctx.moveTo(0, -s * 0.72);
-    ctx.lineTo(0, s * 0.46);
+    ctx.moveTo(0, -s * 0.80);
+    ctx.lineTo(0, s * 0.44);
     ctx.stroke();
+
+    if (isJetUav) {
+      ctx.fillStyle = "#fde047";
+      ctx.beginPath();
+      ctx.arc(0, s * 0.66, s * 0.11, 0, Math.PI * 2);
+      ctx.fill();
+    }
   }
 
   ctx.restore();

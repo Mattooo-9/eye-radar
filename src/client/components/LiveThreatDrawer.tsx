@@ -137,7 +137,6 @@ export const LiveThreatDrawer: React.FC<LiveThreatDrawerProps> = ({
         type="button"
         className={`live-threat-row ${isSelected ? "selected" : ""} ${!item.isSensor ? "combat" : ""}`}
         onClick={() => {
-          window.Telegram?.WebApp?.HapticFeedback?.impactOccurred?.("light");
           onSelectTarget(item.packet);
           setExpanded(false);
         }}
@@ -236,7 +235,6 @@ export const LiveThreatDrawer: React.FC<LiveThreatDrawerProps> = ({
         type="button"
         className={`live-threat-pill ${confirmedOsintItems.length > 0 || unknownSirenItems.length > 0 || activeAlerts.length > 0 ? "has-combat" : "calm"}`}
         onClick={() => {
-          window.Telegram?.WebApp?.HapticFeedback?.impactOccurred?.("light");
           setExpanded((prev) => !prev);
         }}
         title="Відкрити розділений список підтверджених цілей, невідомих сирен, очевидців та сенсорів ADS-B"

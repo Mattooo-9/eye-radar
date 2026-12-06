@@ -840,8 +840,10 @@ export class TrackManager {
       if (entry.state.speed > 2 && entry.state.heading !== undefined && hasDirectionalVector) {
         const dist = entry.state.speed * dt;
         const nextPos = destinationPoint(entry.state.lat, entry.state.lon, entry.state.heading, dist);
-        entry.state.lat = Math.round(nextPos.lat * 1_000_000) / 1_000_000;
-        entry.state.lon = Math.round(nextPos.lon * 1_000_000) / 1_000_000;
+        if (isInsideUkraineGeo(nextPos.lat, nextPos.lon)) {
+          entry.state.lat = Math.round(nextPos.lat * 1_000_000) / 1_000_000;
+          entry.state.lon = Math.round(nextPos.lon * 1_000_000) / 1_000_000;
+        }
         entry.state.timestamp = now;
 
         // Coasting targets slightly increase uncertainty radius

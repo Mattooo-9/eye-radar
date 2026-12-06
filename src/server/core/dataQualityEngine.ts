@@ -584,6 +584,7 @@ export interface CorridorPointCandidate {
 export interface CorridorCorrelationOutcome {
   supersededIds: Set<string>;
   derivedHeadingById: Map<string, number>;
+  derivedSpeedMsById: Map<string, number>;
   trailById: Map<string, Array<[number, number, number]>>;
 }
 
@@ -599,15 +600,16 @@ function bearingDeg(lat1: number, lon1: number, lat2: number, lon2: number): num
 
 /**
  * Mathematically links consecutive real Air Force sightings P1(t1) -> P2(t2) of the same aerial threat class
- * along a physically valid speed & bearing corridor:
+ * along a physically valid speed & bearing corridor (both regional hops and urban 1-min waypoint hops):
  * - Propeller UAV: 85 .. 310 km/h
- * - Jet-powered UAV: 210 .. 720 km/h
- * - Cruise missile: 450 .. 1400 km/h
- * Suppresses the upstream stale ghost P1 once superseded by P2 and records the verified [P1, P2] trail!
+ * - Jet-powered UAV: 190 .. 750 km/h
+ * - Cruise missile: 450 .. 1450 km/h
+ * Suppresses the upstream stale ghost P1 once superseded by P2 and records empirical velocity + [P1..Pk] trail!
  */
 export function correlateCorridorSequence(candidates: CorridorPointCandidate[]): CorridorCorrelationOutcome {
   const supersededIds = new Set<string>();
   const derivedHeadingById = new Map<string, number>();
+  const derivedSpeedMsById = new Map<string, number>();
   const trailById = new Map<string, Array<[number, number, number]>>();
 
   const sorted = [...candidates].sort((a, b) => a.publishedAt - b.publishedAt);
@@ -615,36 +617,37 @@ export function correlateCorridorSequence(candidates: CorridorPointCandidate[]):
     const prev = sorted[i];
     if (supersededIds.has(prev.id)) continue;
 
-    let bestNext: { item: CorridorPointCandidate; brg: number; distM: number } | null = null;
+    let bestNext: { item: CorridorPointCandidate; brg: number; distM: number; speedMs: number } | null = null;
     for (let j = i + 1; j < sorted.length; j++) {
       const curr = sorted[j];
       if (curr.trackType !== prev.trackType || curr.isJet !== prev.isJet) continue;
-      const dtHours = (curr.publishedAt - prev.publishedAt) / 3_600_000;
-      // Require 2 .. 28 minutes separation
-      if (dtHours < 2 / 60 || dtHours > 28 / 60) continue;
+      const dtSec = Math.max(25, (curr.publishedAt - prev.publishedAt) / 1000);
+      const dtHours = dtSec / 3600;
+      if (dtSec > 28 * 60) continue;
 
       const distM = haversineMeters(prev.lat, prev.lon, curr.lat, curr.lon);
-      if (distM < 8_000 || distM > 180_000) continue;
+      if (distM < 2_200 || distM > 185_000) continue;
 
       const speedKmh = (distM / 1000) / dtHours;
       const [minKmh, maxKmh] =
         prev.trackType === "munition"
-          ? [450, 1400]
+          ? [450, 1450]
           : prev.isJet
-          ? [210, 720]
+          ? [190, 750]
           : [85, 310];
       if (speedKmh < minKmh || speedKmh > maxKmh) continue;
 
       const brg = Math.round(bearingDeg(prev.lat, prev.lon, curr.lat, curr.lon)) % 360;
-      if (typeof prev.heading === "number" && angularDiffDeg(prev.heading, brg) > 50) {
+      if (typeof prev.heading === "number" && angularDiffDeg(prev.heading, brg) > 55) {
         continue;
       }
       if (typeof curr.heading === "number" && angularDiffDeg(curr.heading, brg) > 65) {
         continue;
       }
 
+      const speedMs = Math.round((speedKmh / 3.6) * 10) / 10;
       if (!bestNext || distM < bestNext.distM) {
-        bestNext = { item: curr, brg, distM };
+        bestNext = { item: curr, brg, distM, speedMs };
       }
     }
 
@@ -655,11 +658,76 @@ export function correlateCorridorSequence(candidates: CorridorPointCandidate[]):
         ...prevTrail,
         [bestNext.item.lat, bestNext.item.lon, bestNext.item.publishedAt]
       ]);
+      derivedSpeedMsById.set(bestNext.item.id, bestNext.speedMs);
       if (typeof bestNext.item.heading !== "number") {
         derivedHeadingById.set(bestNext.item.id, bestNext.brg);
       }
     }
   }
 
-  return { supersededIds, derivedHeadingById, trailById };
+  return { supersededIds, derivedHeadingById, derivedSpeedMsById, trailById };
+}
+
+/**
+ * Computes bounded real-time corridor kinematic propagation from an Air Force sighting anchor:
+ * - Uses empirical corridor speed when available, otherwise physical cruise envelope per weapon class
+ * - Exponentially damps velocity over elapsed age so an unrefreshed sighting never drifts indefinitely
+ * - Strictly caps excursion at <= 82% of distance to destinationPlace (when named) and <= maxExcursionM
+ */
+export function computeCorridorKinematics(params: {
+  anchorLat: number;
+  anchorLon: number;
+  publishedAt: number;
+  now: number;
+  headingDeg?: number;
+  trackType: TrackType;
+  isJet: boolean;
+  empiricalSpeedMs?: number;
+  destLat?: number;
+  destLon?: number;
+}): { lat: number; lon: number; liveSpeedMs: number } {
+  const { anchorLat, anchorLon, publishedAt, now, headingDeg, trackType, isJet, empiricalSpeedMs, destLat, destLon } = params;
+  if (typeof headingDeg !== "number" || !Number.isFinite(headingDeg) || headingDeg < 0) {
+    return { lat: anchorLat, lon: anchorLon, liveSpeedMs: 0 };
+  }
+
+  const baseCruiseMs =
+    typeof empiricalSpeedMs === "number" && empiricalSpeedMs > 15
+      ? empiricalSpeedMs
+      : trackType === "munition"
+      ? 215
+      : trackType === "bomb"
+      ? 170
+      : isJet
+      ? 86
+      : 46;
+
+  const tauSec = trackType === "munition" || trackType === "bomb" ? 150 : isJet ? 300 : 420;
+  const maxExcursionM = trackType === "munition" ? 32_000 : trackType === "bomb" ? 18_000 : isJet ? 26_000 : 22_000;
+
+  let capDistM = maxExcursionM;
+  if (typeof destLat === "number" && typeof destLon === "number") {
+    const dToDest = haversineMeters(anchorLat, anchorLon, destLat, destLon);
+    if (dToDest > 2_000) {
+      capDistM = Math.min(capDistM, dToDest * 0.82);
+    }
+  }
+
+  const elapsedSec = Math.max(0, (now - publishedAt) / 1000);
+  // Integrated distance for exponentially damped velocity v(t) = v0 * exp(-t / tau): d(t) = v0 * tau * (1 - exp(-t / tau))
+  const rawAdvanceM = baseCruiseMs * tauSec * (1 - Math.exp(-elapsedSec / tauSec));
+  const advanceM = Math.min(capDistM, rawAdvanceM);
+  const reachedCap = rawAdvanceM >= capDistM;
+  const instantaneousMs = reachedCap ? 0 : Math.round(baseCruiseMs * Math.exp(-elapsedSec / tauSec) * 10) / 10;
+
+  const hRad = (headingDeg * Math.PI) / 180;
+  const latCos = Math.cos((anchorLat * Math.PI) / 180) || 1;
+  const nextLat = anchorLat + (advanceM * Math.cos(hRad)) / 111_139;
+  const nextLon = anchorLon + (advanceM * Math.sin(hRad)) / (111_139 * latCos);
+
+  return {
+    lat: Math.round(nextLat * 1_000_000) / 1_000_000,
+    lon: Math.round(nextLon * 1_000_000) / 1_000_000,
+    liveSpeedMs: instantaneousMs >= 6 ? instantaneousMs : 0
+  };
 }

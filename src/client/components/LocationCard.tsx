@@ -51,12 +51,9 @@ export const LocationCard = ({
       });
       if (res.ok) {
         setSubscribed(true);
-        window.Telegram?.WebApp?.HapticFeedback?.notificationOccurred?.("success");
-      } else {
-        window.Telegram?.WebApp?.HapticFeedback?.notificationOccurred?.("error");
       }
     } catch {
-      window.Telegram?.WebApp?.HapticFeedback?.notificationOccurred?.("error");
+      // Ignore network error
     } finally {
       setSubscribing(false);
     }
@@ -73,7 +70,6 @@ export const LocationCard = ({
     const text = `📍 ${intel.landmarkDesc} [${lat.toFixed(5)}°N, ${lon.toFixed(5)}°E] | Тривога: ${alertLabel} | Цілей у секторі: ${intel.nearbyThreats.length}`;
     void navigator.clipboard.writeText(text);
     setCopied(true);
-    window.Telegram?.WebApp?.HapticFeedback?.notificationOccurred?.("success");
     setTimeout(() => setCopied(false), 2000);
   };
 

@@ -41,9 +41,7 @@ export const LiveTimelineBar: React.FC<LiveTimelineBarProps> = ({
   onSelectSolarMode
 }) => {
   const triggerHaptic = () => {
-    try {
-      window.Telegram?.WebApp?.HapticFeedback?.impactOccurred?.("light");
-    } catch {}
+    // Haptic feedback disabled per user requirement
   };
 
   const cycleTier = () => {

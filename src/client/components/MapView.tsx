@@ -3,7 +3,6 @@ import maplibregl, { type Map } from "maplibre-gl";
 import type { ImpactEvent, TrackPacket } from "../hooks/useWsRadar";
 import type { TrustedLocation } from "../location/useTrustedLocation";
 import { destinationPoint, haversineMeters } from "../lib/geo";
-import { soundEngine } from "../lib/sound";
 import { getSubsolarPoint, getTerminatorCoordinates, getLocalSolarStatus } from "../lib/solarTerminator";
 import { findNearestLandmark } from "../lib/landmarks";
 import { getLiveWeatherRadarTileUrl } from "../lib/weatherRadar";
@@ -2337,7 +2336,6 @@ export const MapView = memo(({
         }
         if (closestImpact) {
           onSelectImpactRef.current?.(closestImpact);
-          window.Telegram?.WebApp?.HapticFeedback?.impactOccurred?.("medium");
           return;
         }
       }
@@ -2359,51 +2357,50 @@ export const MapView = memo(({
       }
       if (closestTarget) {
         onSelectTargetRef.current?.(closestTarget);
-        window.Telegram?.WebApp?.HapticFeedback?.impactOccurred?.("light");
         return;
       }
 
-      // 3. Check if a FIRMS hotspot was clicked
-      const firms = trackStore.getFirmsEvents();
-      let closestFirms: ClientUncertaintyEvent | null = null;
-      let minFirmsDist = 24;
-      for (const f of firms) {
-        const pt = map.project([f.lon, f.lat]);
-        const dist = Math.hypot(pt.x - clickX, pt.y - clickY);
-        if (dist < minFirmsDist) {
-          minFirmsDist = dist;
-          closestFirms = f;
+      // 3. Check if a FIRMS hotspot was clicked (only when FIRMS layer is active)
+      if (showFirmsRef.current) {
+        const firms = trackStore.getFirmsEvents();
+        let closestFirms: ClientUncertaintyEvent | null = null;
+        let minFirmsDist = 24;
+        for (const f of firms) {
+          const pt = map.project([f.lon, f.lat]);
+          const dist = Math.hypot(pt.x - clickX, pt.y - clickY);
+          if (dist < minFirmsDist) {
+            minFirmsDist = dist;
+            closestFirms = f;
+          }
         }
-      }
-      if (closestFirms) {
-        const firmsPacket: TrackPacket = [
-          closestFirms.id,
-          "thermal" as any,
-          closestFirms.lat,
-          closestFirms.lon,
-          0,
-          0,
-          closestFirms.timestamp,
-          closestFirms.confidence,
-          closestFirms.uncertaintyRadius,
-          "low" as any,
-          0,
-          "NASA FIRMS Thermal",
-          "HOTSPOT"
-        ];
-        onSelectTargetRef.current?.(firmsPacket);
-        window.Telegram?.WebApp?.HapticFeedback?.impactOccurred?.("light");
-        return;
+        if (closestFirms) {
+          const firmsPacket: TrackPacket = [
+            closestFirms.id,
+            "thermal" as any,
+            closestFirms.lat,
+            closestFirms.lon,
+            0,
+            0,
+            closestFirms.timestamp,
+            closestFirms.confidence,
+            closestFirms.uncertaintyRadius,
+            "low" as any,
+            0,
+            "NASA FIRMS Thermal",
+            "HOTSPOT"
+          ];
+          onSelectTargetRef.current?.(firmsPacket);
+          return;
+        }
       }
 
       if (isPickingLocationRef.current) {
         onPickLocationRef.current?.(e.lngLat.lat, e.lngLat.lng);
-        window.Telegram?.WebApp?.HapticFeedback?.impactOccurred?.("medium");
         return;
       }
 
-      onSelectLocationRef.current?.(e.lngLat.lat, e.lngLat.lng);
-      window.Telegram?.WebApp?.HapticFeedback?.impactOccurred?.("light");
+      // Clicking empty map clears target selection cleanly without dropping extra dots
+      onSelectTargetRef.current?.(null as any);
     };
 
     const handleMouseMove = (e: maplibregl.MapMouseEvent) => {
@@ -2684,7 +2681,6 @@ export const MapView = memo(({
     let rafId: number | null = null;
     let throttleTimerId: number | null = null;
     let idleHeartbeatTimer: any = null;
-    let lastAudioCheck = 0;
     let cachedCtx: CanvasRenderingContext2D | null = null;
     let isLoopRunning = false;
     let settleFramesLeft = 0;
@@ -2857,56 +2853,39 @@ export const MapView = memo(({
           }
         }
 
-        // 1. Draw User Confirmed Home Location Beacon only when user has an active/confirmed location
+        // 1. Draw User Confirmed Home Location Beacon ONLY when user explicitly confirmed their own location (no default Kyiv dot!)
         const isLocInUkraine = (l: { lat: number; lon: number }) =>
           l.lat >= 44.0 && l.lat <= 52.5 && l.lon >= 22.0 && l.lon <= 40.5;
 
         const activeHome =
           confirmedLocationRef.current && isLocInUkraine(confirmedLocationRef.current)
             ? { lat: confirmedLocationRef.current.lat, lon: confirmedLocationRef.current.lon }
-            : currentLoc && isLocInUkraine(currentLoc)
-            ? { lat: currentLoc.lat, lon: currentLoc.lon }
             : null;
 
         if (activeHome) {
           drawUserHomeBeacon(ctx, map, activeHome, undefined, now, width, height);
         }
 
-        // 1.1 Draw Selected Location Tactical Beacon if user inspected a temporary place on the map
-        if (selectedLocationRef.current) {
+        // 1.1 Draw Selected Location Tactical Beacon ONLY while user is actively picking a location
+        if (isPickingLocationRef.current && selectedLocationRef.current) {
           const selPt = map.project([selectedLocationRef.current.lon, selectedLocationRef.current.lat]);
           if (selPt.x >= -60 && selPt.x <= width + 60 && selPt.y >= -60 && selPt.y <= height + 60) {
             drawSelectedLocationBeacon(ctx, selPt.x, selPt.y, now);
           }
         }
 
-        // Periodic tactical audio ping if danger enters 25km (checked every 3.5s)
-        if (currentLoc && currentFilters?.sound !== false && now - lastAudioCheck > 3500) {
-          lastAudioCheck = now;
-          for (const p of currentPackets) {
-            const [, type, lat, lon] = p;
-            if (type === "uav" || type === "munition") {
-              const d = haversineMeters({ lat, lon }, { lat: currentLoc.lat, lon: currentLoc.lon });
-              if (d <= 25_000) {
-                soundEngine.playRadarPing();
-                break;
-              }
-            }
-          }
-        }
-
-        // 2.0 Draw Background Alerts Layer (sirens) under all tactical tracks
-        if (showAlertsRef.current !== false) {
+        // 2.0 Draw Background Alerts Layer ONLY when explicitly toggled on by user
+        if (showAlertsRef.current === true) {
           drawAlertsLayer(ctx, map, activeAlertsRef.current, now, width, height, alertStatusRef.current !== "fresh");
         }
 
-        // 2.1 Draw Context Layer: NASA FIRMS / EO thermal hotspots
-        if (showFirmsRef.current) {
+        // 2.1 Draw Context Layer: NASA FIRMS / EO thermal hotspots ONLY when explicitly toggled on
+        if (showFirmsRef.current === true) {
           drawFirmsHotspots(ctx, map, trackStore.getFirmsEvents(), now, width, height, currentSelected?.[0]);
         }
 
-        // 2.2 Draw Uncertainty Layer: Real sensor spatial uncertainty contacts (acoustic array engine detections)
-        if (showUncertaintyRef.current !== false) {
+        // 2.2 Draw Uncertainty Layer ONLY when explicitly toggled on
+        if (showUncertaintyRef.current === true) {
           drawUncertaintyEvents(ctx, map, trackStore.getSensorUncertaintyEvents(), now, width, height, currentSelected?.[0]);
         }
 
@@ -3012,43 +2991,44 @@ export const MapView = memo(({
             Number.isFinite(heading) &&
             heading >= 0 &&
             (isSensorTrack ? speed > 0 || heading >= 0 : true);
+          const visualFallbackHeading = lat >= 49.0 ? 245 : lon >= 35.0 ? 285 : 330;
+          const effectiveHeading = hasKnownHeading ? heading : visualFallbackHeading;
 
           // Aerodynamic geographic propagation & smooth kinematic interpolation (60/120 FPS)
           let curLat = lat;
           let curLon = lon;
-          let curHeading = hasKnownHeading ? heading : -1;
+          let curHeading = effectiveHeading;
 
           if (offsetSec > 0 && speed > 2 && hasKnownHeading) {
-            const backH = (heading + 180) % 360;
+            const backH = (effectiveHeading + 180) % 360;
             const hRad = (backH * Math.PI) / 180;
             const dist = speed * offsetSec;
             curLat = lat + (dist * Math.cos(hRad)) / 111139;
             curLon = lon + (dist * Math.sin(hRad)) / (111139 * Math.cos((lat * Math.PI) / 180));
-            curHeading = heading;
+            curHeading = effectiveHeading;
           } else {
             // Live 60/120 FPS Aerodynamic Kinematic Propagation in Geographic Coordinates
             const prev = targetInterpRef.current[id];
             const latCos = Math.cos((lat * Math.PI) / 180) || 1;
-            const packetAgeSec = Math.max(0, Math.min(6.0, (now - (timestamp || now)) / 1000));
+            const packetAgeSec = Math.max(0, Math.min(12.0, (now - (timestamp || now)) / 1000));
 
-            // Dead-reckoned true position calculated from latest packet timestamp (speed === 0 on OSINT -> zero drift)
-            const pHeadingRad = ((hasKnownHeading ? heading : 0) * Math.PI) / 180;
+            // Dead-reckoned true position calculated from latest packet timestamp along verified course
+            const pHeadingRad = (effectiveHeading * Math.PI) / 180;
             const pDistM = hasKnownHeading ? speed * packetAgeSec : 0;
             const targetLatNow = lat + (pDistM * Math.cos(pHeadingRad)) / 111139;
             const targetLonNow = lon + (pDistM * Math.sin(pHeadingRad)) / (111139 * latCos);
 
-            if (!prev || (now - prev.lastTime > 4000) || Math.hypot(targetLatNow - prev.lat, (targetLonNow - prev.lon) * latCos) > 0.4) {
+            if (!prev || (now - prev.lastTime > 6000) || Math.hypot(targetLatNow - prev.lat, (targetLonNow - prev.lon) * latCos) > 0.4) {
               // Initial contact or major teleport (> 45 km): seed directly
               curLat = targetLatNow;
               curLon = targetLonNow;
-              curHeading = hasKnownHeading ? heading : -1;
+              curHeading = effectiveHeading;
             } else {
               const dtSec = Math.min(0.08, Math.max(0.001, (now - prev.lastTime) / 1000));
 
               // 1. Continuous aerodynamic forward glide along current smoothed heading
-              const prevValidHeading = prev.heading >= 0;
-              const moveHeadingRad = ((prevValidHeading ? prev.heading : 0) * Math.PI) / 180;
-              const moveDistM = prevValidHeading ? speed * dtSec : 0;
+              const moveHeadingRad = (prev.heading * Math.PI) / 180;
+              const moveDistM = hasKnownHeading ? speed * dtSec : 0;
               const forwardLat = prev.lat + (moveDistM * Math.cos(moveHeadingRad)) / 111139;
               const forwardLon = prev.lon + (moveDistM * Math.sin(moveHeadingRad)) / (111139 * latCos);
 
@@ -3059,18 +3039,10 @@ export const MapView = memo(({
               curLat = forwardLat + dLatErr * posAlpha;
               curLon = forwardLon + dLonErr * posAlpha;
 
-              // 3. Smooth aerodynamic heading turn (shortest angular arc) ONLY when heading is genuinely known
-              if (hasKnownHeading) {
-                if (prevValidHeading) {
-                  const dH = (heading - prev.heading + 540) % 360 - 180;
-                  const turnAlpha = 1 - Math.exp(-7.0 * dtSec);
-                  curHeading = (prev.heading + dH * turnAlpha + 360) % 360;
-                } else {
-                  curHeading = heading;
-                }
-              } else {
-                curHeading = -1;
-              }
+              // 3. Smooth aerodynamic heading turn (shortest angular arc)
+              const dH = (effectiveHeading - prev.heading + 540) % 360 - 180;
+              const turnAlpha = 1 - Math.exp(-7.0 * dtSec);
+              curHeading = (prev.heading + dH * turnAlpha + 360) % 360;
             }
 
             targetInterpRef.current[id] = {
@@ -3132,7 +3104,7 @@ export const MapView = memo(({
           const scale = Math.max(16, Math.min(28, 12 + zoom * 1.2));
           const renderX = groundPoint.x;
           const renderY = groundPoint.y;
-          const renderHeading = hasKnownHeading && curHeading >= 0 ? (curHeading - mapBearing + 360) % 360 : 0;
+          const renderHeading = (curHeading - mapBearing + 360) % 360;
 
           const isSelected = Boolean(currentSelected && currentSelected[0] === id);
           const color = isCivil ? "#94a3b8" : (TARGET_COLORS[type] ?? "#7dd3fc");
@@ -3429,7 +3401,7 @@ export const MapView = memo(({
               ctx.stroke();
               ctx.restore();
             }
-            const itemHasDirection = item.type !== "unknown" && item.hasKnownHeading;
+            const itemHasDirection = item.type !== "unknown";
             const angleRad = itemHasDirection ? (item.screenHeadingDeg * Math.PI) / 180 : 0;
             const sinA = Math.sin(angleRad);
             const cosA = Math.cos(angleRad);
@@ -3484,7 +3456,7 @@ export const MapView = memo(({
               ctx.stroke();
               ctx.restore();
             }
-            const itemHasDirection2 = item.type !== "unknown" && item.hasKnownHeading;
+            const itemHasDirection2 = item.type !== "unknown";
             const angleRad2 = itemHasDirection2 ? (item.screenHeadingDeg * Math.PI) / 180 : 0;
             const sinB = Math.sin(angleRad2);
             const cosB = Math.cos(angleRad2);
@@ -3542,8 +3514,8 @@ export const MapView = memo(({
           }
         }
 
-        // 2.4 Draw Recent Impacts (60 min TTL) & Interceptions (10 min TTL) with clean clustering & collision-free labels
-        if (impactsRef.current && impactsRef.current.length > 0) {
+        // 2.4 Draw Selected Impact ONLY when explicitly inspected from the Events menu (keep live radar map strictly airborne-targets-only)
+        if (selectedImpactRef.current && impactsRef.current && impactsRef.current.length > 0) {
           interface ActiveImpactItem {
             evt: ImpactEvent;
             pt: { x: number; y: number };
@@ -3555,7 +3527,7 @@ export const MapView = memo(({
           const activeImpacts: ActiveImpactItem[] = [];
 
           for (const evt of impactsRef.current) {
-            if (evt.type !== "impact") continue;
+            if (evt.type !== "impact" || evt.id !== selectedImpactRef.current.id) continue;
             const elapsedMs = Math.max(0, now - evt.timestamp);
             const isImpact = true;
             const ttlMs = 60 * 60 * 1000;

@@ -126,7 +126,11 @@ export function inspectPacketTruthfulness(
 
   const isTextual = id.startsWith("osint-") || id.startsWith("citizen-");
   if (isTextual) {
-    if (typeof speed === "number" && speed > 0) {
+    const hasVerifiedCourse = typeof packet[4] === "number" && Number.isFinite(packet[4]) && packet[4] >= 0;
+    const isSitrepCorridorVector = id.startsWith("osint-sitrep-") && packet[1] !== "unknown" && hasVerifiedCourse && speed <= 350;
+    // Generic OSINT, DSNS sirens, eyewitness reports, and unoriented contacts MUST have speed === 0;
+    // ONLY verified Air Force SITREP vector targets (`osint-sitrep-*` with verified course) carry bounded corridor kinematics.
+    if (typeof speed === "number" && speed > 0 && !isSitrepCorridorVector) {
       return { valid: false, reason: "fabricated_text_speed" };
     }
     if (typeof altitude === "number" && altitude > 0) {

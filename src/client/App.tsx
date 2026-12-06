@@ -47,7 +47,7 @@ const getUserId = (): string => {
 };
 
 const ALERTS_CACHE_KEY = "eye-radar-last-alerts-v1";
-const UI_PREFS_STORAGE_KEY = "eye-radar-ui-prefs-v2";
+const UI_PREFS_STORAGE_KEY = "eye-radar-ui-prefs-v3";
 const ALERTS_STALE_MS = 3 * 60 * 1000;
 const CLOUD_ALERTS_FALLBACK_URL = "https://eye-radar.onrender.com/api/alerts";
 
@@ -231,7 +231,7 @@ export const App = () => {
   const [showFrontline, setShowFrontline] = useState(storedPrefs.showFrontline ?? true);
   const [showFirms, setShowFirms] = useState(storedPrefs.showFirms ?? false);
   const [showAviation, setShowAviation] = useState(storedPrefs.showAviation ?? false);
-  const [showAlerts, setShowAlerts] = useState(storedPrefs.showAlerts ?? true);
+  const [showAlerts, setShowAlerts] = useState(storedPrefs.showAlerts ?? false);
   const [showUncertainty, setShowUncertainty] = useState(storedPrefs.showUncertainty ?? false);
   const [currentZoom, setCurrentZoom] = useState(5.5);
 

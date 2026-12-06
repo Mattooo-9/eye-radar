@@ -31,10 +31,8 @@ export const CitizenReportModal = ({
 
   if (!isOpen) return null;
 
-  const triggerHaptic = (style: "light" | "medium" | "heavy" = "light") => {
-    try {
-      window.Telegram?.WebApp?.HapticFeedback?.impactOccurred(style);
-    } catch {}
+  const triggerHaptic = (_style: "light" | "medium" | "heavy" = "light") => {
+    // Haptic feedback disabled per user requirement
   };
 
   const handleSubmit = async () => {
@@ -63,9 +61,6 @@ export const CitizenReportModal = ({
       }
 
       setSuccess(true);
-      try {
-        window.Telegram?.WebApp?.HapticFeedback?.notificationOccurred("success");
-      } catch {}
 
       setTimeout(() => {
         setSuccess(false);

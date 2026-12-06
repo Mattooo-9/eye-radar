@@ -80,9 +80,7 @@ export const LocationSetupModal: React.FC<LocationSetupModalProps> = ({
   if (!isOpen) return null;
 
   const triggerHaptic = () => {
-    try {
-      window.Telegram?.WebApp?.HapticFeedback?.impactOccurred?.("light");
-    } catch {}
+    // Haptic feedback disabled per user requirement
   };
 
   const handleSelectAndApply = (loc: ConfirmedLocation) => {

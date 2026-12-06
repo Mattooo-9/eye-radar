@@ -30,6 +30,7 @@ import {
   isProtectedDefenseInfrastructureText
 } from "../domain/opsecGuard.js";
 import {
+  computeCorridorKinematics,
   correlateCorridorSequence,
   extractCitedPrimaryOrigin,
   getSourceLineageGroup,
@@ -566,16 +567,58 @@ export class PublicOsintFeedSource {
   }
 
   /**
-   * Live alerts.in.ua §4 THREAT ACTIVITY tracked targets (authoritative real-time list, <= 35 min, alarmed oblast only).
-   * Excludes boilerplate district UAV sirens (`isTrackedTarget === false`) that have zero tracked airborne contacts.
+   * Live alerts.in.ua §4 THREAT ACTIVITY + fresh (<= 10 min) §6 minute-by-minute Air Force waypoint dispatches,
+   * gated by realistic weapon-class flight lifetimes (KAB <= 8 min, Missile <= 10 min, Jet UAV <= 15 min, Prop UAV <= 22 min)
+   * and currently active official oblast sirens.
    */
   private getLiveSitrepTargets(now: number): SitrepAirThreat[] {
-    return this.cachedSitrepActiveThreats.filter(
+    const getMaxAgeMs = (t: SitrepAirThreat): number => {
+      if (t.trackType === "bomb") return 8 * 60_000;
+      if (t.trackType === "munition") return 10 * 60_000;
+      if (/реактив|jet/i.test(t.modelUk) || /реактив|jet/i.test(t.rawText)) return 15 * 60_000;
+      return 22 * 60_000;
+    };
+
+    const sec4Fresh = this.cachedSitrepActiveThreats.filter(
       (t) =>
         t.isTrackedTarget &&
-        now - t.publishedAt <= 35 * 60 * 1000 &&
+        now - t.publishedAt <= getMaxAgeMs(t) &&
         this.isPlaceInActiveOblast(t.place, now)
     );
+
+    // Fresh (<= 10 min) §6 minute-by-minute Air Force waypoint dispatches (e.g. "Vynohradar Pochaina" -> "Podil Darnytskyi Bridge" -> "Darnytskyi Bridge Poznyaky")
+    // supersede older (> 2 min older) nearby (<= 22 km) §4 pins so urban flight paths move live minute-by-minute!
+    const sec6Fresh = this.cachedSitrepAirForceMessages.filter(
+      (m) =>
+        m.isTrackedTarget &&
+        now - m.publishedAt <= Math.min(10 * 60_000, getMaxAgeMs(m)) &&
+        this.isPlaceInActiveOblast(m.place, now)
+    );
+
+    const combined: SitrepAirThreat[] = [];
+    for (const s4 of sec4Fresh) {
+      const supersededByNewerSec6 = sec6Fresh.some(
+        (s6) =>
+          s6.publishedAt > s4.publishedAt + 90_000 &&
+          haversineMeters(s4.place.lat, s4.place.lon, s6.place.lat, s6.place.lon) <= 22_000
+      );
+      if (!supersededByNewerSec6) {
+        combined.push(s4);
+      }
+    }
+
+    for (const s6 of sec6Fresh) {
+      const duplicateOfFreshSec4 = combined.some(
+        (c) =>
+          Math.abs(c.publishedAt - s6.publishedAt) <= 90_000 &&
+          haversineMeters(c.place.lat, c.place.lon, s6.place.lat, s6.place.lon) <= 8_000
+      );
+      if (!duplicateOfFreshSec4) {
+        combined.push(s6);
+      }
+    }
+
+    return combined;
   }
 
   private isCoveredByLiveSitrep(lat: number, lon: number, now: number, radiusM = 25_000): boolean {
@@ -1123,6 +1166,24 @@ export class PublicOsintFeedSource {
           : typeof corridorHeading === "number"
           ? corridorHeading
           : undefined;
+      const isJet = /реактив|jet/i.test(st.modelUk) || /реактив|jet/i.test(st.rawText);
+      const kinematics = computeCorridorKinematics({
+        anchorLat: st.place.lat,
+        anchorLon: st.place.lon,
+        publishedAt: st.publishedAt,
+        now,
+        headingDeg: orientHeading,
+        trackType: st.trackType,
+        isJet,
+        empiricalSpeedMs: corridor.derivedSpeedMsById.get(st.id),
+        destLat: st.destinationPlace?.lat,
+        destLon: st.destinationPlace?.lon
+      });
+      const kinInsideUa = isControlledUkraineLocation(kinematics.lat, kinematics.lon);
+      const liveLat = kinInsideUa ? kinematics.lat : st.place.lat;
+      const liveLon = kinInsideUa ? kinematics.lon : st.place.lon;
+      const liveSpeedMs = kinInsideUa ? kinematics.liveSpeedMs : 0;
+
       const routeLabel =
         st.destinationPlace && st.destinationPlace.nameUk !== st.place.nameUk
           ? `${st.place.nameUk} → ${st.destinationPlace.nameUk}`
@@ -1140,10 +1201,10 @@ export class PublicOsintFeedSource {
           observed_at: now,
           published_at: st.publishedAt,
           received_at: now,
-          lat: st.place.lat,
-          lon: st.place.lon,
+          lat: liveLat,
+          lon: liveLon,
           heading: orientHeading,
-          speed: 0,
+          speed: liveSpeedMs,
           altitude: undefined,
           object_type: st.trackType,
           model: `${st.modelUk} · ${routeLabel}`,
