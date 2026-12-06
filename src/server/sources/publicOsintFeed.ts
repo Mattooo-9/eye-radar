@@ -1115,8 +1115,14 @@ export class PublicOsintFeedSource {
     //     Corridor-sequence correlation links consecutive sightings (P1@t1 -> P2@t2) into verified trails
     //     and supersedes stale upstream ghost clones when a target advances to the next settlement.
     const liveSitrepTargets = this.getLiveSitrepTargets(now);
+    const liveIds = new Set(liveSitrepTargets.map((t) => t.id));
+    const upstreamHistory = [
+      ...this.cachedSitrepActiveThreats.filter((t) => t.isTrackedTarget && !liveIds.has(t.id) && now - t.publishedAt <= 38 * 60_000),
+      ...this.cachedSitrepAirForceMessages.filter((m) => m.isTrackedTarget && !liveIds.has(m.id) && now - m.publishedAt <= 38 * 60_000)
+    ];
+    const allCorridorCandidates = [...upstreamHistory, ...liveSitrepTargets];
     const corridor = correlateCorridorSequence(
-      liveSitrepTargets.map((t) => ({
+      allCorridorCandidates.map((t) => ({
         id: t.id,
         publishedAt: t.publishedAt,
         lat: t.place.lat,
@@ -1126,6 +1132,21 @@ export class PublicOsintFeedSource {
         heading: t.heading
       }))
     );
+
+    // Purge any stale district-siren track sitting on an upstream city that a tracked target has already passed!
+    for (const up of allCorridorCandidates) {
+      if (!corridor.supersededIds.has(up.id)) continue;
+      for (const [key, existingU] of bestByKey) {
+        if (
+          key.startsWith("osint-dsns-") &&
+          typeof existingU.lat === "number" &&
+          typeof existingU.lon === "number" &&
+          haversineMeters(up.place.lat, up.place.lon, existingU.lat, existingU.lon) < 28_000
+        ) {
+          bestByKey.delete(key);
+        }
+      }
+    }
 
     for (const st of liveSitrepTargets) {
       if (corridor.supersededIds.has(st.id)) {
@@ -1153,19 +1174,29 @@ export class PublicOsintFeedSource {
           key.startsWith("osint-dsns-") &&
           typeof existingU.lat === "number" &&
           typeof existingU.lon === "number" &&
-          haversineMeters(st.place.lat, st.place.lon, existingU.lat, existingU.lon) < 25_000
+          haversineMeters(st.place.lat, st.place.lon, existingU.lat, existingU.lon) < 28_000
         ) {
           bestByKey.delete(key);
         }
       }
-      // Heading only when stated by the Air Force text or mathematically verified across consecutive corridor sightings.
+      // Heading priority: 1) explicit Air Force bearing, 2) multi-sighting corridor bearing,
+      // 3) physical frontline-crossing bearing when a newly tracked target (< 12 min) just crossed the frontline (<= 50 km).
       const corridorHeading = corridor.derivedHeadingById.get(st.id);
+      const liveFront = this.getNearestLiveFrontline(st.place.lat, st.place.lon);
+      const frontlineEntryHeading =
+        st.trackType === "uav" && liveFront.distKm <= 50 && now - st.publishedAt <= 12 * 60_000
+          ? computeInwardThreatHeading(
+              st.place.lat,
+              st.place.lon,
+              calculateBearing(liveFront.lat, liveFront.lon, st.place.lat, st.place.lon)
+            )
+          : undefined;
       const orientHeading =
         typeof st.heading === "number"
           ? st.heading
           : typeof corridorHeading === "number"
           ? corridorHeading
-          : undefined;
+          : frontlineEntryHeading;
       const isJet = /реактив|jet/i.test(st.modelUk) || /реактив|jet/i.test(st.rawText);
       const kinematics = computeCorridorKinematics({
         anchorLat: st.place.lat,

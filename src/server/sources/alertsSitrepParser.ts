@@ -69,7 +69,10 @@ const ENGLISH_TRANSLIT_ALIASES: Array<{ re: RegExp; key: string }> = [
   { re: /\bvita-lytovska\b/i, key: "vita_lytovska" },
   { re: /\bolyshivka\b/i, key: "olyshivka" },
   { re: /\bmezhova\b/i, key: "mezhova" },
-  { re: /\bdobropillya\b|\bdobropillia\b/i, key: "dobropillia" }
+  { re: /\bdobropillya\b|\bdobropillia\b/i, key: "dobropillia" },
+  { re: /\bmarganets\b/i, key: "marhanets" },
+  { re: /\bvysokopillya\b|\bvysokopillia\b/i, key: "vysokopillia" },
+  { re: /\barkhanhelske\b|\barkhangelske\b/i, key: "arkhanhelske" }
 ];
 
 function findSitrepPlace(text: string): GeoPoint | null {
@@ -307,7 +310,7 @@ function extractOriginAndDestination(text: string): {
   }
 
   const destMatch = text.match(
-    /(?:heading\s+toward(?:s)?|moving\s+toward(?:s)?|course\s+toward(?:s)?|toward(?:s)?|курсом\s+на|у\s+напрямку|в\s+напрямку)\s+([^.,;—–|➡️]+)/i
+    /(?:heading\s+toward(?:s)?|moving\s+toward(?:s)?|course\s+toward(?:s)?|toward(?:s)?|курсом\s+на|у\s+напрямку|в\s+напрямку)\s+([^.,;—–|➡️()]+)/i
   );
   if (destMatch) {
     const rawDest = destMatch[1].trim();

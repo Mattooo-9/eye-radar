@@ -417,6 +417,9 @@ export const UKRAINE_CITIES: Record<string, GeoPoint> = {
   olyshivka: { name: "Olyshivka", nameUk: "Олишівка", lat: 51.224, lon: 31.328, oblast: "Chernihiv", aliases: ["олишівка", "олишівку"] },
   ripky: { name: "Ripky", nameUk: "Ріпки", lat: 51.800, lon: 31.085, oblast: "Chernihiv", aliases: ["ріпки", "ріпок"] },
   sosnytsia: { name: "Sosnytsia", nameUk: "Сосниця", lat: 51.526, lon: 32.500, oblast: "Chernihiv", aliases: ["сосниця", "сосницю"] },
+  vysokopillia: { name: "Vysokopillia", nameUk: "Високопілля", lat: 47.492, lon: 33.310, oblast: "Kherson", aliases: ["високопілля", "високопільська"] },
+  arkhanhelske: { name: "Arkhanhelske", nameUk: "Архангельське", lat: 47.430, lon: 33.407, oblast: "Kherson", aliases: ["архангельське", "архангельського"] },
+  velyka_oleksandrivka: { name: "Velyka Oleksandrivka", nameUk: "Велика Олександрівка", lat: 47.319, lon: 33.303, oblast: "Kherson", aliases: ["велика олександрівка", "велику олександрівку"] },
 
   // Operational region centroids (matched only when no specific city/town fits)
   kyivshchyna: { name: "Kyiv Region", nameUk: "Київщина", lat: 50.45, lon: 30.52, oblast: "Kyiv", isRegion: true, aliases: ["київщина", "київщину", "київщині", "київська область", "киевская область"] },

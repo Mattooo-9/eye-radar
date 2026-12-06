@@ -2853,20 +2853,7 @@ export const MapView = memo(({
           }
         }
 
-        // 1. Draw User Confirmed Home Location Beacon ONLY when user explicitly confirmed their own location (no default Kyiv dot!)
-        const isLocInUkraine = (l: { lat: number; lon: number }) =>
-          l.lat >= 44.0 && l.lat <= 52.5 && l.lon >= 22.0 && l.lon <= 40.5;
-
-        const activeHome =
-          confirmedLocationRef.current && isLocInUkraine(confirmedLocationRef.current)
-            ? { lat: confirmedLocationRef.current.lat, lon: confirmedLocationRef.current.lon }
-            : null;
-
-        if (activeHome) {
-          drawUserHomeBeacon(ctx, map, activeHome, undefined, now, width, height);
-        }
-
-        // 1.1 Draw Selected Location Tactical Beacon ONLY while user is actively picking a location
+        // 1. Draw Selected Location Tactical Beacon ONLY while user is actively picking a location on the map (0 static blue dots!)
         if (isPickingLocationRef.current && selectedLocationRef.current) {
           const selPt = map.project([selectedLocationRef.current.lon, selectedLocationRef.current.lat]);
           if (selPt.x >= -60 && selPt.x <= width + 60 && selPt.y >= -60 && selPt.y <= height + 60) {
