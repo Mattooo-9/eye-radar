@@ -92,7 +92,7 @@ export class MessageDeletionService {
         }
       }
     } catch (err) {
-      log.warn({ err: err instanceof Error ? err.message : String(err) }, "Could not read local queue file");
+      log.warn("Could not read local queue file");
     }
   }
 
@@ -107,7 +107,7 @@ export class MessageDeletionService {
       writeFileSync(tempPath, data, "utf8");
       renameSync(tempPath, this.storagePath);
     } catch (err) {
-      log.warn({ err: err instanceof Error ? err.message : String(err) }, "Failed to persist local queue");
+      log.warn("Failed to persist local queue");
     }
   }
 
@@ -199,7 +199,7 @@ export class MessageDeletionService {
         client.release();
       }
     } catch (err) {
-      log.warn({ err: err instanceof Error ? err.message : String(err) }, "PostgreSQL queue unavailable, using local fallback");
+      log.warn("PostgreSQL queue unavailable, using local fallback");
       this.isPostgresAvailable = false;
     }
   }
@@ -258,7 +258,7 @@ export class MessageDeletionService {
           [chatId, messageId, now, deleteAt, now, category, opts.dedupKey ?? null, holdUntilClear]
         );
       } catch (err) {
-        log.warn({ err: err instanceof Error ? err.message : String(err) }, "Failed to insert deletion job into Postgres");
+        log.warn("Failed to insert deletion job into Postgres");
       }
     }
   }
@@ -417,7 +417,7 @@ export class MessageDeletionService {
             });
           }
         } catch (err) {
-          log.warn({ err: err instanceof Error ? err.message : String(err) }, "Postgres query failed during deletion sweep");
+          log.warn("Postgres query failed during deletion sweep");
         }
       }
 
@@ -490,12 +490,12 @@ export class MessageDeletionService {
           } else if (retryAfterMs !== null) {
             // Respect Telegram API 429 retry_after cleanly WITHOUT consuming a failure retry slot
             errorCount++;
-            job.lastError = errMsg;
+            job.lastError = "telegram_rate_limited";
             job.deleteAt = now + retryAfterMs;
           } else {
             errorCount++;
             job.retryCount = (job.retryCount || 0) + 1;
-            job.lastError = errMsg;
+            job.lastError = "telegram_deletion_unconfirmed";
 
             if (job.retryCount >= RETENTION_POLICY.BOT_MAX_RETRY_COUNT) {
               job.status = "failed";
