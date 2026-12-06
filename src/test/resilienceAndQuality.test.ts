@@ -434,6 +434,25 @@ describe("Syndication De-Inflation, 5-Axis Warning Authenticity, Corridor Contin
     const ovruch = parsed.activeThreats.find((t) => t.place.nameUk === "Овруч");
     expect(ovruch).toBeDefined();
     expect(ovruch?.isTrackedTarget).toBe(false);
+
+    // Exact live 19:23 format: bold header + Kharkivskyi raion mis-geocoding disambiguated to Balakliia without overwriting Kharkiv 180°!
+    const liveKharkivSnap = [
+      "## 4. THREAT ACTIVITY",
+      "- **19:23 — attack drones** over m. Marhanets (м. Марганець) — 🛵 The threat of using UAVs",
+      "- **19:23 — attack drones (1 tracked)** over Kharkiv (Харків) — UAVs are approaching Kharkiv from the north",
+      "- **19:22 — attack drones (1 tracked)** over Kharkivskyi raion (Харківський район) — 🏍 Kharkiv region: jet-powered drones towards Balakliia, Izyum from the east",
+      "## 6. LAST THREAT MESSAGES"
+    ].join("\n");
+    const parsedKh = parseAlertsInUaSitrep(liveKharkivSnap, now);
+    const marhanets = parsedKh.activeThreats.find((t) => t.place.nameUk === "Марганець");
+    expect(marhanets?.isTrackedTarget).toBe(false);
+    const kharkiv = parsedKh.activeThreats.find((t) => t.place.nameUk === "Харків");
+    expect(kharkiv?.isTrackedTarget).toBe(true);
+    expect(kharkiv?.heading).toBe(180);
+    const balakliia = parsedKh.activeThreats.find((t) => t.place.nameUk === "Балаклія");
+    expect(balakliia?.isTrackedTarget).toBe(true);
+    expect(balakliia?.modelUk).toContain("Реактивний");
+    expect(balakliia?.heading).toBe(270);
   });
 
   it("binary codec preserves BOTH unknown heading (-1 / 0xFFFF) and true due-North heading (0.0°)", () => {

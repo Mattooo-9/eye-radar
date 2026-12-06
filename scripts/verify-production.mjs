@@ -360,7 +360,7 @@ async function main() {
   const genericBoilerplateDroneLeaks = tracks.filter((t) => {
     if (!String(t.id || "").startsWith("osint-sitrep-")) return false;
     const prov = String((t.provenanceChain || [])[0]?.provenanceStr || "");
-    return !/\(\d+\s*tracked\)/i.test(prov) && /—\s*[^\w\n]*\s*The threat of using UAVs\.?«?$/i.test(prov);
+    return !/\(\d+\s*tracked\)/i.test(prov) && /the\s+threat\s+of\s+using\s+(?:uavs?|attack\s+drones?)\s*\.?«?\s*$/i.test(prov);
   });
 
   const sitrepQuotes = new Map();
@@ -397,9 +397,11 @@ async function main() {
       const sec4 = md.split(/##\s*4\.\s*THREAT ACTIVITY/i)[1]?.split(/##\s*[56]\./i)[0] || "";
       const rawLines = sec4
         .split(/\r?\n/)
-        .filter((l) => /^-\s*\*\*\d{1,2}:\d{2}\*\*/.test(l.trim()));
+        .filter((l) => /^-\s*(?:\*\*)?\d{1,2}:\d{2}/.test(l.trim()));
       const trackedLines = rawLines.filter(
-        (l) => /\(\d+\s*tracked\)/i.test(l) || /heading|toward|towards|kab|guided aerial|missile|ballistic|high-speed/i.test(l)
+        (l) =>
+          !/\boblast\b|область/i.test(l.split("—")[1] || "") &&
+          (/\(\d+\s*tracked\)/i.test(l) || /heading|toward|towards|approaching|guided aerial|missile|ballistic|high-speed/i.test(l))
       );
       const servedSitrepCount = tracks.filter((t) => String(t.id || "").startsWith("osint-sitrep-")).length;
       liveSitrepParityDetail = `upstreamSec4Lines=${rawLines.length}, upstreamTrackedLines=${trackedLines.length}, servedSitrepTargets=${servedSitrepCount}`;

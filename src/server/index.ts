@@ -1709,8 +1709,20 @@ startIsolatedPoller("public.osint", 10_000, 150, async () => {
     const osintObs = await publicOsintSource.fetchPublicOsintObservations();
     const ingestNow = Date.now();
     const latency = ingestNow - tOsint;
+    const activeOsintIds = new Set<string>();
     for (const uo of osintObs) {
+      const uid = uo.object_id || uo.objectId;
+      if (uid) activeOsintIds.add(uid);
       trackManager.ingest(toObservation(uo), ingestNow);
+    }
+    // Immediate state reconciliation: when official SITREP feed is live and healthy, prune any previously
+    // cached/checkpointed osint-sitrep-* or osint-dsns-* track that has been cleared or corridor-superseded!
+    if (publicOsintSource.hasFreshSitrep(ingestNow)) {
+      for (const t of trackManager.snapshot(false)) {
+        if ((t.id.startsWith("osint-sitrep-") || t.id.startsWith("osint-dsns-")) && !activeOsintIds.has(t.id)) {
+          trackManager.removeTrack(t.id);
+        }
+      }
     }
     for (const evt of publicOsintSource.drainImpactEvents()) {
       if (evt.type !== "impact") continue;

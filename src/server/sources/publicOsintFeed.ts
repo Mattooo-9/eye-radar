@@ -560,6 +560,11 @@ export class PublicOsintFeedSource {
     return { speedKmh: best.speedKmh, directionDeg: best.directionDeg };
   }
 
+  hasFreshSitrep(now = Date.now()): boolean {
+    const diag = this.feedDiagnostics.get("gov:alerts.in.ua_sitrep");
+    return Boolean(diag && diag.lastSuccessAt > 0 && now - diag.lastSuccessAt < 60_000);
+  }
+
   /**
    * Live alerts.in.ua §4 THREAT ACTIVITY tracked targets (authoritative real-time list, <= 35 min, alarmed oblast only).
    * Excludes boilerplate district UAV sirens (`isTrackedTarget === false`) that have zero tracked airborne contacts.
@@ -668,17 +673,12 @@ export class PublicOsintFeedSource {
             }
           }
 
-          // Feed ONLY verified tracked §4 targets and recent (§6 <= 35 min) active Air Force dispatches
-          // into Bayesian corroboration — never generic district siren labels ("The threat of using UAVs")
-          // and never stand-down / lifted notices.
-          const sitrepCorr = [
-            ...this.cachedSitrepActiveThreats.filter((t) => t.isTrackedTarget),
-            ...this.cachedSitrepAirForceMessages.filter(
-              (m) =>
-                now - m.publishedAt <= 35 * 60 * 1000 &&
-                !/has been lifted|stand-?down|all clear|відбій|скасовано/i.test(m.rawText)
-            )
-          ];
+          // Feed ONLY currently active tracked §4 targets into Bayesian corroboration — never boilerplate district
+          // sirens ("The threat of using UAVs") and never retired §6 log entries that §4 has already cleared!
+          this.recentCorroboratingBulletins = this.recentCorroboratingBulletins.filter(
+            (b) => b.channel !== "gov:ПС ЗСУ / alerts.in.ua"
+          );
+          const sitrepCorr = this.cachedSitrepActiveThreats.filter((t) => t.isTrackedTarget);
           for (const st of sitrepCorr) {
             const exists = this.recentCorroboratingBulletins.some(
               (b) => b.channel === "gov:ПС ЗСУ / alerts.in.ua" && b.text === st.rawText
