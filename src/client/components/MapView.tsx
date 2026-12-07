@@ -3187,27 +3187,26 @@ export const MapView = memo(({
           perimeterItems.length > 0 ? "offscreen_viewport" : "none"
         );
 
-        // Pass 2: Subtle fading motion wake trail behind moving targets
-        if (!isLowTier) {
-          for (const item of renderItems) {
-            const trailPts = trackStore.getTrailPoints(item.id);
-            if (trailPts.length >= 2) {
-              const recentPts = trailPts.slice(-10);
-              ctx.save();
-              ctx.lineWidth = item.isSelected ? 2.0 : 1.3;
-              for (let i = 1; i < recentPts.length; i++) {
-                const p0 = map.project([recentPts[i - 1][1], recentPts[i - 1][0]]);
-                const p1 = map.project([recentPts[i][1], recentPts[i][0]]);
-                const segAlpha = (i / recentPts.length) * (item.isSelected ? 0.65 : 0.36);
-                ctx.strokeStyle = item.color;
-                ctx.globalAlpha = segAlpha;
-                ctx.beginPath();
-                ctx.moveTo(p0.x, p0.y);
-                ctx.lineTo(p1.x, p1.y);
-                ctx.stroke();
-              }
-              ctx.restore();
+        // Pass 2: Subtle fading motion wake trail behind moving targets (enabled on all devices with compact slice on LOW tier)
+        for (const item of renderItems) {
+          if (isLowTier && item.type === "aircraft" && !item.isSelected) continue;
+          const trailPts = trackStore.getTrailPoints(item.id);
+          if (trailPts.length >= 2) {
+            const recentPts = trailPts.slice(isLowTier ? -5 : -10);
+            ctx.save();
+            ctx.lineWidth = item.isSelected ? 2.0 : 1.4;
+            for (let i = 1; i < recentPts.length; i++) {
+              const p0 = map.project([recentPts[i - 1][1], recentPts[i - 1][0]]);
+              const p1 = map.project([recentPts[i][1], recentPts[i][0]]);
+              const segAlpha = (i / recentPts.length) * (item.isSelected ? 0.72 : 0.42);
+              ctx.strokeStyle = item.color;
+              ctx.globalAlpha = segAlpha;
+              ctx.beginPath();
+              ctx.moveTo(p0.x, p0.y);
+              ctx.lineTo(p1.x, p1.y);
+              ctx.stroke();
             }
+            ctx.restore();
           }
         }
 
@@ -3407,7 +3406,8 @@ export const MapView = memo(({
             });
             ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
 
-            const showPill = item.isSelected;
+            const showPill =
+              item.isSelected || (!(isLowTier && isCameraActive) && (zoom >= 5.0 || standalone.length <= 24));
             if (showPill) {
               const calloutTitle = !item.isSensor && item.altMsl ? `${item.shortName} · ${item.altMsl}` : item.shortName;
               drawMilitaryCalloutPill(
@@ -3461,7 +3461,8 @@ export const MapView = memo(({
             });
             ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
 
-            const showPill2 = item.isSelected;
+            const showPill2 =
+              item.isSelected || (!(isLowTier && isCameraActive) && (zoom >= 5.0 || tacticalItems.length <= 24));
             if (showPill2) {
               const calloutTitle = !item.isSensor && item.altMsl ? `${item.shortName} · ${item.altMsl}` : item.shortName;
               drawMilitaryCalloutPill(

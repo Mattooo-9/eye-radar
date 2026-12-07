@@ -201,6 +201,10 @@ export class MessageDeletionService {
     } catch (err) {
       log.warn("PostgreSQL queue unavailable, using local fallback");
       this.isPostgresAvailable = false;
+    } finally {
+      if (!this.isPostgresAvailable) {
+        this.initPromise = null;
+      }
     }
   }
 
@@ -671,6 +675,7 @@ export interface SendBotMessageOptions {
   category?: BotMessageCategory;
   dedupKey?: string;
   holdUntilClear?: boolean;
+  forceNewMessage?: boolean;
 }
 
 /**
@@ -694,52 +699,59 @@ export async function sendBotMessage(
   const category: BotMessageCategory = options?.category ?? "standard";
   const dedupKey = options?.dedupKey;
   const holdUntilClear = options?.holdUntilClear ?? category === "active_warning";
+  const forceNewMessage = Boolean(options?.forceNewMessage);
 
   try {
-    // 1. In-place deduplicated update if an active message with the same dedupKey exists
+    let supersededMessageId: number | null = null;
+    // 1. In-place deduplicated update if an active message with the same dedupKey exists (unless forceNewMessage is true, e.g. /start)
     if (dedupKey && Number.isFinite(numericChatId)) {
       const existingMsgId = await messageDeletionService.findPendingByDedupKey(numericChatId, dedupKey);
       if (existingMsgId) {
-        const editPayload: Record<string, any> = {
-          chat_id: chatId,
-          message_id: existingMsgId,
-          text,
-          parse_mode: options?.parse_mode ?? "Markdown"
-        };
-        if (options?.reply_markup) {
-          editPayload.reply_markup = options.reply_markup;
-        }
-        const editRes = await fetch(`https://api.telegram.org/bot${token}/editMessageText`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(editPayload),
-          signal: AbortSignal.timeout(6000)
-        });
-        const editData = (await editRes.json().catch(() => ({}))) as {
-          ok?: boolean;
-          description?: string;
-        };
+        if (forceNewMessage) {
+          supersededMessageId = existingMsgId;
+          await messageDeletionService.markCompleted(numericChatId, existingMsgId);
+        } else {
+          const editPayload: Record<string, any> = {
+            chat_id: chatId,
+            message_id: existingMsgId,
+            text,
+            parse_mode: options?.parse_mode ?? "Markdown"
+          };
+          if (options?.reply_markup) {
+            editPayload.reply_markup = options.reply_markup;
+          }
+          const editRes = await fetch(`https://api.telegram.org/bot${token}/editMessageText`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(editPayload),
+            signal: AbortSignal.timeout(6000)
+          });
+          const editData = (await editRes.json().catch(() => ({}))) as {
+            ok?: boolean;
+            description?: string;
+          };
 
-        if (editRes.ok && editData.ok) {
-          await messageDeletionService.scheduleDeletion(numericChatId, existingMsgId, {
-            ttlMs: options?.ttlMs,
-            category,
-            dedupKey,
-            holdUntilClear
-          });
-          return { ok: true, messageId: existingMsgId, updatedInPlace: true };
+          if (editRes.ok && editData.ok) {
+            await messageDeletionService.scheduleDeletion(numericChatId, existingMsgId, {
+              ttlMs: options?.ttlMs,
+              category,
+              dedupKey,
+              holdUntilClear
+            });
+            return { ok: true, messageId: existingMsgId, updatedInPlace: true };
+          }
+          if (editData.description?.toLowerCase().includes("message is not modified")) {
+            await messageDeletionService.scheduleDeletion(numericChatId, existingMsgId, {
+              ttlMs: options?.ttlMs,
+              category,
+              dedupKey,
+              holdUntilClear
+            });
+            return { ok: true, messageId: existingMsgId, updatedInPlace: true };
+          }
+          // If message was deleted by user, mark old record completed and send a new message below
+          await messageDeletionService.markCompleted(numericChatId, existingMsgId);
         }
-        if (editData.description?.toLowerCase().includes("message is not modified")) {
-          await messageDeletionService.scheduleDeletion(numericChatId, existingMsgId, {
-            ttlMs: options?.ttlMs,
-            category,
-            dedupKey,
-            holdUntilClear
-          });
-          return { ok: true, messageId: existingMsgId, updatedInPlace: true };
-        }
-        // If message was deleted by user, mark old record completed and send a new message below
-        await messageDeletionService.markCompleted(numericChatId, existingMsgId);
       }
     }
 
@@ -790,6 +802,14 @@ export async function sendBotMessage(
       dedupKey,
       holdUntilClear
     });
+    if (supersededMessageId && supersededMessageId !== messageId) {
+      void fetch(`https://api.telegram.org/bot${token}/deleteMessage`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ chat_id: chatId, message_id: supersededMessageId }),
+        signal: AbortSignal.timeout(4000)
+      }).catch(() => {});
+    }
     return { ok: true, messageId, updatedInPlace: false };
   } catch (err: any) {
     const errMsg = err?.message || String(err);

@@ -728,6 +728,7 @@ const server = createServer(async (req, res) => {
       monitoring: monitoringSnapshot,
       lifecycle: lifecycleCleanupService.getStats(),
       deletionQueue: messageDeletionService.getQueueDiagnostics(),
+      telegramWebhook: botManager.getWebhookDiagnostics(),
       sequenceId: trackManager.getSequence(),
       uptime: process.uptime(),
       tracks: trackManager.snapshot(false).length,

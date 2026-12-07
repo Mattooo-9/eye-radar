@@ -1216,7 +1216,7 @@ export class PublicOsintFeedSource {
         destLat: st.destinationPlace?.lat,
         destLon: st.destinationPlace?.lon
       });
-      const kinInsideUa = isControlledUkraineLocation(kinematics.lat, kinematics.lon);
+      const kinInsideUa = isInsideUkraineGeo(kinematics.lat, kinematics.lon);
       const liveLat = kinInsideUa ? kinematics.lat : st.place.lat;
       const liveLon = kinInsideUa ? kinematics.lon : st.place.lon;
       const liveSpeedMs = kinInsideUa ? kinematics.liveSpeedMs : Math.max(18, Math.round(kinematics.liveSpeedMs * 0.6));

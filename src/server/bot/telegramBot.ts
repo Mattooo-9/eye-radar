@@ -45,6 +45,19 @@ export class EyeRadarBotManager {
   private tracksProvider?: () => TrackState[];
   private alertsSource?: AlertsInUaSource;
   private onReportHandler?: (obs: Observation) => void;
+  private webhookDiagnostics: {
+    configured: boolean;
+    webhookUrl: string | null;
+    pendingUpdateCount: number;
+    lastErrorMessage: string | null;
+    checkedAt: number | null;
+  } = {
+    configured: false,
+    webhookUrl: null,
+    pendingUpdateCount: 0,
+    lastErrorMessage: null,
+    checkedAt: null
+  };
 
   constructor() {
     if (!env.botToken || env.botToken === "YOUR_TELEGRAM_BOT_TOKEN") {
@@ -198,7 +211,8 @@ export class EyeRadarBotManager {
               inline_keyboard: [[primaryBtn]]
             },
             category: "main_menu",
-            dedupKey: "main_menu"
+            dedupKey: "main_menu",
+            forceNewMessage: true
           }
         );
       } catch (err) {
@@ -798,7 +812,33 @@ export class EyeRadarBotManager {
   async launch(): Promise<void> {
     if (!this.bot) return;
     try {
-      console.log("Telegram bot ready for outbound notifications (webhook active on Vercel).");
+      this.webhookDiagnostics.configured = true;
+      if (process.env.NODE_ENV !== "test") {
+        const targetWebhookUrl =
+          process.env.TELEGRAM_WEBHOOK_URL ||
+          (env.publicBaseUrl.startsWith("https://")
+            ? `${env.publicBaseUrl.replace(/\/+$/, "")}/api/telegram/webhook`
+            : "https://eye-radar.onrender.com/api/telegram/webhook");
+        try {
+          await this.bot.telegram.setWebhook(targetWebhookUrl, {
+            drop_pending_updates: false,
+            allowed_updates: ["message", "callback_query"]
+          });
+          const info = await this.bot.telegram.getWebhookInfo();
+          this.webhookDiagnostics = {
+            configured: true,
+            webhookUrl: info.url || targetWebhookUrl,
+            pendingUpdateCount: info.pending_update_count ?? 0,
+            lastErrorMessage: info.last_error_message ?? null,
+            checkedAt: Date.now()
+          };
+          console.log(`Telegram bot webhook bound to ${this.webhookDiagnostics.webhookUrl} (pending=${this.webhookDiagnostics.pendingUpdateCount}).`);
+        } catch (whErr) {
+          this.webhookDiagnostics.lastErrorMessage = (whErr as Error).message;
+          this.webhookDiagnostics.checkedAt = Date.now();
+          console.warn("Could not bind Telegram webhook:", (whErr as Error).message);
+        }
+      }
       if (env.adminId) {
         try {
           await sendBotMessage(Number(env.adminId), "🟢 Eye Radar cloud worker онлайн (webhook active).", {
@@ -813,6 +853,10 @@ export class EyeRadarBotManager {
     } catch (err) {
       console.warn("Could not launch Telegram bot in webhook mode:", err);
     }
+  }
+
+  getWebhookDiagnostics() {
+    return { ...this.webhookDiagnostics };
   }
 
   getBotInstance(): Telegraf | null {

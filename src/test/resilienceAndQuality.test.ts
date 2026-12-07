@@ -648,5 +648,38 @@ describe("Syndication De-Inflation, 5-Axis Warning Authenticity, Corridor Contin
     expect(corridor.supersededIds.has("balta-1928")).toBe(true);
     expect(corridor.supersededIds.has("bershad-1940")).toBe(false);
     expect(corridor.derivedHeadingById.get("bershad-1940")).toBeGreaterThan(335); // ~351° NNW from Balta to Bershad
+
+    // 5. Coalesced KAB + Jet-UAV bullet on Zaporizhzhia preserves tracked Реактивний БпЛА (never overwritten as short-lived bomb),
+    // Krasyatychi transliteration resolves cleanly, and inbound city approach converges INTO Mykolaiv without overshooting north past city!
+    const nightMd = [
+      "## 4. THREAT ACTIVITY",
+      "- **21:56 — attack drones (1 tracked)** over Krasiatychi (Красятичі) — 🏍 Kyiv region: a jet-powered drone (jet UAV) at Krasyatychi",
+      "- **21:38 — attack drones (1 tracked)** over Zaporizka oblast (Запорізька область) — 💣 guided aerial bombs on Zaporizhzhia",
+      "🏍 Zaporizhzhia: jet-powered drone heading toward the city from the south",
+      "## 6. LAST THREAT MESSAGES"
+    ].join("\n");
+    const nightNow = new Date("2026-12-07T21:56:30+02:00").getTime();
+    const parsedNight = parseAlertsInUaSitrep(nightMd, nightNow);
+    const zpJet = parsedNight.activeThreats.find((t) => t.place.nameUk === "Запоріжжя");
+    expect(zpJet?.isTrackedTarget).toBe(true);
+    expect(zpJet?.trackType).toBe("uav");
+    expect(zpJet?.modelUk).toBe("Реактивний БпЛА");
+    expect(zpJet?.heading).toBe(0);
+
+    const kras = parsedNight.activeThreats.find((t) => t.place.nameUk === "Красятичі");
+    expect(kras?.isTrackedTarget).toBe(true);
+    expect(kras?.modelUk).toBe("Реактивний БпЛА");
+
+    const mykolaivInbound21m = computeCorridorKinematics({
+      anchorLat: 46.975,
+      anchorLon: 31.9946,
+      publishedAt: nightNow - 21 * 60_000,
+      now: nightNow,
+      headingDeg: 0, // From the south
+      trackType: "uav",
+      isJet: true,
+      isInboundApproach: true
+    });
+    expect(mykolaivInbound21m.lat).toBeLessThanOrEqual(46.975); // Approaches from south into Mykolaiv, NEVER overshoots 8 km north!
   });
 });

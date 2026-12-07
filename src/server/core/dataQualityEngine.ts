@@ -707,9 +707,10 @@ export function computeCorridorKinematics(params: {
     return { lat: anchorLat, lon: anchorLon, liveSpeedMs: 0 };
   }
 
+  const maxEmpiricalCapMs = trackType === "munition" ? 260 : trackType === "bomb" ? 200 : isJet ? 112 : 68;
   const baseCruiseMs =
     typeof empiricalSpeedMs === "number" && empiricalSpeedMs > 15
-      ? Math.min(260, empiricalSpeedMs)
+      ? Math.min(maxEmpiricalCapMs, empiricalSpeedMs)
       : trackType === "munition"
       ? 215
       : trackType === "bomb"
@@ -735,14 +736,13 @@ export function computeCorridorKinematics(params: {
     effectiveDestLon = anchorLon;
   }
 
-  const maxExcursionM = trackType === "munition" ? 58_000 : trackType === "bomb" ? 28_000 : isJet ? 48_000 : 34_000;
+  const maxExcursionM = trackType === "munition" ? 58_000 : trackType === "bomb" ? 28_000 : isJet ? 36_000 : 28_000;
   let capDistM = maxExcursionM;
   if (typeof effectiveDestLat === "number" && typeof effectiveDestLon === "number") {
     const dToDest = haversineMeters(startLat, startLon, effectiveDestLat, effectiveDestLon);
     if (dToDest > 2_000) {
-      // If starting upstream on an inbound approach, allow flying up to +8 km past city center along course;
-      // if starting from an explicit upstream town ("passed Vilniansk toward Zaporizhzhia"), cap at 92% of inter-city distance!
-      capDistM = Math.min(capDistM, isInboundApproach ? dToDest + 8_000 : dToDest * 0.92);
+      // Converge smoothly INTO the target city without overshooting 8 km out the opposite side!
+      capDistM = Math.min(capDistM, isInboundApproach ? dToDest * 0.96 : dToDest * 0.92);
     }
   }
 

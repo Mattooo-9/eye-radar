@@ -155,7 +155,8 @@ async function sendFullAccessLaunchMessage(chatId: number, token: string, webApp
       ]
     },
     category: "main_menu",
-    dedupKey: "main_menu"
+    dedupKey: "main_menu",
+    forceNewMessage: true
   });
 
   void fetch(`https://api.telegram.org/bot${token}/setChatMenuButton`, {
@@ -325,15 +326,15 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
             });
           }
 
-          // Command: /start or /radar (gated by Ukraine verification; cleans old clutter & updates single main_menu in-place)
-          else if (text.startsWith("/start") || text.startsWith("/radar")) {
+          // Command: /start or /radar (always sends a fresh visible message at the bottom of the chat immediately!)
+          else if (/^\/(start|radar)(?:@\S+)?(?:\s|$)/i.test(text) || /^старт$/i.test(text)) {
             const verified = await isChatVerifiedInUkraine(chatId);
             if (!verified) {
               await sendUkraineVerificationPrompt(chatId);
             } else {
-              // Purge stale non-menu bot clutter so /start always leaves one spotless menu
-              await messageDeletionService.purgeChatMessages(chatId, undefined, false);
               await sendFullAccessLaunchMessage(chatId, token, webAppUrl);
+              // Asynchronously clean old non-menu bot clutter in the background without blocking /start latency
+              void messageDeletionService.purgeChatMessages(chatId, undefined, false).catch(() => {});
             }
           }
 

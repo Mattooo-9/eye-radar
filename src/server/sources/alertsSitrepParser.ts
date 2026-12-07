@@ -78,7 +78,8 @@ const ENGLISH_TRANSLIT_ALIASES: Array<{ re: RegExp; key: string }> = [
   { re: /\bkamyanske\b|\bkamianske\b/i, key: "kamianske" },
   { re: /\bchechelnyk\b/i, key: "chechelnyk" },
   { re: /\bananiv\b|\bananyiv\b/i, key: "ananiv" },
-  { re: /\bteplodar\b/i, key: "teplodar" }
+  { re: /\bteplodar\b/i, key: "teplodar" },
+  { re: /\bkrasyatychi\b|\bkrasiatychi\b/i, key: "krasiatychi" }
 ];
 
 function inferOblastHint(rawText: string): string | undefined {
@@ -802,11 +803,19 @@ export function parseAlertsInUaSitrep(markdown: string, now = Date.now()): Parse
       }
     }
 
-    // Prefer explicit weapon type in the Air Force note over alerts.in.ua's auto-header when note explicitly says KAB/💣
+    // Prefer explicit weapon type in the Air Force note over alerts.in.ua's auto-header when note explicitly says KAB/💣,
+    // EXCEPT when the row header is `attack drones` AND the note also contains an active jet/strike drone sub-clause
+    // (e.g. "21:38 — attack drones (1 tracked) over Zaporizka oblast — 💣 guided aerial bombs on Zaporizhzhia | 🏍 Zaporizhzhia: jet-powered drone...")!
     const noteExplicitKab = noteText.includes("💣") || /\bguided aerial bomb|\bglide bomb|\bkab\b|каб|умпк/i.test(noteText);
-    let { trackType, modelUk } = noteExplicitKab
+    const droneSubs = subClauses.filter(
+      (s) => s.includes("🏍") || s.includes("🛵") || /\bjet-powered|\bjet\s+(?:drone|uav)|\bstrike\s+drone|\battack\s+drone|\buav\b/i.test(s)
+    );
+    const headIsDrone = /\battack\s+drones?|\buavs?\b/i.test(headText);
+    const preserveTrackedDroneOverKab = headIsDrone && droneSubs.length > 0;
+    const weaponSourceText = preserveTrackedDroneOverKab ? `${headText} ${droneSubs.join(" | ")}` : `${headText} ${targetedNote}`;
+    let { trackType, modelUk } = noteExplicitKab && !preserveTrackedDroneOverKab
       ? { trackType: "bomb" as TrackType, modelUk: "КАБ / УМПК" }
-      : classifySitrepWeapon(`${headText} ${targetedNote}`);
+      : classifySitrepWeapon(weaponSourceText);
     if (GENERIC_MODELS.has(modelUk) && targetedNote !== noteText) {
       const fullCls = classifySitrepWeapon(body);
       if (!GENERIC_MODELS.has(fullCls.modelUk)) {
