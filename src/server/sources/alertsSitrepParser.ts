@@ -75,10 +75,24 @@ const ENGLISH_TRANSLIT_ALIASES: Array<{ re: RegExp; key: string }> = [
   { re: /\barkhanhelske\b|\barkhangelske\b/i, key: "arkhanhelske" },
   { re: /\bkarnaukhivka\b/i, key: "karnaukhivka" },
   { re: /\bzachepylivka\b/i, key: "zachepylivka" },
-  { re: /\bkamyanske\b|\bkamianske\b/i, key: "kamianske" }
+  { re: /\bkamyanske\b|\bkamianske\b/i, key: "kamianske" },
+  { re: /\bchechelnyk\b/i, key: "chechelnyk" },
+  { re: /\bananiv\b|\bananyiv\b/i, key: "ananiv" },
+  { re: /\bteplodar\b/i, key: "teplodar" }
 ];
 
-function findSitrepPlace(text: string): GeoPoint | null {
+function inferOblastHint(rawText: string): string | undefined {
+  const m = rawText.match(/\b(Vinnytsia|Odesa|Sumy|Kharkiv|Chernihiv|Kyiv|Zhytomyr|Poltava|Cherkasy|Dnipropetrovsk|Zaporizhzhia|Mykolaiv|Kherson|Kirovohrad|Donetsk)\s+(?:region|oblast)\b/i);
+  if (m) return m[1].toLowerCase();
+  if (/вінницьк|вінниччин/iu.test(rawText)) return "vinnytsia";
+  if (/сумськ|сумщин/iu.test(rawText)) return "sumy";
+  return undefined;
+}
+
+function findSitrepPlace(text: string, oblastHint?: string): GeoPoint | null {
+  if (oblastHint === "vinnytsia" && /\btrostianets|\btrostyanets|тростян/iu.test(text) && UKRAINE_CITIES.trostianets_vn) {
+    return UKRAINE_CITIES.trostianets_vn;
+  }
   const ukMatch = findCityInText(text);
   if (ukMatch && !ukMatch.isRegion) return ukMatch;
 
@@ -295,7 +309,7 @@ function isPlaceMentionedOnlyAsDestination(text: string, place: GeoPoint): boole
  * Extracts explicit origin and destination settlements from an Air Force vector phrase
  * such as "passed Dymer heading toward Kyiv" or "over Shakhtarske ... heading toward Synelnykove".
  */
-function extractOriginAndDestination(text: string): {
+function extractOriginAndDestination(text: string, oblastHint?: string): {
   origin?: GeoPoint;
   destination?: GeoPoint;
   destinationIsOblast?: boolean;
@@ -303,13 +317,14 @@ function extractOriginAndDestination(text: string): {
   let origin: GeoPoint | undefined;
   let destination: GeoPoint | undefined;
   let destinationIsOblast = false;
+  const hint = oblastHint ?? inferOblastHint(text);
 
   const originMatch = text.match(
     /\b(?:over|past|passed|near|at)\s+(?:the\s+city\s+of\s+|n\.p\.\s*|m\.\s*|smt\s*)?([A-Z][A-Za-z'’-]+(?:\s+[A-Z][A-Za-z'’-]+)?)/i
   );
   if (originMatch) {
     const cleanOrigin = originMatch[1].replace(/\s+(?:in|heading|moving|toward|towards|course|from)\b.*$/i, "").trim();
-    const p = findSitrepPlace(cleanOrigin);
+    const p = findSitrepPlace(cleanOrigin, hint);
     if (p && !p.isRegion) origin = p;
   }
 
@@ -318,6 +333,7 @@ function extractOriginAndDestination(text: string): {
   );
   if (destMatch) {
     const rawDest = destMatch[1].trim();
+    const isSlashPair = /^[A-Za-z'’-]+\s*\/\s*[A-Za-z'’-]+/.test(rawDest);
     destinationIsOblast =
       (/\b(?:region|oblast)\b/i.test(rawDest) && !/\bin\s+(?:the\s+)?[A-Z][a-z'’-]+\s+(?:region|oblast)\b/i.test(rawDest)) ||
       /(?:ська\s+область|щина)\b/u.test(rawDest);
@@ -327,8 +343,8 @@ function extractOriginAndDestination(text: string): {
       .replace(/\bin\s+(?:the\s+)?[A-Z][a-z'’-]+\s+(?:region|oblast)\b.*$/i, "")
       .replace(/\band\s+toward(?:s)?\b.*$/i, "")
       .trim();
-    if (destClause) {
-      const d = findSitrepPlace(destClause);
+    if (destClause && !isSlashPair) {
+      const d = findSitrepPlace(destClause, hint);
       if (d) destination = d;
     }
   }
@@ -395,7 +411,11 @@ function extractOrderedPlaces(text: string): GeoPoint[] {
  * Extracts the explicit flight heading (degrees 0..359) from Air Force phrasing (English & Ukrainian).
  * Never fabricates a default and never computes a backward bearing when `originPlace` is itself a destination.
  */
-export function parseEnglishAirForceDirection(text: string, originPlace?: GeoPoint | null): number | undefined {
+export function parseEnglishAirForceDirection(
+  text: string,
+  originPlace?: GeoPoint | null,
+  oblastHint?: string
+): number | undefined {
   for (const rule of DIRECTION_RULES) {
     if (rule.re.test(text)) return rule.heading;
   }
@@ -429,7 +449,7 @@ export function parseEnglishAirForceDirection(text: string, originPlace?: GeoPoi
     return undefined;
   }
 
-  const { destination } = extractOriginAndDestination(text);
+  const { destination } = extractOriginAndDestination(text, oblastHint ?? originPlace.oblast?.toLowerCase());
   if (!destination || destination.nameUk === originPlace.nameUk) return undefined;
   if (Math.abs(destination.lat - originPlace.lat) < 0.005 && Math.abs(destination.lon - originPlace.lon) < 0.005) {
     return undefined;
@@ -502,9 +522,11 @@ function slugOf(place: GeoPoint): string {
 
 const GENERIC_MODELS = new Set(["Ударний БпЛА", "Повітряна ціль (ПС ЗСУ)"]);
 const BOILERPLATE_THREAT_SIREN_RE =
-  /\b(?:the\s+threat\s+of\s+using\s+(?:uavs?|attack\s+drones?|strike\s+drones?|unmanned\s+aerial\s+vehicles?)|загроза\s+застосування\s+(?:бпла|ударних\s+бпла))\s*\.?\s*$/iu;
+  /\b(?:the\s+threat\s+of\s+using\s+(?:uavs?|attack\s+drones?|strike\s+drones?|unmanned\s+aerial\s+vehicles?|guided\s+aerial\s+bombs?|aerial\s+bombs?|ballistic\s+weapons?|aviation\s+strike\s+assets?)|загроза\s+застосування\s+(?:бпла|ударних\s+бпла|каб|авіаційних\s+засобів|балістичного))(?:\s+in\s+(?:the\s+)?[a-z'’-]+(?:\s+(?:region|oblast|direction|sector|area))?)?\s*[.!]*\s*$/iu;
 const LIFTED_NOTICE_RE =
   /\bhas\s+been\s+lifted\b|\bno\s+further\s+sightings\b|відбій|загроз[уа]\s+скасовано/i;
+const ADVISORY_OR_AFTERMATH_RE =
+  /\bhave\s+been\s+dropped\b|\bbombs\s+are\s+falling\b|\bcontrolled\s+aerial\s+bombardment\b|\bincreased\s+activity\s+of\s+enemy\s+tactical\s+aviation\b|\bthreat\s+of\s+the\s+use\s+of\s+(?:aviation|ballistic)\b/i;
 
 function textMentionsPlace(text: string, place: GeoPoint): boolean {
   for (const tok of getPlaceEnglishTokens(place)) {
@@ -520,7 +542,7 @@ function expandHromadaAndRaionStems(overClause: string): string {
   let m: RegExpExecArray | null;
   while ((m = ukAdjRe.exec(overClause)) !== null) {
     const stem = m[1];
-    stems.push(stem, `${stem}і`, `${stem}и`, `${stem}а`, `${stem}ів`, `${stem}ка`);
+    stems.push(stem, `${stem}і`, `${stem}и`, `${stem}а`, `${stem}ова`, `${stem}ів`, `${stem}ка`);
   }
   return stems.length > 0 ? `${overClause} ${stems.join(" ")}` : overClause;
 }
@@ -556,7 +578,7 @@ export function parseAlertsInUaSitrep(markdown: string, now = Date.now()): Parse
     const line = sec6Lines[idx];
     if (/\bNSTR\b/i.test(line)) continue;
     const clean = stripMarkdownLinks(line.slice(2)).replace(/\*\*/g, "");
-    const m = clean.match(/^(\d{1,2}:\d{2})\s*[—–-]\s*([^:]+):\s*(.+)$/);
+    const m = clean.match(/^(\d{1,2}:\d{2})\s*[—–·-]\s*([^:]+):\s*(.+)$/);
     if (!m) continue;
 
     const timeStr = m[1];
@@ -570,15 +592,25 @@ export function parseAlertsInUaSitrep(markdown: string, now = Date.now()): Parse
       ballisticLiftedAt = Math.max(ballisticLiftedAt, basePublishedAt);
       continue;
     }
-    if (LIFTED_NOTICE_RE.test(body) || /explosions\s+(?:have\s+been\s+reported|in\s+the)/i.test(body)) {
+    if (
+      LIFTED_NOTICE_RE.test(body) ||
+      ADVISORY_OR_AFTERMATH_RE.test(body) ||
+      /explosions\s+(?:have\s+been\s+reported|in\s+the)/i.test(body)
+    ) {
       continue;
     }
 
     sec6Bodies.push({ publishedAt: basePublishedAt, body });
 
-    const placeText = stripRegionPrefix(body);
+    const oblastHintSec6 = inferOblastHint(body);
+    const rawPlaceBody = stripRegionPrefix(body);
+    const nonRegionBody = rawPlaceBody.replace(
+      /\b(?:in\s+(?:the\s+)?|of\s+(?:the\s+)?)?(?:northern|southern|eastern|western|central)?\s*[A-Z][a-z'’-]+\s+(?:region|oblast)\b/gi,
+      " "
+    );
+    const placeText = findSitrepPlace(nonRegionBody, oblastHintSec6) ? nonRegionBody : rawPlaceBody;
     const orderedPlaces = extractOrderedPlaces(placeText);
-    const { origin, destination, destinationIsOblast } = extractOriginAndDestination(placeText);
+    const { origin, destination, destinationIsOblast } = extractOriginAndDestination(rawPlaceBody, oblastHintSec6);
 
     // Compact waypoint pair ("Vynohradar Pochaina" or "Podil Darnytskyi Bridge") without explicit prepositions:
     // the drone just moved from orderedPlaces[0] -> orderedPlaces[1], so current position = orderedPlaces[1]!
@@ -586,11 +618,12 @@ export function parseAlertsInUaSitrep(markdown: string, now = Date.now()): Parse
       !origin &&
       !destination &&
       orderedPlaces.length >= 2 &&
-      placeText.split(/\s+/).length <= 8;
+      placeText.trim().split(/\s+/).length <= 8 &&
+      !/\b(?:heading|toward|towards|past|passed|approaching|from|over)\b/i.test(placeText);
 
     const place = isBareWaypointPair
       ? orderedPlaces[orderedPlaces.length - 1]
-      : (origin ?? findSitrepPlace(placeText));
+      : (origin ?? findSitrepPlace(placeText, oblastHintSec6));
     if (!place || place.isRegion || !isControlledUkraineLocation(place.lat, place.lon)) continue;
 
     let { trackType, modelUk } = classifySitrepWeapon(body);
@@ -687,6 +720,7 @@ export function parseAlertsInUaSitrep(markdown: string, now = Date.now()): Parse
       }
     }
 
+    const oblastHintSec4 = inferOblastHint(body);
     let place: GeoPoint | null = null;
     let isSeaApproach = false;
     if (isOverOblastSummary) {
@@ -694,10 +728,10 @@ export function parseAlertsInUaSitrep(markdown: string, now = Date.now()): Parse
         /\b(?:northern|southern|eastern|western|central)?\s*[A-Z][a-z'’-]+\s+(?:region|oblast)\b/gi,
         " "
       );
-      place = findSitrepPlace(cleanedApproach);
+      place = findSitrepPlace(cleanedApproach, oblastHintSec4);
     } else if (overClause && /чорне море|chorne more|азовське море|azov sea/i.test(overClause)) {
       // Coastal sea approach: keep ONLY if the note names a specific controlled Ukrainian coastal town (e.g. "toward Pivdenne from the sea")
-      const { destination: coastalTarget } = extractOriginAndDestination(stripRegionPrefix(noteText));
+      const { destination: coastalTarget } = extractOriginAndDestination(stripRegionPrefix(noteText), oblastHintSec4);
       if (coastalTarget && !coastalTarget.isRegion && isControlledUkraineLocation(coastalTarget.lat, coastalTarget.lon)) {
         place = coastalTarget;
         isSeaApproach = true;
@@ -715,8 +749,8 @@ export function parseAlertsInUaSitrep(markdown: string, now = Date.now()): Parse
         place = UKRAINE_CITIES.mezhova;
       } else {
         place = overClause
-          ? findSitrepPlace(expandHromadaAndRaionStems(overClause))
-          : findSitrepPlace(stripRegionPrefix(body));
+          ? findSitrepPlace(expandHromadaAndRaionStems(overClause), oblastHintSec4)
+          : findSitrepPlace(stripRegionPrefix(body), oblastHintSec4);
       }
 
       // Raion header disambiguation: alerts.in.ua sometimes tags "Kharkiv region: jet-powered drones towards Balakliia, Izyum"
@@ -725,7 +759,7 @@ export function parseAlertsInUaSitrep(markdown: string, now = Date.now()): Parse
       if (place && overClause && /\braion\b|район/i.test(overClause)) {
         const noteNoRegion = stripRegionPrefix(noteText);
         if (!textMentionsPlace(noteNoRegion, place)) {
-          const explicitInNote = findSitrepPlace(noteNoRegion);
+          const explicitInNote = findSitrepPlace(noteNoRegion, oblastHintSec4);
           if (
             explicitInNote &&
             !explicitInNote.isRegion &&
@@ -782,13 +816,13 @@ export function parseAlertsInUaSitrep(markdown: string, now = Date.now()): Parse
       continue;
     }
 
-    let heading = parseEnglishAirForceDirection(cleanTargetedNote, place);
+    let heading = parseEnglishAirForceDirection(cleanTargetedNote, place, oblastHintSec4);
     if (typeof heading !== "number" && targetedNote !== noteText) {
-      heading = parseEnglishAirForceDirection(stripRegionPrefix(noteText), place);
+      heading = parseEnglishAirForceDirection(stripRegionPrefix(noteText), place, oblastHintSec4);
     }
 
     const { origin: parsedOrigin, destination: parsedDest, destinationIsOblast } =
-      extractOriginAndDestination(cleanTargetedNote);
+      extractOriginAndDestination(cleanTargetedNote, oblastHintSec4);
     let destinationPlace: GeoPoint | undefined =
       !isSeaApproach &&
       !destinationIsOblast &&
@@ -801,13 +835,11 @@ export function parseAlertsInUaSitrep(markdown: string, now = Date.now()): Parse
 
     const hasTrackedCount = /\(\d+\s+tracked\)/i.test(headText) || /\(\d+\s+tracked\)/i.test(clean);
     const isBoilerplateSiren = !hasTrackedCount && BOILERPLATE_THREAT_SIREN_RE.test(noteText);
-    // Confirmed tracked airborne target vs generic district UAV siren ("🛵 The threat of using UAVs")
+    const isAdvisoryOnly = !hasTrackedCount && ADVISORY_OR_AFTERMATH_RE.test(noteText);
+    // Confirmed tracked airborne target vs generic district threat siren ("The threat of using UAVs / guided aerial bombs")
     let isTrackedTarget =
-      hasTrackedCount ||
-      isSeaApproach ||
-      !isBoilerplateSiren ||
-      trackType === "bomb" ||
-      trackType === "munition";
+      !isAdvisoryOnly &&
+      (hasTrackedCount || isSeaApproach || !isBoilerplateSiren);
 
     // Enrich from matching official Air Force §6 dispatch (<= 15 min, mentions the same settlement,
     // excluding "<Name> region/oblast" phrases so "heading toward Kherson region" never enriches Kherson city).

@@ -47,7 +47,7 @@ const getUserId = (): string => {
 };
 
 const ALERTS_CACHE_KEY = "eye-radar-last-alerts-v1";
-const UI_PREFS_STORAGE_KEY = "eye-radar-ui-prefs-v3";
+const UI_PREFS_STORAGE_KEY = "eye-radar-ui-prefs-v4";
 const ALERTS_STALE_MS = 3 * 60 * 1000;
 const CLOUD_ALERTS_FALLBACK_URL = "https://eye-radar.onrender.com/api/alerts";
 
@@ -148,14 +148,21 @@ export const App = () => {
 
   const storedPrefs = useMemo(loadStoredUiPrefs, []);
   const [mapInstance, setMapInstance] = useState<Map | null>(null);
-  const [visionMode, setVisionMode] = useState<VisionMode>(
-    storedPrefs.visionMode === "tactical" ||
+  const [visionMode, setVisionMode] = useState<VisionMode>(() => {
+    if (
+      storedPrefs.visionMode === "tactical" ||
       storedPrefs.visionMode === "nvg" ||
       storedPrefs.visionMode === "flir" ||
       storedPrefs.visionMode === "satellite"
-      ? storedPrefs.visionMode
-      : "satellite"
-  );
+    ) {
+      return storedPrefs.visionMode;
+    }
+    // On smartphones & LOW-tier hardware (including Telegram Mini App WebView), default to the ultra-fast
+    // vector tactical radar basemap so old phones never choke on dual Esri satellite raster + vector tiles!
+    const isSmallOrLow =
+      (typeof window !== "undefined" && window.innerWidth < 768) || detectHardwareTier() === "LOW";
+    return isSmallOrLow ? "tactical" : "satellite";
+  });
   const [solarMode, setSolarMode] = useState<SolarMode>("auto");
   const [selectedTarget, setSelectedTarget] = useState<TrackPacket | null>(null);
   const [inspectedTarget, setInspectedTarget] = useState<TrackPacket | null>(null);

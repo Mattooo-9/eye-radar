@@ -9,7 +9,6 @@ import { getLiveWeatherRadarTileUrl } from "../lib/weatherRadar";
 import { calculateSatellitePositions, type SatelliteTrack } from "../lib/satelliteRecon";
 import { getFrontlineGeoJSON, getOccupiedZoneGeoJSON } from "../lib/ukraineBorders";
 import type { AlertFeedStatus, FilterState } from "../types";
-import { SpatialIndex } from "../lib/spatialIndex.js";
 import { getTierConfig } from "../lib/hardwareBenchmark.js";
 import { trackStore, isCivilAviation, type ClientUncertaintyEvent } from "../lib/trackStore.js";
 import { renderTacticalGlyph } from "../lib/tacticalGlyphs.js";
@@ -2075,7 +2074,7 @@ export const MapView = memo(({
   showFrontline = true,
   showFirms = false,
   showAviation = true,
-  showAlerts = true,
+  showAlerts = false,
   showUncertainty = false,
   followingTargetId,
   onStopFollow,
@@ -2106,25 +2105,14 @@ export const MapView = memo(({
   const alertStatusRef = useRef(alertStatus);
   alertStatusRef.current = alertStatus;
 
-  const spatialIndexRef = useRef<SpatialIndex<TrackPacket>>(new SpatialIndex<TrackPacket>(16));
-
   useEffect(() => {
-    const items = packets.map((p) => ({
-      minX: p[3],
-      minY: p[2],
-      maxX: p[3],
-      maxY: p[2],
-      item: p
-    }));
-    spatialIndexRef.current.clear();
-    spatialIndexRef.current.load(items);
     renderRef.current?.();
   }, [packets]);
 
   useEffect(() => {
     const map = mapRef.current;
     if (map && map.isStyleLoaded()) {
-      syncUkraineAlerts(map, activeAlerts, showAlerts !== false, alertStatus !== "fresh");
+      syncUkraineAlerts(map, activeAlerts, showAlerts === true, alertStatus !== "fresh");
     }
     renderRef.current?.();
   }, [activeAlerts, showAlerts, alertStatus]);
@@ -2186,6 +2174,9 @@ export const MapView = memo(({
 
   const solarModeRef = useRef<SolarMode>(solarMode);
   solarModeRef.current = solarMode;
+
+  const visionModeRef = useRef<VisionMode>(visionMode);
+  visionModeRef.current = visionMode;
 
   const showWeatherRef = useRef(showWeather);
   showWeatherRef.current = showWeather;
@@ -2694,6 +2685,7 @@ export const MapView = memo(({
     };
 
     renderRef.current = requestRender;
+    (window as any).__eyeRadarWakeCanvas = requestRender;
 
     const render = (_time = performance.now()) => {
       rafId = null;
@@ -2747,13 +2739,16 @@ export const MapView = memo(({
         lastFrameTimeRef.current = now;
         ctx.clearRect(0, 0, width, height);
         const zoom = map.getZoom();
-        const currentLoc = locationRef.current;
-        const currentPackets = packetsRef.current;
+        const isLowTierFast = performanceTierRef.current === "LOW";
+        const currentPackets =
+          (timelineOffsetRef.current || 0) === 0 && trackStore.getTrackCount() > 0
+            ? trackStore.getAllTracks()
+            : packetsRef.current;
         const currentFilters = filtersRef.current;
         const currentSelected = selectedTargetRef.current;
 
-        // B. Dynamic Planetary & Local Solar Illumination (Astronomical Real-Time Day / Twilight / Night + Solar Terminator)
-        if (showDayNightRef.current !== false) {
+        // B. Dynamic Planetary & Local Solar Illumination (skipped on LOW-tier old smartphones to save full-screen alpha fill-rate!)
+        if (showDayNightRef.current !== false && !isLowTierFast && visionModeRef.current === "satellite") {
           const center = map.getCenter();
           const effectiveDate = new Date(now - (timelineOffsetRef.current || 0) * 1000);
           const localSun = getLocalSolarStatus(center.lat, center.lng, effectiveDate);

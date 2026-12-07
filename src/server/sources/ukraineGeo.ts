@@ -421,6 +421,9 @@ export const UKRAINE_CITIES: Record<string, GeoPoint> = {
   arkhanhelske: { name: "Arkhanhelske", nameUk: "Архангельське", lat: 47.430, lon: 33.407, oblast: "Kherson", aliases: ["архангельське", "архангельського"] },
   velyka_oleksandrivka: { name: "Velyka Oleksandrivka", nameUk: "Велика Олександрівка", lat: 47.319, lon: 33.303, oblast: "Kherson", aliases: ["велика олександрівка", "велику олександрівку"] },
   karnaukhivka: { name: "Karnaukhivka", nameUk: "Карнаухівка", lat: 48.471, lon: 34.728, oblast: "Dnipropetrovsk", aliases: ["карнаухівка", "карнаухівку"] },
+  trostianets_vn: { name: "Trostianets (Vinnytsia)", nameUk: "Тростянець (Вінниччина)", lat: 48.513, lon: 29.228, oblast: "Vinnytsia", aliases: ["тростянець вінницької", "тростянецька громада"] },
+  ananiv: { name: "Ananiv", nameUk: "Ананьїв", lat: 47.721, lon: 29.961, oblast: "Odesa", aliases: ["ананьїв", "ананьєва"] },
+  teplodar: { name: "Teplodar", nameUk: "Теплодар", lat: 46.504, lon: 30.325, oblast: "Odesa", aliases: ["теплодар", "теплодара"] },
 
   // Operational region centroids (matched only when no specific city/town fits)
   kyivshchyna: { name: "Kyiv Region", nameUk: "Київщина", lat: 50.45, lon: 30.52, oblast: "Kyiv", isRegion: true, aliases: ["київщина", "київщину", "київщині", "київська область", "киевская область"] },

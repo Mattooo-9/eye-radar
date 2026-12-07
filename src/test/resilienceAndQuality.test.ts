@@ -582,4 +582,58 @@ describe("Syndication De-Inflation, 5-Axis Warning Authenticity, Corridor Contin
     expect(khTarget?.isTrackedTarget).toBe(true);
     expect(khTarget?.isInboundApproach).toBe(true);
   });
+
+  it("rejects aftermath & boilerplate sirens while disambiguating Vinnytsia Trostianets/Bershad and linking Balta->Bershad rural jet-UAV corridor", () => {
+    const now = new Date("2026-12-07T19:56:00+02:00").getTime();
+    const sitrepMd = [
+      "## 4. THREAT ACTIVITY",
+      "- **19:53 — guided aerial bombs** over Zaporizkyi raion (Запорізький район, Запорізька область) — 💣  The threat of using guided aerial bombs in the Zaporizhia region",
+      "- **19:40 — attack drones (1 tracked)** over Bershad (Бершадь, Вінницька область) — 🏍  Vinnytsia region: A jet-powered drone heading toward Trostianets/Bershad",
+      "- **19:28 — attack drones (1 tracked)** over Balta (Балта, Одеська область) — 🏍  Odesa region: Jet-powered drone heading toward Balta",
+      "## 6. LAST THREAT MESSAGES",
+      "- **19:42** · Повітряні сили ЗСУ: Bombs have been dropped in the Kharkiv region.",
+      "- **19:40** · Повітряні сили ЗСУ: Vinnytsia region: A jet-powered drone heading toward Trostianets/Bershad."
+    ].join("\n");
+
+    const parsed = parseAlertsInUaSitrep(sitrepMd, now);
+
+    // 1. Aftermath ("Bombs have been dropped in the Kharkiv region.") NEVER spawns a fake UAV on Kharkiv!
+    expect(parsed.airForceMessages.find((m) => m.place.nameUk === "Харків")).toBeUndefined();
+
+    // 2. Boilerplate KAB threat siren (without "(N tracked)") stays isTrackedTarget === false
+    const zpSiren = parsed.activeThreats.find((t) => t.rawText.includes("Zaporizkyi raion"));
+    expect(zpSiren?.isTrackedTarget).toBe(false);
+
+    // 3. Vinnytsia Trostianets/Bershad resolves in Vinnytsia oblast (lat < 49.0), NEVER Sumy Trostianets (lat ~ 50.48)!
+    const vnThreat = parsed.activeThreats.find((t) => t.rawText.includes("Trostianets/Bershad"));
+    expect(vnThreat?.isTrackedTarget).toBe(true);
+    expect(vnThreat?.place.lat).toBeLessThan(49.0);
+    expect(vnThreat?.modelUk).toBe("Реактивний БпЛА");
+
+    const vnMsg = parsed.airForceMessages.find((m) => m.rawText.includes("Trostianets/Bershad"));
+    expect(vnMsg?.place.lat).toBeLessThan(49.0);
+
+    // 4. Rural corridor sequence links Balta (19:28) -> Bershad (19:40) (~48 km NNW) and supersedes Balta
+    const corridor = correlateCorridorSequence([
+      {
+        id: "balta-1928",
+        lat: 47.94,
+        lon: 29.622,
+        publishedAt: now - 28 * 60_000,
+        trackType: "uav",
+        isJet: true
+      },
+      {
+        id: "bershad-1940",
+        lat: 48.372,
+        lon: 29.532,
+        publishedAt: now - 16 * 60_000,
+        trackType: "uav",
+        isJet: true
+      }
+    ]);
+    expect(corridor.supersededIds.has("balta-1928")).toBe(true);
+    expect(corridor.supersededIds.has("bershad-1940")).toBe(false);
+    expect(corridor.derivedHeadingById.get("bershad-1940")).toBeGreaterThan(335); // ~351° NNW from Balta to Bershad
+  });
 });

@@ -623,10 +623,10 @@ export function correlateCorridorSequence(candidates: CorridorPointCandidate[]):
       if (curr.trackType !== prev.trackType || curr.isJet !== prev.isJet) continue;
       const dtSec = Math.max(25, (curr.publishedAt - prev.publishedAt) / 1000);
       const dtHours = dtSec / 3600;
-      if (dtSec > 28 * 60) continue;
+      if (dtSec > 48 * 60) continue;
 
       const distM = haversineMeters(prev.lat, prev.lon, curr.lat, curr.lon);
-      if (distM < 2_200 || distM > 185_000) continue;
+      if (distM < 2_200 || distM > 220_000) continue;
 
       const speedKmh = (distM / 1000) / dtHours;
       const [minKmh, maxKmh] =

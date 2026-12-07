@@ -572,26 +572,28 @@ export class PublicOsintFeedSource {
    * and currently active official oblast sirens.
    */
   private getLiveSitrepTargets(now: number): SitrepAirThreat[] {
-    const getMaxAgeMs = (t: SitrepAirThreat): number => {
+    const getMaxAgeMs = (t: SitrepAirThreat, isSec6 = false): number => {
       if (t.trackType === "bomb") return 8 * 60_000;
       if (t.trackType === "munition") return 10 * 60_000;
-      if (/реактив|jet/i.test(t.modelUk) || /реактив|jet/i.test(t.rawText)) return 15 * 60_000;
-      return 22 * 60_000;
+      // §6 historical dispatches stay tight (12 min), while authoritative §4 `(N tracked)` rows in active alarmed
+      // oblasts remain valid up to 38 min so long rural legs (e.g. Balta -> Bershad/Trostianets) never drop mid-flight!
+      if (isSec6) return 12 * 60_000;
+      return 38 * 60_000;
     };
 
     const sec4Fresh = this.cachedSitrepActiveThreats.filter(
       (t) =>
         t.isTrackedTarget &&
-        now - t.publishedAt <= getMaxAgeMs(t) &&
+        now - t.publishedAt <= getMaxAgeMs(t, false) &&
         this.isPlaceInActiveOblast(t.place, now)
     );
 
-    // Fresh §6 Air Force dispatches (within weapon flight lifetime) supersede older nearby §4 pins
+    // Fresh §6 Air Force dispatches (<= 12 min) supersede older nearby §4 pins
     // and ensure city approaches ("Kharkiv: jet-powered drones heading toward the city") are never missed!
     const sec6Fresh = this.cachedSitrepAirForceMessages.filter(
       (m) =>
         m.isTrackedTarget &&
-        now - m.publishedAt <= getMaxAgeMs(m) &&
+        now - m.publishedAt <= getMaxAgeMs(m, true) &&
         this.isPlaceInActiveOblast(m.place, now)
     );
 
@@ -951,11 +953,12 @@ export class PublicOsintFeedSource {
             const liveLat = place.lat;
             const liveLon = place.lon;
 
-            // A civil-defense siren is NOT an airborne target. Unconfirmed sirens (unknown type) stay on the
-            // oblast alert layer (/api/alerts) only, and a district already covered by a live alerts.in.ua §4
-            // settlement target (<= 25 km) never duplicates or overrides it.
+            // A civil-defense siren is NOT an airborne target. When the authoritative alerts.in.ua/llm Air Force
+            // tracked-target feed is live (`hasFreshSitrep`), never clutter the map with motionless `speed=0` DSNS sirens!
             const emitAsMapTarget =
-              classified.trackType !== "unknown" && !this.isCoveredByLiveSitrep(liveLat, liveLon, now);
+              !this.hasFreshSitrep(now) &&
+              classified.trackType !== "unknown" &&
+              !this.isCoveredByLiveSitrep(liveLat, liveLon, now);
 
             toPersist.push({
               postRef,
