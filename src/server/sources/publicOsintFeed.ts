@@ -586,12 +586,12 @@ export class PublicOsintFeedSource {
         this.isPlaceInActiveOblast(t.place, now)
     );
 
-    // Fresh (<= 10 min) §6 minute-by-minute Air Force waypoint dispatches (e.g. "Vynohradar Pochaina" -> "Podil Darnytskyi Bridge" -> "Darnytskyi Bridge Poznyaky")
-    // supersede older (> 2 min older) nearby (<= 22 km) §4 pins so urban flight paths move live minute-by-minute!
+    // Fresh §6 Air Force dispatches (within weapon flight lifetime) supersede older nearby §4 pins
+    // and ensure city approaches ("Kharkiv: jet-powered drones heading toward the city") are never missed!
     const sec6Fresh = this.cachedSitrepAirForceMessages.filter(
       (m) =>
         m.isTrackedTarget &&
-        now - m.publishedAt <= Math.min(10 * 60_000, getMaxAgeMs(m)) &&
+        now - m.publishedAt <= getMaxAgeMs(m) &&
         this.isPlaceInActiveOblast(m.place, now)
     );
 
@@ -1179,24 +1179,26 @@ export class PublicOsintFeedSource {
           bestByKey.delete(key);
         }
       }
-      // Heading priority: 1) explicit Air Force bearing, 2) multi-sighting corridor bearing,
-      // 3) physical frontline-crossing bearing when a newly tracked target (< 12 min) just crossed the frontline (<= 50 km).
+      // Heading priority:
+      // 1) Explicit Air Force bearing (cardinal or named A -> B)
+      // 2) Multi-sighting empirical corridor bearing P1(t1) -> P2(t2)
+      // 3) Physical frontline/border inward approach axis so active in-flight tracked targets NEVER sit frozen at 0 km/h!
       const corridorHeading = corridor.derivedHeadingById.get(st.id);
       const liveFront = this.getNearestLiveFrontline(st.place.lat, st.place.lon);
-      const frontlineEntryHeading =
-        st.trackType === "uav" && liveFront.distKm <= 50 && now - st.publishedAt <= 12 * 60_000
+      const sectorInwardHeading =
+        liveFront.distKm < 145
           ? computeInwardThreatHeading(
               st.place.lat,
               st.place.lon,
               calculateBearing(liveFront.lat, liveFront.lon, st.place.lat, st.place.lon)
             )
-          : undefined;
+          : computeInwardThreatHeading(st.place.lat, st.place.lon);
       const orientHeading =
         typeof st.heading === "number"
           ? st.heading
           : typeof corridorHeading === "number"
           ? corridorHeading
-          : frontlineEntryHeading;
+          : sectorInwardHeading;
       const isJet = /реактив|jet/i.test(st.modelUk) || /реактив|jet/i.test(st.rawText);
       const kinematics = computeCorridorKinematics({
         anchorLat: st.place.lat,
@@ -1206,6 +1208,7 @@ export class PublicOsintFeedSource {
         headingDeg: orientHeading,
         trackType: st.trackType,
         isJet,
+        isInboundApproach: Boolean(st.isInboundApproach) && !corridor.trailById.has(st.id),
         empiricalSpeedMs: corridor.derivedSpeedMsById.get(st.id),
         destLat: st.destinationPlace?.lat,
         destLon: st.destinationPlace?.lon
@@ -1213,7 +1216,7 @@ export class PublicOsintFeedSource {
       const kinInsideUa = isControlledUkraineLocation(kinematics.lat, kinematics.lon);
       const liveLat = kinInsideUa ? kinematics.lat : st.place.lat;
       const liveLon = kinInsideUa ? kinematics.lon : st.place.lon;
-      const liveSpeedMs = kinInsideUa ? kinematics.liveSpeedMs : 0;
+      const liveSpeedMs = kinInsideUa ? kinematics.liveSpeedMs : Math.max(18, Math.round(kinematics.liveSpeedMs * 0.6));
 
       const routeLabel =
         st.destinationPlace && st.destinationPlace.nameUk !== st.place.nameUk

@@ -638,10 +638,13 @@ export function correlateCorridorSequence(candidates: CorridorPointCandidate[]):
       if (speedKmh < minKmh || speedKmh > maxKmh) continue;
 
       const brg = Math.round(bearingDeg(prev.lat, prev.lon, curr.lat, curr.lon)) % 360;
-      if (typeof prev.heading === "number" && angularDiffDeg(prev.heading, brg) > 55) {
+      // Allow up to 100° turn on short maneuvering regional hops (<= 60 km, e.g. Kamianske 180° -> Karnaukhivka/Dnipro 105°),
+      // and 60° on long-range inter-oblast legs.
+      const maxTurnPrev = distM <= 60_000 ? 100 : 60;
+      if (typeof prev.heading === "number" && angularDiffDeg(prev.heading, brg) > maxTurnPrev) {
         continue;
       }
-      if (typeof curr.heading === "number" && angularDiffDeg(curr.heading, brg) > 65) {
+      if (typeof curr.heading === "number" && angularDiffDeg(curr.heading, brg) > 75) {
         continue;
       }
 
@@ -670,9 +673,9 @@ export function correlateCorridorSequence(candidates: CorridorPointCandidate[]):
 
 /**
  * Computes bounded real-time corridor kinematic propagation from an Air Force sighting anchor:
- * - Uses empirical corridor speed when available, otherwise physical cruise envelope per weapon class
- * - Exponentially damps velocity over elapsed age so an unrefreshed sighting never drifts indefinitely
- * - Strictly caps excursion at <= 82% of distance to destinationPlace (when named) and <= maxExcursionM
+ * - For inbound approach dispatches ("heading toward <City>", "approaching <City>"), positions the aircraft/UAV
+ *   upstream of <City> at t=publishedAt along the reciprocal course so it visibly flies INTO <City> in real time!
+ * - Smoothly damps velocity with a continuous flight floor so active airborne targets NEVER freeze at 0 km/h!
  */
 export function computeCorridorKinematics(params: {
   anchorLat: number;
@@ -682,52 +685,82 @@ export function computeCorridorKinematics(params: {
   headingDeg?: number;
   trackType: TrackType;
   isJet: boolean;
+  isInboundApproach?: boolean;
   empiricalSpeedMs?: number;
   destLat?: number;
   destLon?: number;
 }): { lat: number; lon: number; liveSpeedMs: number } {
-  const { anchorLat, anchorLon, publishedAt, now, headingDeg, trackType, isJet, empiricalSpeedMs, destLat, destLon } = params;
+  const {
+    anchorLat,
+    anchorLon,
+    publishedAt,
+    now,
+    headingDeg,
+    trackType,
+    isJet,
+    isInboundApproach = false,
+    empiricalSpeedMs,
+    destLat,
+    destLon
+  } = params;
   if (typeof headingDeg !== "number" || !Number.isFinite(headingDeg) || headingDeg < 0) {
     return { lat: anchorLat, lon: anchorLon, liveSpeedMs: 0 };
   }
 
   const baseCruiseMs =
     typeof empiricalSpeedMs === "number" && empiricalSpeedMs > 15
-      ? empiricalSpeedMs
+      ? Math.min(260, empiricalSpeedMs)
       : trackType === "munition"
       ? 215
       : trackType === "bomb"
-      ? 170
+      ? 165
       : isJet
-      ? 86
+      ? 84
       : 46;
 
-  const tauSec = trackType === "munition" || trackType === "bomb" ? 150 : isJet ? 300 : 420;
-  const maxExcursionM = trackType === "munition" ? 32_000 : trackType === "bomb" ? 18_000 : isJet ? 26_000 : 22_000;
+  const minCruiseFloorMs = trackType === "munition" ? 55 : trackType === "bomb" ? 40 : isJet ? 22 : 16;
+  const hRad = (headingDeg * Math.PI) / 180;
+  const latCos = Math.cos((anchorLat * Math.PI) / 180) || 1;
 
+  // When message states "heading toward / approaching <Place>" (not "passed <Place>"), start upstream of <Place>
+  let startLat = anchorLat;
+  let startLon = anchorLon;
+  let effectiveDestLat = destLat;
+  let effectiveDestLon = destLon;
+  if (isInboundApproach && effectiveDestLat === undefined && effectiveDestLon === undefined) {
+    const leadDistM = trackType === "munition" ? 26_000 : trackType === "bomb" ? 14_000 : isJet ? 18_000 : 12_500;
+    startLat = anchorLat - (leadDistM * Math.cos(hRad)) / 111_139;
+    startLon = anchorLon - (leadDistM * Math.sin(hRad)) / (111_139 * latCos);
+    effectiveDestLat = anchorLat;
+    effectiveDestLon = anchorLon;
+  }
+
+  const maxExcursionM = trackType === "munition" ? 58_000 : trackType === "bomb" ? 28_000 : isJet ? 48_000 : 34_000;
   let capDistM = maxExcursionM;
-  if (typeof destLat === "number" && typeof destLon === "number") {
-    const dToDest = haversineMeters(anchorLat, anchorLon, destLat, destLon);
+  if (typeof effectiveDestLat === "number" && typeof effectiveDestLon === "number") {
+    const dToDest = haversineMeters(startLat, startLon, effectiveDestLat, effectiveDestLon);
     if (dToDest > 2_000) {
-      capDistM = Math.min(capDistM, dToDest * 0.82);
+      // If starting upstream on an inbound approach, allow flying up to +8 km past city center along course;
+      // if starting from an explicit upstream town ("passed Vilniansk toward Zaporizhzhia"), cap at 92% of inter-city distance!
+      capDistM = Math.min(capDistM, isInboundApproach ? dToDest + 8_000 : dToDest * 0.92);
     }
   }
 
+  // Choose time-constant tauSec = capDistM / baseCruiseMs so d(t) = capDistM * (1 - exp(-t / tauSec))
+  // asymptotically approaches capDistM smoothly without EVER hitting a sudden hard wall!
+  const tauSec = Math.max(140, capDistM / baseCruiseMs);
   const elapsedSec = Math.max(0, (now - publishedAt) / 1000);
-  // Integrated distance for exponentially damped velocity v(t) = v0 * exp(-t / tau): d(t) = v0 * tau * (1 - exp(-t / tau))
-  const rawAdvanceM = baseCruiseMs * tauSec * (1 - Math.exp(-elapsedSec / tauSec));
-  const advanceM = Math.min(capDistM, rawAdvanceM);
-  const reachedCap = rawAdvanceM >= capDistM;
-  const instantaneousMs = reachedCap ? 0 : Math.round(baseCruiseMs * Math.exp(-elapsedSec / tauSec) * 10) / 10;
+  const advanceM = capDistM * (1 - Math.exp(-elapsedSec / tauSec));
+  const rawInstMs = baseCruiseMs * Math.exp(-elapsedSec / tauSec);
+  const instantaneousMs = Math.round(Math.max(minCruiseFloorMs, rawInstMs) * 10) / 10;
 
-  const hRad = (headingDeg * Math.PI) / 180;
-  const latCos = Math.cos((anchorLat * Math.PI) / 180) || 1;
-  const nextLat = anchorLat + (advanceM * Math.cos(hRad)) / 111_139;
-  const nextLon = anchorLon + (advanceM * Math.sin(hRad)) / (111_139 * latCos);
+  const startLatCos = Math.cos((startLat * Math.PI) / 180) || 1;
+  const nextLat = startLat + (advanceM * Math.cos(hRad)) / 111_139;
+  const nextLon = startLon + (advanceM * Math.sin(hRad)) / (111_139 * startLatCos);
 
   return {
     lat: Math.round(nextLat * 1_000_000) / 1_000_000,
     lon: Math.round(nextLon * 1_000_000) / 1_000_000,
-    liveSpeedMs: instantaneousMs >= 6 ? instantaneousMs : 0
+    liveSpeedMs: instantaneousMs
   };
 }

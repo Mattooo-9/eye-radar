@@ -17,9 +17,9 @@ export interface TierConfig {
 export const TIER_CONFIGS: Record<PerformanceTier, TierConfig> = {
   LOW: {
     tier: "LOW",
-    maxDpr: 1.0,
-    targetFps: 20,
-    frameBudgetMs: 50.0, // 20 FPS cap
+    maxDpr: 1.25,
+    targetFps: 30,
+    frameBudgetMs: 33.3, // Smooth 30 FPS on budget smartphones & Telegram WebView
     trailPoints: 6,
     enableLodClustering: true,
     lodThresholdCount: 80,
@@ -28,9 +28,9 @@ export const TIER_CONFIGS: Record<PerformanceTier, TierConfig> = {
   },
   NORMAL: {
     tier: "NORMAL",
-    maxDpr: 1.5,
-    targetFps: 30,
-    frameBudgetMs: 33.3, // 30 FPS cap
+    maxDpr: 1.65,
+    targetFps: 45,
+    frameBudgetMs: 22.2, // Crisp 45 FPS balanced mobile/desktop mode
     trailPoints: 10,
     enableLodClustering: true,
     lodThresholdCount: 200,

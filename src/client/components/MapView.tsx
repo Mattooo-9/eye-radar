@@ -2918,6 +2918,7 @@ export const MapView = memo(({
           color: string;
           packetModel?: string;
           speedKmh: number;
+          kinematicSpeedMs: number;
           isSensor: boolean;
           uncertaintyRadius?: number;
           isSelected: boolean;
@@ -2997,7 +2998,7 @@ export const MapView = memo(({
             // Live 60/120 FPS Aerodynamic Kinematic Propagation in Geographic Coordinates
             const prev = targetInterpRef.current[id];
             const latCos = Math.cos((lat * Math.PI) / 180) || 1;
-            const packetAgeSec = Math.max(0, Math.min(12.0, (now - (timestamp || now)) / 1000));
+            const packetAgeSec = Math.max(0, Math.min(45.0, (now - (timestamp || now)) / 1000));
 
             // Dead-reckoned true position calculated from latest packet timestamp along verified course
             const pHeadingRad = (effectiveHeading * Math.PI) / 180;
@@ -3167,6 +3168,7 @@ export const MapView = memo(({
             color,
             packetModel,
             speedKmh,
+            kinematicSpeedMs: typeof speed === "number" && Number.isFinite(speed) ? speed : 0,
             isSensor: isSensorTrack,
             uncertaintyRadius,
             isSelected,
@@ -3402,7 +3404,7 @@ export const MapView = memo(({
               isSelected: item.isSelected,
               model: item.packetModel,
               speedKmh: item.speedKmh,
-              isLowTier: isLowTier,
+              isLowTier: isLowTier || isCameraActive,
               confidence: item.confidence,
               timeMs: now,
               hasDirection: itemHasDirection,
@@ -3456,7 +3458,7 @@ export const MapView = memo(({
               isSelected: item.isSelected,
               model: item.packetModel,
               speedKmh: item.speedKmh,
-              isLowTier: isLowTier,
+              isLowTier: isLowTier || isCameraActive,
               confidence: item.confidence,
               timeMs: now,
               hasDirection: itemHasDirection2,
@@ -3621,8 +3623,9 @@ export const MapView = memo(({
         // continue the rAF loop at adaptive tier rate.
         // Otherwise (stationary map and stationary/no targets), pause the rAF loop completely! (0% CPU/GPU idle load)
         const isMapMoving = map.isMoving() || map.isZooming() || map.isRotating();
-        const hasMovingVisibleTargets = renderItems.length > 0 && renderItems.some(i => i.speedKmh > 7);
-        const hasActiveSensorEvents = trackStore.getSensorUncertaintyCount() > 0;
+        // Keep smooth continuous rAF motion active whenever ANY visible air target (sensor OR corridor-propagated OSINT) has speed > 1 m/s!
+        const hasMovingVisibleTargets = renderItems.length > 0 && renderItems.some((i) => i.kinematicSpeedMs > 1.0);
+        const hasActiveSensorEvents = showUncertaintyRef.current === true && trackStore.getSensorUncertaintyCount() > 0;
 
         if (isMapMoving || hasMovingVisibleTargets || hasActiveSensorEvents || settleFramesLeft > 0) {
           if (settleFramesLeft > 0) settleFramesLeft--;

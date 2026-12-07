@@ -72,7 +72,10 @@ const ENGLISH_TRANSLIT_ALIASES: Array<{ re: RegExp; key: string }> = [
   { re: /\bdobropillya\b|\bdobropillia\b/i, key: "dobropillia" },
   { re: /\bmarganets\b/i, key: "marhanets" },
   { re: /\bvysokopillya\b|\bvysokopillia\b/i, key: "vysokopillia" },
-  { re: /\barkhanhelske\b|\barkhangelske\b/i, key: "arkhanhelske" }
+  { re: /\barkhanhelske\b|\barkhangelske\b/i, key: "arkhanhelske" },
+  { re: /\bkarnaukhivka\b/i, key: "karnaukhivka" },
+  { re: /\bzachepylivka\b/i, key: "zachepylivka" },
+  { re: /\bkamyanske\b|\bkamianske\b/i, key: "kamianske" }
 ];
 
 function findSitrepPlace(text: string): GeoPoint | null {
@@ -133,6 +136,7 @@ export interface SitrepAirThreat {
   destinationPlace?: GeoPoint;
   heading?: number;
   isTrackedTarget: boolean;
+  isInboundApproach?: boolean;
   rawText: string;
   sourceLabel: string;
   section: "threat_activity" | "air_force_dispatch";
@@ -608,6 +612,11 @@ export function parseAlertsInUaSitrep(markdown: string, now = Date.now()): Parse
         ) % 360
       : parseEnglishAirForceDirection(placeText, place);
 
+      const isInboundSec6 =
+        !isBareWaypointPair &&
+        !origin &&
+        /\b(?:heading\s+toward(?:s)?|approaching|toward(?:s)?\s+the\s+city|\bto\s+[A-Z]|курсом\s+на|наближа)/i.test(placeText);
+
     airForceMessages.push({
       id: `sitrep-af-${slugOf(place)}-${Math.floor(basePublishedAt / 60000)}-${idx}`,
       publishedAt,
@@ -620,6 +629,7 @@ export function parseAlertsInUaSitrep(markdown: string, now = Date.now()): Parse
           : undefined,
       heading,
       isTrackedTarget: true,
+      isInboundApproach: isInboundSec6,
       rawText: `${timeStr} · ${sourceRaw}: ${body}`,
       sourceLabel: sourceRaw || "Повітряні сили ЗСУ",
       section: "air_force_dispatch"
@@ -669,7 +679,9 @@ export function parseAlertsInUaSitrep(markdown: string, now = Date.now()): Parse
     // that explicitly names a controlled city (not "<Name> region/oblast")!
     if (isOverOblastSummary) {
       const hasTrackedInRow = /\(\d+\s+tracked\)/i.test(clean);
-      const isDirectApproach = /\bapproaching\s+[A-Z][a-z'’-]+/i.test(noteText);
+      const isDirectApproach =
+        /\bapproaching\s+[A-Z][a-z'’-]+/i.test(noteText) ||
+        /\b[A-Z][a-z'’-]+\s*:\s*[^|]*?(?:heading|moving|flying)\s+toward(?:s)?\s+the\s+city\b/i.test(noteText);
       if (!hasTrackedInRow || !isDirectApproach) {
         continue;
       }
@@ -839,6 +851,14 @@ export function parseAlertsInUaSitrep(markdown: string, now = Date.now()): Parse
       }
     }
 
+    const isInboundApproach =
+      isTrackedTarget &&
+      !isSeaApproach &&
+      !parsedOrigin &&
+      /\b(?:heading\s+toward(?:s)?|approaching|toward(?:s)?\s+the\s+city|\bto\s+[A-Z]|курсом\s+на|наближа)/i.test(
+        cleanTargetedNote
+      );
+
     const threat: SitrepAirThreat = {
       id: `sitrep-active-${slugOf(place)}`,
       publishedAt,
@@ -848,6 +868,7 @@ export function parseAlertsInUaSitrep(markdown: string, now = Date.now()): Parse
       destinationPlace,
       heading,
       isTrackedTarget,
+      isInboundApproach,
       rawText: `${timeMatch[1]} — ${body}`,
       sourceLabel: "ПС ЗСУ / alerts.in.ua",
       section: "threat_activity"

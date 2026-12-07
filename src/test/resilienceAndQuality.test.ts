@@ -543,5 +543,43 @@ describe("Syndication De-Inflation, 5-Axis Warning Authenticity, Corridor Contin
     expect(kin.lat).toBeLessThan(47.943);
     expect(kin.lon).toBeLessThan(35.432);
     expect(kin.lon).toBeGreaterThan(35.140); // Never overshoots Zaporizhzhia!
+
+    // 4. Inbound city approach ("heading toward Pryluky", "Kharkiv: jet-powered drones heading toward the city")
+    // starts upstream and maintains non-zero velocity throughout its active lifetime (never freezes at 0 m/s!)
+    const inboundKinT0 = computeCorridorKinematics({
+      anchorLat: 50.591,
+      anchorLon: 32.387, // Pryluky
+      publishedAt: now - 30_000,
+      now,
+      headingDeg: 205, // SSW approach
+      trackType: "uav",
+      isJet: true,
+      isInboundApproach: true
+    });
+    expect(inboundKinT0.lat).toBeGreaterThan(50.591); // Upstream NNE of Pryluky, flying SSW into Pryluky!
+    expect(inboundKinT0.liveSpeedMs).toBeGreaterThanOrEqual(22);
+
+    const inboundKinT14m = computeCorridorKinematics({
+      anchorLat: 50.591,
+      anchorLon: 32.387,
+      publishedAt: now - 14 * 60_000,
+      now,
+      headingDeg: 205,
+      trackType: "uav",
+      isJet: true,
+      isInboundApproach: true
+    });
+    expect(inboundKinT14m.liveSpeedMs).toBeGreaterThanOrEqual(22); // Continuous flight floor — never freezes!
+
+    const khCityMd = [
+      "## 4. THREAT ACTIVITY",
+      "- **12:22 — attack drones (2 tracked)** over Kharkivska oblast (Харківська область) — 🏍  Kharkiv: jet-powered drones heading toward the city",
+      "## 6. LAST THREAT MESSAGES"
+    ].join("\n");
+    const parsedKhCity = parseAlertsInUaSitrep(khCityMd, now);
+    const khTarget = parsedKhCity.activeThreats.find((t) => t.place.nameUk === "Харків");
+    expect(khTarget).toBeDefined();
+    expect(khTarget?.isTrackedTarget).toBe(true);
+    expect(khTarget?.isInboundApproach).toBe(true);
   });
 });
