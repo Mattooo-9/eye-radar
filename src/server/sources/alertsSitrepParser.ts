@@ -320,7 +320,7 @@ function extractOriginAndDestination(text: string, oblastHint?: string): {
   const hint = oblastHint ?? inferOblastHint(text);
 
   const originMatch = text.match(
-    /\b(?:over|past|passed|near|at)\s+(?:the\s+city\s+of\s+|n\.p\.\s*|m\.\s*|smt\s*)?([A-Z][A-Za-z'’-]+(?:\s+[A-Z][A-Za-z'’-]+)?)/i
+    /\b(?:over|past|passed|near|at|in\s+the\s+area\s+of)\s+(?:the\s+city\s+of\s+|n\.p\.\s*|m\.\s*|smt\s*)?([A-Z][A-Za-z'’-]+(?:\s+[A-Z][A-Za-z'’-]+)?)/i
   );
   if (originMatch) {
     const cleanOrigin = originMatch[1].replace(/\s+(?:in|heading|moving|toward|towards|course|from)\b.*$/i, "").trim();
@@ -526,7 +526,7 @@ const BOILERPLATE_THREAT_SIREN_RE =
 const LIFTED_NOTICE_RE =
   /\bhas\s+been\s+lifted\b|\bno\s+further\s+sightings\b|відбій|загроз[уа]\s+скасовано/i;
 const ADVISORY_OR_AFTERMATH_RE =
-  /\bhave\s+been\s+dropped\b|\bbombs\s+are\s+falling\b|\bcontrolled\s+aerial\s+bombardment\b|\bincreased\s+activity\s+of\s+enemy\s+tactical\s+aviation\b|\bthreat\s+of\s+the\s+use\s+of\s+(?:aviation|ballistic)\b/i;
+  /\bhave\s+been\s+dropped\b|\bbombs\s+are\s+falling\b|\bbombers\s+are\s+heading\b|\bcontrolled\s+aerial\s+bombardment\b|\bincreased\s+activity\s+of\s+enemy\s+tactical\s+aviation\b|\bthreat\s+of\s+the\s+use\s+of\s+(?:aviation|ballistic)\b/i;
 
 function textMentionsPlace(text: string, place: GeoPoint): boolean {
   for (const tok of getPlaceEnglishTokens(place)) {
@@ -608,7 +608,11 @@ export function parseAlertsInUaSitrep(markdown: string, now = Date.now()): Parse
       /\b(?:in\s+(?:the\s+)?|of\s+(?:the\s+)?)?(?:northern|southern|eastern|western|central)?\s*[A-Z][a-z'’-]+\s+(?:region|oblast)\b/gi,
       " "
     );
-    const placeText = findSitrepPlace(nonRegionBody, oblastHintSec6) ? nonRegionBody : rawPlaceBody;
+    const allowRegionalLaunchFallback = /\blaunches\s+of\s+guided\s+aerial\s+bombs\b/i.test(rawPlaceBody);
+    const placeText =
+      findSitrepPlace(nonRegionBody, oblastHintSec6) || !allowRegionalLaunchFallback
+        ? nonRegionBody
+        : rawPlaceBody;
     const orderedPlaces = extractOrderedPlaces(placeText);
     const { origin, destination, destinationIsOblast } = extractOriginAndDestination(rawPlaceBody, oblastHintSec6);
 

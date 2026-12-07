@@ -587,18 +587,31 @@ describe("Syndication De-Inflation, 5-Axis Warning Authenticity, Corridor Contin
     const now = new Date("2026-12-07T19:56:00+02:00").getTime();
     const sitrepMd = [
       "## 4. THREAT ACTIVITY",
+      "- **20:03 — attack drones (1 tracked)** over Mykolaivska oblast (Миколаївська область) — 🏍  Jet-powered drone in Mykolaiv region in the area of Kryve Ozero heading toward Kirovohrad region",
+      "- **20:03 — attack drones (1 tracked)** over Kryve Ozero (Криве Озеро) — 🏍  Jet-powered drone in Mykolaiv region in the area of Kryve Ozero heading toward Kirovohrad region",
       "- **19:53 — guided aerial bombs** over Zaporizkyi raion (Запорізький район, Запорізька область) — 💣  The threat of using guided aerial bombs in the Zaporizhia region",
       "- **19:40 — attack drones (1 tracked)** over Bershad (Бершадь, Вінницька область) — 🏍  Vinnytsia region: A jet-powered drone heading toward Trostianets/Bershad",
       "- **19:28 — attack drones (1 tracked)** over Balta (Балта, Одеська область) — 🏍  Odesa region: Jet-powered drone heading toward Balta",
       "## 6. LAST THREAT MESSAGES",
+      "- **20:03** — Повітряні сили ЗСУ: Jet-powered drone in Mykolaiv region in the area of Kryve Ozero heading toward Kirovohrad region",
+      "- **19:56** — Повітряні сили ЗСУ: Bombers are heading towards Dnipropetrovsk region.",
       "- **19:42** · Повітряні сили ЗСУ: Bombs have been dropped in the Kharkiv region.",
       "- **19:40** · Повітряні сили ЗСУ: Vinnytsia region: A jet-powered drone heading toward Trostianets/Bershad."
     ].join("\n");
 
     const parsed = parseAlertsInUaSitrep(sitrepMd, now);
 
-    // 1. Aftermath ("Bombs have been dropped in the Kharkiv region.") NEVER spawns a fake UAV on Kharkiv!
+    // 1. Aftermath & bomber advisories NEVER spawn fake UAVs on Kharkiv or Dnipro, and Kryve Ozero NEVER teleports 140 km south to Mykolaiv city!
     expect(parsed.airForceMessages.find((m) => m.place.nameUk === "Харків")).toBeUndefined();
+    expect(parsed.airForceMessages.find((m) => m.place.nameUk === "Дніпро")).toBeUndefined();
+    expect(parsed.airForceMessages.find((m) => m.place.nameUk === "Миколаїв")).toBeUndefined();
+    expect(parsed.activeThreats.find((t) => t.place.nameUk === "Миколаїв")).toBeUndefined();
+
+    const kryveOzero = parsed.activeThreats.find((t) => t.place.nameUk === "Криве Озеро");
+    expect(kryveOzero?.isTrackedTarget).toBe(true);
+    expect(kryveOzero?.modelUk).toBe("Реактивний БпЛА");
+    expect(kryveOzero?.heading).toBeGreaterThan(45);
+    expect(kryveOzero?.heading).toBeLessThan(80); // ~63° ENE toward Kirovohrad region
 
     // 2. Boilerplate KAB threat siren (without "(N tracked)") stays isTrackedTarget === false
     const zpSiren = parsed.activeThreats.find((t) => t.rawText.includes("Zaporizkyi raion"));
