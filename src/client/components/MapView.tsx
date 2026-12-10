@@ -3406,8 +3406,7 @@ export const MapView = memo(({
             });
             ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
 
-            const showPill =
-              item.isSelected || (!(isLowTier && isCameraActive) && (zoom >= 5.0 || standalone.length <= 24));
+            const showPill = false; // details live in the TargetCard that opens on tap
             if (showPill) {
               const calloutTitle = !item.isSensor && item.altMsl ? `${item.shortName} · ${item.altMsl}` : item.shortName;
               drawMilitaryCalloutPill(
@@ -3461,8 +3460,7 @@ export const MapView = memo(({
             });
             ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
 
-            const showPill2 =
-              item.isSelected || (!(isLowTier && isCameraActive) && (zoom >= 5.0 || tacticalItems.length <= 24));
+            const showPill2 = false; // details live in the TargetCard that opens on tap
             if (showPill2) {
               const calloutTitle = !item.isSensor && item.altMsl ? `${item.shortName} · ${item.altMsl}` : item.shortName;
               drawMilitaryCalloutPill(
