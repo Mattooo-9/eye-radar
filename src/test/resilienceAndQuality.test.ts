@@ -682,4 +682,20 @@ describe("Syndication De-Inflation, 5-Axis Warning Authenticity, Corridor Contin
     });
     expect(mykolaivInbound21m.lat).toBeLessThanOrEqual(46.975); // Approaches from south into Mykolaiv, NEVER overshoots 8 km north!
   });
+
+  it("keeps a missile and a jet UAV at the same city as separate targets and anchors raion-level contacts at the raion", () => {
+    const md = [
+      "## 4. THREAT ACTIVITY",
+      "- **23:35 — missiles in flight (2 tracked)** over Nizhynskyi raion (Ніжинський район) — ❗️ Launch of Kh-32 missiles heading toward Chernihiv region",
+      "- **23:23 — attack drones (1 tracked)** over Chernihiv (Чернігів) — 🏍 A jet-powered drone (jet UAV) heading toward Chernihiv",
+      "## 6. LAST THREAT MESSAGES"
+    ].join("\n");
+    const parsed = parseAlertsInUaSitrep(md, new Date("2026-12-10T23:36:00+02:00").getTime());
+    const missile = parsed.activeThreats.find((t) => t.trackType === "munition");
+    const drone = parsed.activeThreats.find((t) => t.trackType === "uav");
+    expect(drone?.place.nameUk).toBe("Чернігів");
+    expect(missile).toBeDefined();
+    expect(missile?.place.nameUk).not.toBe("Чернігів"); // raion contact stays in Nizhyn raion, not teleported to the oblast capital
+    expect(new Set(parsed.activeThreats.map((t) => t.id)).size).toBe(parsed.activeThreats.length);
+  });
 });

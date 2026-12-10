@@ -762,7 +762,12 @@ export function parseAlertsInUaSitrep(markdown: string, now = Date.now()): Parse
       // as `over Kharkivskyi raion` because of the "Kharkiv region:" prefix. If `overClause` is a raion and the stripped note
       // names a specific settlement in the same oblast while NOT mentioning `place`, anchor at that named settlement instead!
       if (place && overClause && /\braion\b|район/i.test(overClause)) {
-        const noteNoRegion = stripRegionPrefix(noteText);
+        // Strip "<Name> region/oblast" phrases so "heading toward Chernihiv region" never relocates a raion-level
+        // contact (e.g. Nizhynskyi raion) onto the oblast-capital city.
+        const noteNoRegion = stripRegionPrefix(noteText).replace(
+          /\b(?:in\s+(?:the\s+)?|of\s+(?:the\s+)?)?(?:northern|southern|eastern|western|central)?\s*[A-Z][a-z'’-]+\s+(?:region|oblast)\b/gi,
+          " "
+        );
         if (!textMentionsPlace(noteNoRegion, place)) {
           const explicitInNote = findSitrepPlace(noteNoRegion, oblastHintSec4);
           if (
@@ -905,7 +910,7 @@ export function parseAlertsInUaSitrep(markdown: string, now = Date.now()): Parse
       );
 
     const threat: SitrepAirThreat = {
-      id: `sitrep-active-${slugOf(place)}`,
+      id: `sitrep-active-${slugOf(place)}${trackType === "uav" ? "" : `-${trackType}`}`,
       publishedAt,
       trackType,
       modelUk,
@@ -919,13 +924,15 @@ export function parseAlertsInUaSitrep(markdown: string, now = Date.now()): Parse
       section: "threat_activity"
     };
     const richness = scoreThreatRichness(threat);
-    const existing = bestByPlace.get(place.nameUk);
+    // Key by place AND weapon class so a missile and a jet UAV reported at the same settlement never overwrite each other.
+    const placeKey = `${place.nameUk}|${trackType}`;
+    const existing = bestByPlace.get(placeKey);
     if (
       !existing ||
       richness > existing.score ||
       (richness === existing.score && publishedAt > existing.threat.publishedAt)
     ) {
-      bestByPlace.set(place.nameUk, { threat, score: richness });
+      bestByPlace.set(placeKey, { threat, score: richness });
     }
   }
 

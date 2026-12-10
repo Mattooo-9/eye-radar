@@ -1196,8 +1196,15 @@ export class PublicOsintFeedSource {
               calculateBearing(liveFront.lat, liveFront.lon, st.place.lat, st.place.lon)
             )
           : computeInwardThreatHeading(st.place.lat, st.place.lon);
-      const orientHeading =
-        typeof st.heading === "number"
+      // "over the city" / "at <Place>" without any stated course is a fix AT that place: never invent a course or drift.
+      const isPositionFixOnly =
+        typeof st.heading !== "number" &&
+        typeof corridorHeading !== "number" &&
+        !st.isInboundApproach &&
+        /\bover\s+the\s+city\b|\b(?:at|over|near)\s+[A-Z][A-Za-z'’-]+\s*\.?\s*$/i.test(st.rawText.split("—").pop() || "");
+      const orientHeading = isPositionFixOnly
+        ? undefined
+        : typeof st.heading === "number"
           ? st.heading
           : typeof corridorHeading === "number"
           ? corridorHeading
@@ -1227,7 +1234,7 @@ export class PublicOsintFeedSource {
           : st.place.nameUk;
       const trailHistory = corridor.trailById.get(st.id);
       const slug = st.place.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
-      const objId = `osint-sitrep-${slug}`;
+      const objId = `osint-sitrep-${slug}${st.trackType === "uav" ? "" : `-${st.trackType}`}`;
       bestByKey.set(
         objId,
         createUnifiedObservation({
