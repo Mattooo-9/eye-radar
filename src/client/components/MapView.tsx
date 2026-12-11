@@ -2974,8 +2974,8 @@ export const MapView = memo(({
             Number.isFinite(heading) &&
             heading >= 0 &&
             (isSensorTrack ? speed > 0 || heading >= 0 : true);
-          const visualFallbackHeading = lat >= 49.0 ? 245 : lon >= 35.0 ? 285 : 330;
-          const effectiveHeading = hasKnownHeading ? heading : visualFallbackHeading;
+          // Unknown course is NEVER invented: render neutral (north-up) instead of a made-up flight direction
+          const effectiveHeading = hasKnownHeading ? heading : 0;
 
           // Aerodynamic geographic propagation & smooth kinematic interpolation (60/120 FPS)
           let curLat = lat;
