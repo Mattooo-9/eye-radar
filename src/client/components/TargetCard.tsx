@@ -15,6 +15,7 @@ import {
   type EpistemicState
 } from "../lib/uiTruthfulnessGuard";
 import { TrackInspectorModal } from "./TrackInspectorModal";
+import { fetchWithTimeout } from "../lib/compatFetch";
 
 interface TargetCardProps {
   packet: TrackPacket;
@@ -90,8 +91,12 @@ export const TargetCard = ({
   useEffect(() => {
     let cancelled = false;
     setLiveDiag(null);
-    fetch(`/api/tracks/${encodeURIComponent(id)}/diagnostic`, { signal: AbortSignal.timeout(3500) })
-      .then((r) => (r.ok ? r.json() : null))
+    const diagPath = `/api/tracks/${encodeURIComponent(id)}/diagnostic`;
+    fetchWithTimeout(diagPath, 4000)
+      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
+      .catch(() =>
+        fetchWithTimeout(`https://eye-radar.onrender.com${diagPath}`, 5000).then((r) => (r.ok ? r.json() : null))
+      )
       .then((diag) => {
         if (cancelled || !diag) return;
         const latest = Array.isArray(diag.provenanceChain) ? diag.provenanceChain[0] : null;

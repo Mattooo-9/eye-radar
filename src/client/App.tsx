@@ -29,6 +29,7 @@ import { isControlledUkraineLocationClient } from "./lib/ukraineBorders";
 import { detectHardwareTier } from "./lib/hardwareBenchmark.js";
 import { trackStore, isCivilAviation } from "./lib/trackStore.js";
 import { filterTruthfulDisplayPackets, isConfirmedAirTargetPacket } from "./lib/uiTruthfulnessGuard.js";
+import { fetchWithTimeout, safeRandomId } from "./lib/compatFetch.js";
 
 const getUserId = (): string => {
   const tgUserId = window.Telegram?.WebApp?.initDataUnsafe?.user?.id;
@@ -41,7 +42,7 @@ const getUserId = (): string => {
     return stored;
   }
 
-  const generated = crypto.randomUUID();
+  const generated = safeRandomId();
   localStorage.setItem("eye-radar-user-id", generated);
   return generated;
 };
@@ -301,8 +302,8 @@ export const App = () => {
 
     const fetchAlerts = async () => {
       try {
-        const res = await fetch("/api/alerts", { signal: AbortSignal.timeout(12_000) }).catch(() =>
-          fetch(CLOUD_ALERTS_FALLBACK_URL, { signal: AbortSignal.timeout(12_000) })
+        const res = await fetchWithTimeout("/api/alerts", 12_000).catch(() =>
+          fetchWithTimeout(CLOUD_ALERTS_FALLBACK_URL, 12_000)
         );
         if (!res || !res.ok) {
           throw new Error(`HTTP ${res?.status ?? 0}`);
@@ -458,10 +459,10 @@ export const App = () => {
     let cancelled = false;
     setReplayStatusText("завантаження знімка...");
     const path = `/api/replay?offsetSec=${timelineOffsetSec}`;
-    fetch(path, { signal: AbortSignal.timeout(8000) })
+    fetchWithTimeout(path, 8000)
       .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
       .catch(() =>
-        fetch(`https://eye-radar.onrender.com${path}`, { signal: AbortSignal.timeout(8000) }).then((r) =>
+        fetchWithTimeout(`https://eye-radar.onrender.com${path}`, 8000).then((r) =>
           r.ok ? r.json() : null
         )
       )

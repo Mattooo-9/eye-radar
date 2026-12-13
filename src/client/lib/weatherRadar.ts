@@ -1,3 +1,5 @@
+import { fetchWithTimeout } from "./compatFetch.js";
+
 let cachedTileUrl: string | null = null;
 let lastFetchTime = 0;
 
@@ -10,9 +12,7 @@ export const getLiveWeatherRadarTileUrl = async (isLowTier = false): Promise<str
   }
 
   try {
-    const res = await fetch("https://api.rainviewer.com/public/weather-maps.json", {
-      signal: AbortSignal.timeout(4500)
-    });
+    const res = await fetchWithTimeout("https://api.rainviewer.com/public/weather-maps.json", 4500);
     if (res.ok) {
       const data = await res.json();
       const past = data?.radar?.past;

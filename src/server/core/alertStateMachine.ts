@@ -58,13 +58,16 @@ export class AlertStateMachine {
     const bearing = Math.round(bearingDegrees(track.lat, track.lon, pref.lat, pref.lon));
     const speedKmh = Math.round(track.speed * 3.6);
 
-    // Calculate angular divergence between track heading and bearing to user
-    const headingDiff = Math.abs(bearing - track.heading);
-    const angularDivergence = Math.min(headingDiff, 360 - headingDiff);
-    const isClosing = angularDivergence <= 65 && track.speed > 5;
+    const hasKnownHeading = typeof track.heading === "number" && Number.isFinite(track.heading) && track.heading >= 0;
+    const isOsint = track.dataCategory === "osint_message" || track.evidenceFamilies?.includes("osint");
+
+    // Calculate angular divergence between track heading and bearing to user (only when heading is genuinely known)
+    const headingDiff = hasKnownHeading ? Math.abs(bearing - track.heading) : 0;
+    const angularDivergence = hasKnownHeading ? Math.min(headingDiff, 360 - headingDiff) : 0;
+    const isClosing = hasKnownHeading && angularDivergence <= 65 && (track.speed > 5 || (isOsint && distanceKm <= Math.min(pref.radiusKm, 18.0)));
 
     // Calculate effective closing speed along user line-of-sight
-    const closingSpeedMs = isClosing ? track.speed * Math.cos((angularDivergence * Math.PI) / 180) : 0;
+    const closingSpeedMs = isClosing && track.speed > 3 ? track.speed * Math.cos((angularDivergence * Math.PI) / 180) : 0;
     const etaMinutes = closingSpeedMs > 3 ? Math.round((distMeters / closingSpeedMs / 60) * 10) / 10 : null;
 
     let previousState: ThreatState | undefined = existing?.state;
@@ -84,11 +87,14 @@ export class AlertStateMachine {
       nextState = "CRITICAL";
     } else if (
       (previousState === "CRITICAL" || previousState === "APPROACHING") &&
-      (angularDivergence > 90 || consecutiveDiverging >= 2) &&
+      ((hasKnownHeading && angularDivergence > 90) || consecutiveDiverging >= 2) &&
       distanceKm > 4.0
     ) {
       nextState = "PASSED";
-    } else if (distanceKm <= Math.min(pref.radiusKm, 18.0) && (isClosing || (etaMinutes !== null && etaMinutes <= 8.0))) {
+    } else if (
+      (distanceKm <= Math.min(pref.radiusKm, 18.0) && (isClosing || (etaMinutes !== null && etaMinutes <= 8.0))) ||
+      (!hasKnownHeading && distanceKm <= Math.min(pref.radiusKm, 12.0))
+    ) {
       nextState = "APPROACHING";
     } else if (distanceKm <= pref.radiusKm + 10.0) {
       nextState = "NEW";

@@ -152,6 +152,8 @@ export const isCivilAviation = (packet: TrackPacket): boolean => {
 
 export class MutableTrackStore {
   private tracks = new Map<string, TrackPacket>();
+  private receivedAtById = new Map<string, number>();
+  private syncedOnce = false;
   private activeList: TrackPacket[] = [];
   private listDirty = true;
   private trails = new Map<string, RingBufferTrail>();
@@ -188,10 +190,13 @@ export class MutableTrackStore {
   ingestDelta(updatedTracks: TrackPacket[], removedIds: string[] = []): void {
     const config = getTierConfig(this.tier);
     const trailCapacity = config.trailPoints;
+    const localNow = Date.now();
+    this.syncedOnce = true;
 
     // 1. Remove expired / dropped IDs
     for (const id of removedIds) {
       this.tracks.delete(id);
+      this.receivedAtById.delete(id);
       this.trails.delete(id);
     }
 
@@ -200,6 +205,7 @@ export class MutableTrackStore {
       const id = packet[0];
       if (!inspectPacketTruthfulness(packet).valid) {
         this.tracks.delete(id);
+        this.receivedAtById.delete(id);
         this.trails.delete(id);
         continue;
       }
@@ -207,6 +213,7 @@ export class MutableTrackStore {
       const lon = packet[3];
 
       this.tracks.set(id, packet);
+      this.receivedAtById.set(id, localNow);
 
       // Maintain fixed-size ring buffer for target trails (deduplicate stationary repeats so multi-town wakes persist)
       let trail = this.trails.get(id);
@@ -360,6 +367,10 @@ export class MutableTrackStore {
     return this.tracks.size;
   }
 
+  hasSyncedOnce(): boolean {
+    return this.syncedOnce;
+  }
+
   setImpacts(events: ImpactEvent[]): void {
     this.impacts = events;
     this.scheduleNotify();
@@ -410,14 +421,16 @@ export class MutableTrackStore {
   }
 
   /**
-   * Sweeps stale tracks that haven't received updates in >45 seconds
+   * Sweeps stale tracks that haven't received updates locally in >60 seconds.
+   * Uses local receive time (receivedAtById) so phones with fast/skewed clocks NEVER wipe live targets!
    */
-  cleanupExpiredTracks(now = Date.now(), maxAgeMs = 45_000): void {
+  cleanupExpiredTracks(now = Date.now(), maxAgeMs = 60_000): void {
     let removed = false;
     for (const [id, packet] of this.tracks.entries()) {
-      const timestamp = packet[6] || now;
-      if (now - timestamp > maxAgeMs) {
+      const receivedAt = this.receivedAtById.get(id) ?? packet[6] ?? now;
+      if (now - receivedAt > maxAgeMs) {
         this.tracks.delete(id);
+        this.receivedAtById.delete(id);
         this.trails.delete(id);
         removed = true;
       }

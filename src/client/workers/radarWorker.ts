@@ -45,12 +45,21 @@ ctx.onmessage = (event: MessageEvent) => {
           tracksMap.set(t[0], t);
         }
       } else {
-        // Delta: merge changes
+        // Delta: merge changes; if an unseen partial delta arrives before snapshot (lat=0,lon=0 or unknown), request resync
+        let needsSnapshot = false;
         for (const t of decoded.tracks) {
+          if (!tracksMap.has(t[0]) && ((t[2] === 0 && t[3] === 0) || (t[1] === "unknown" && !t[11]))) {
+            needsSnapshot = true;
+            continue;
+          }
           tracksMap.set(t[0], t);
         }
         for (const rid of decoded.removedIds) {
           tracksMap.delete(rid);
+        }
+        if (needsSnapshot) {
+          ctx.postMessage({ type: "RESYNC_NEEDED", expectedSeq: 0, receivedSeq: decoded.seq });
+          return;
         }
       }
 

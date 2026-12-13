@@ -10,6 +10,7 @@ import type { CompactTrackPacket, ThreatLevel } from "../../server/domain/types.
 import { trackStore, type ClientUncertaintyEvent } from "../lib/trackStore.js";
 import { OPENFREEMAP_DARK_STYLE_URL } from "../lib/mapStyles.js";
 import { filterTruthfulDisplayPackets } from "../lib/uiTruthfulnessGuard.js";
+import { fetchWithTimeout } from "../lib/compatFetch.js";
 
 export interface ImpactEvent {
   id: string;
@@ -90,6 +91,8 @@ export const useWsRadar = (
   const workerRef = useRef<Worker | null>(null);
   const fallbackTracksMap = useRef<Map<string, CompactTrackPacket>>(new Map());
   const lastWsFrameAtRef = useRef<number>(0);
+  const lastTrackSyncAtRef = useRef<number>(0);
+  const lastHttpReconcileAtRef = useRef<number>(0);
   // Throttle setPackets to avoid React re-rendering on every single WS delta (max ~5x/s)
   const lastSetPacketsTime = useRef<number>(0);
   const lastSessionSaveRef = useRef<number>(0);
@@ -145,6 +148,7 @@ export const useWsRadar = (
           const { type, tracks, removedIds, events, expectedSeq, message } = e.data;
           if (type === "TRACKS_UPDATED" && Array.isArray(tracks)) {
             const cleanTracks = filterTruthfulDisplayPackets(tracks as TrackPacket[]);
+            lastTrackSyncAtRef.current = Date.now();
             trackStore.recordDecoded(cleanTracks.length);
             trackStore.replaceSnapshot(cleanTracks);
             throttledSetPackets(cleanTracks);
@@ -162,10 +166,16 @@ export const useWsRadar = (
             }
           }
         };
-        // On worker error fall back to main‑thread decoding
+        // On worker error fall back to main‑thread decoding and immediately request fresh snapshot + HTTP sync
         worker.onerror = (e) => {
           console.warn("[worker] error, falling back to main‑thread decoding", e.message);
           workerRef.current = null;
+          if (socketRef.current?.readyState === WebSocket.OPEN) {
+            try {
+              socketRef.current.send(JSON.stringify([8, 0]));
+            } catch {}
+          }
+          void pollFallback(true);
         };
         workerRef.current = worker;
       }
@@ -223,11 +233,11 @@ export const useWsRadar = (
 
     const fetchEndpointWithCloudFallback = async (path: string): Promise<Response | null> => {
       try {
-        const res = await fetch(path, { signal: AbortSignal.timeout(12_000) });
+        const res = await fetchWithTimeout(path, 12_000);
         if (res.ok) return res;
       } catch {}
       try {
-        const res2 = await fetch(`${CLOUD_API_BASE}${path}`, { signal: AbortSignal.timeout(12_000) });
+        const res2 = await fetchWithTimeout(`${CLOUD_API_BASE}${path}`, 12_000);
         if (res2.ok) return res2;
       } catch {}
       return null;
@@ -235,13 +245,16 @@ export const useWsRadar = (
 
     const pollFallback = async (forceTargets = false) => {
       if (unmounted) return;
+      const nowPoll = Date.now();
       const wsHealthyAndFresh =
         socketRef.current?.readyState === WebSocket.OPEN &&
-        Date.now() - lastWsFrameAtRef.current < 10_000;
+        nowPoll - lastTrackSyncAtRef.current < 10_000;
+      const dueForPeriodicReconcile = nowPoll - lastHttpReconcileAtRef.current >= 18_000;
+      const shouldFetchTargets = forceTargets || !wsHealthyAndFresh || dueForPeriodicReconcile;
 
       // Isolated parallel fetches: a failure in impacts or thermal/uncertainty NEVER blocks live targets!
       const [targetsOutcome, impactsOutcome, uncertaintyOutcome] = await Promise.allSettled([
-        forceTargets || !wsHealthyAndFresh ? fetchEndpointWithCloudFallback("/api/targets") : Promise.resolve(null),
+        shouldFetchTargets ? fetchEndpointWithCloudFallback("/api/targets") : Promise.resolve(null),
         fetchEndpointWithCloudFallback("/api/impacts"),
         fetchEndpointWithCloudFallback("/api/uncertainty-events")
       ]);
@@ -282,6 +295,8 @@ export const useWsRadar = (
               ];
             });
             const cleanConverted = filterTruthfulDisplayPackets(converted);
+            lastTrackSyncAtRef.current = Date.now();
+            lastHttpReconcileAtRef.current = lastTrackSyncAtRef.current;
             trackStore.replaceSnapshot(cleanConverted);
             for (const t of data.tracks) {
               if (Array.isArray(t.measuredHistory) && t.measuredHistory.length >= 2) {
@@ -330,7 +345,7 @@ export const useWsRadar = (
 
       let wsUrl = determineWsUrl();
       try {
-        const response = await fetch("/api/config", { signal: AbortSignal.timeout(4000) });
+        const response = await fetchWithTimeout("/api/config", 4000);
         if (response.ok) {
           const config = (await response.json()) as ConfigResponse;
           if (config.mapStyleUrl) setMapStyleUrl(config.mapStyleUrl);
@@ -351,6 +366,11 @@ export const useWsRadar = (
           reconnectDelayRef.current = 1500;
           lastWsFrameAtRef.current = Date.now();
           setConnectionState("open");
+          fallbackTracksMap.current.clear();
+          try {
+            workerRef.current?.postMessage({ type: "RESET" });
+            socket.send(JSON.stringify([8, 0]));
+          } catch {}
           void pollFallback(true);
         };
 
@@ -413,6 +433,7 @@ export const useWsRadar = (
                 fallbackTracksMap.current.delete(rid);
               }
               const activeTracks = filterTruthfulDisplayPackets(Array.from(fallbackTracksMap.current.values()));
+              lastTrackSyncAtRef.current = Date.now();
               trackStore.recordDecoded(activeTracks.length);
               trackStore.replaceSnapshot(activeTracks);
               // Snapshots → immediate update; deltas → throttled
@@ -450,7 +471,10 @@ export const useWsRadar = (
               const payload = parsed[2];
 
               if (kind === 0 && Array.isArray(payload)) {
-                throttledSetPackets(payload, true); // JSON kind=0 is snapshot
+                const cleanJson = filterTruthfulDisplayPackets(payload as TrackPacket[]);
+                lastTrackSyncAtRef.current = Date.now();
+                trackStore.replaceSnapshot(cleanJson);
+                throttledSetPackets(cleanJson, true); // JSON kind=0 is snapshot
               } else if (kind === 2 && Array.isArray(payload)) {
                 setImpacts(payload);
               } else if (kind === 3 && Array.isArray(payload)) {

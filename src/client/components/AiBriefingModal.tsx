@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { fetchWithTimeout } from "../lib/compatFetch";
 
 interface AiBriefingModalProps {
   isOpen: boolean;
@@ -25,15 +26,13 @@ export const AiBriefingModal = ({ isOpen, onClose, cityName, userLat, userLon }:
 
       let res: Response | null = null;
       try {
-        const localRes = await fetch(`/api/briefing${query}`, { signal: AbortSignal.timeout(7000) });
+        const localRes = await fetchWithTimeout(`/api/briefing${query}`, 7000);
         if (localRes.ok) res = localRes;
       } catch {
         // fallback below
       }
       if (!res) {
-        res = await fetch(`https://eye-radar.onrender.com/api/briefing${query}`, {
-          signal: AbortSignal.timeout(8000)
-        });
+        res = await fetchWithTimeout(`https://eye-radar.onrender.com/api/briefing${query}`, 8000);
       }
       if (!res.ok) throw new Error("Failed to load");
       const data = (await res.json()) as { briefing: string };

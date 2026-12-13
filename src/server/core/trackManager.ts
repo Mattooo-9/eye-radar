@@ -854,7 +854,8 @@ export class TrackManager {
         if (entry.state.lifecycle === "COASTING" && entry.state.uncertaintyRadius) {
           entry.state.uncertaintyRadius = Math.min(8000, entry.state.uncertaintyRadius + Math.round(dt * 15));
         }
-      } else if (!hasDirectionalVector) {
+      } else {
+        // Keep fresh timestamp on stationary / converged / unoriented active targets so clients never treat them as expired
         entry.state.timestamp = now;
       }
     }
@@ -1029,8 +1030,9 @@ export class TrackManager {
             return cycle % 4 === 0;
           });
 
-    // Periodic full-delta heartbeat every 15s ensures stationary/area OSINT tracks refresh client TTL
-    const forceFullFields = cycle > 0 && cycle % 15 === 0;
+    // For normal active workloads (<= 40 targets, < 2 KB), always emit self-contained full fields so
+    // newly connected / reconnecting mobile Telegram WebViews NEVER decode partial-bitmask `type="unknown"` ghosts!
+    const forceFullFields = deltaTracks.length <= 40 || (cycle > 0 && cycle % 15 === 0);
     const binaryBuffer = encodeBinaryDelta(
       deltaTracks,
       removedIds,

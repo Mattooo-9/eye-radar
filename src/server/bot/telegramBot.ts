@@ -45,15 +45,19 @@ export class EyeRadarBotManager {
   private tracksProvider?: () => TrackState[];
   private alertsSource?: AlertsInUaSource;
   private onReportHandler?: (obs: Observation) => void;
+  private webAppUrl = "https://eye-radar.vercel.app/app";
+  private isBroadcasting = false;
   private webhookDiagnostics: {
     configured: boolean;
     webhookUrl: string | null;
+    webAppUrl: string | null;
     pendingUpdateCount: number;
     lastErrorMessage: string | null;
     checkedAt: number | null;
   } = {
     configured: false,
     webhookUrl: null,
+    webAppUrl: null,
     pendingUpdateCount: 0,
     lastErrorMessage: null,
     checkedAt: null
@@ -111,11 +115,12 @@ export class EyeRadarBotManager {
     const bot = this.bot;
     const baseWebUrl =
       process.env.VERCEL_APP_URL ||
-      (env.publicBaseUrl.includes("onrender.com")
-        ? "https://eye-radar.vercel.app/app"
-        : `${env.publicBaseUrl}${env.webAppPath}`);
+      (env.publicBaseUrl.startsWith("https://") && !env.publicBaseUrl.includes("onrender.com")
+        ? `${env.publicBaseUrl.replace(/\/+$/, "")}${env.webAppPath}`
+        : "https://eye-radar.vercel.app/app");
     const buildTag = Date.now().toString(36);
-    const webAppUrl = `${baseWebUrl}?v=3.5.0&t=${buildTag}`;
+    const webAppUrl = `${baseWebUrl}?v=3.6.0&t=${buildTag}`;
+    this.webAppUrl = webAppUrl;
 
     bot.telegram.setMyCommands([
       { command: "start", description: "Запустити радар та налаштування" },
@@ -666,6 +671,16 @@ export class EyeRadarBotManager {
   }
 
   async broadcastThreatAlerts(tracks: TrackState[]): Promise<void> {
+    if (!this.bot || this.isBroadcasting) return;
+    this.isBroadcasting = true;
+    try {
+      await this.broadcastThreatAlertsInner(tracks);
+    } finally {
+      this.isBroadcasting = false;
+    }
+  }
+
+  private async broadcastThreatAlertsInner(tracks: TrackState[]): Promise<void> {
     if (!this.bot) return;
 
     const preferences = this.storage.getAllPreferences();
@@ -824,10 +839,20 @@ export class EyeRadarBotManager {
             drop_pending_updates: false,
             allowed_updates: ["message", "callback_query"]
           });
+          if (this.webAppUrl.startsWith("https://")) {
+            await this.bot.telegram.setChatMenuButton({
+              menuButton: {
+                type: "web_app",
+                text: "📡 Радар",
+                web_app: { url: this.webAppUrl }
+              }
+            }).catch(() => {});
+          }
           const info = await this.bot.telegram.getWebhookInfo();
           this.webhookDiagnostics = {
             configured: true,
             webhookUrl: info.url || targetWebhookUrl,
+            webAppUrl: this.webAppUrl,
             pendingUpdateCount: info.pending_update_count ?? 0,
             lastErrorMessage: info.last_error_message ?? null,
             checkedAt: Date.now()

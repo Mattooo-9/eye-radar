@@ -5,6 +5,7 @@ import type { FilterState } from "../types";
 import type { TrustedLocation } from "../location/useTrustedLocation";
 import type { ImpactEvent, TrackPacket } from "../hooks/useWsRadar";
 import { LOCATIONS } from "./CitySelector";
+import { fetchWithTimeout } from "../lib/compatFetch";
 
 interface TacticalMenuModalProps {
   isOpen: boolean;
@@ -212,10 +213,10 @@ export const TacticalMenuModal: React.FC<TacticalMenuModalProps> = ({
       try {
         const fetchWithCloudFallback = async (path: string) => {
           try {
-            const r = await fetch(path, { signal: AbortSignal.timeout(4500) });
+            const r = await fetchWithTimeout(path, 4500);
             if (r.ok) return await r.json();
           } catch {}
-          const r2 = await fetch(`https://eye-radar.onrender.com${path}`, { signal: AbortSignal.timeout(5000) });
+          const r2 = await fetchWithTimeout(`https://eye-radar.onrender.com${path}`, 5000);
           if (!r2.ok) throw new Error(`HTTP ${r2.status}`);
           return await r2.json();
         };

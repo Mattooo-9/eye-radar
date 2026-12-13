@@ -15,6 +15,7 @@ import { isConfirmedAirTargetPacket } from "../lib/uiTruthfulnessGuard.js";
 import { renderTacticalGlyph } from "../lib/tacticalGlyphs.js";
 import { LOCATIONS } from "./CitySelector";
 import { computeAdaptiveMapConfig, ensurePmtilesProtocol, resolveMapStyle } from "../lib/mapStyles";
+import { fetchWithTimeout } from "../lib/compatFetch";
 
 export type VisionMode = "satellite" | "nvg" | "flir" | "tactical";
 export type SolarMode = "auto" | "day" | "night";
@@ -1583,10 +1584,10 @@ let deepStateFetchStarted = false;
 const loadLiveDeepStateFrontline = (map: maplibregl.Map) => {
   if (deepStateFetchStarted) return;
   deepStateFetchStarted = true;
-  fetch("/api/frontline", { signal: AbortSignal.timeout(12_000) })
+  fetchWithTimeout("/api/frontline", 12_000)
     .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
     .catch(() =>
-      fetch("https://eye-radar.onrender.com/api/frontline", { signal: AbortSignal.timeout(12_000) }).then((r) =>
+      fetchWithTimeout("https://eye-radar.onrender.com/api/frontline", 12_000).then((r) =>
         r.ok ? r.json() : null
       )
     )
@@ -2774,7 +2775,7 @@ export const MapView = memo(({
         const zoom = map.getZoom();
         const isLowTierFast = performanceTierRef.current === "LOW";
         const currentPackets =
-          (timelineOffsetRef.current || 0) === 0 && trackStore.getTrackCount() > 0
+          (timelineOffsetRef.current || 0) === 0 && trackStore.hasSyncedOnce()
             ? trackStore.getAllTracks()
             : packetsRef.current;
         const currentFilters = filtersRef.current;
