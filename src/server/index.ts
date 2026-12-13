@@ -1691,8 +1691,8 @@ if (openskyLiveSource.isConfigured()) {
   });
 }
 
-// 4. Official Air-Raid Sirens 3-Mirror Parallel Consensus Scanner (ubilling + alerts.com.ua + siren.pp.ua, isolated 15s loop)
-startIsolatedPoller("alerts.in.ua", 15_000, 50, async () => {
+// 4. Official Air-Raid Sirens 4-Mirror Parallel Consensus Scanner (ubilling + siren.pp.ua + vadimklimenko + alerts.in.ua, isolated 15s loop)
+startIsolatedPoller("alerts.in.ua", 15_000, 20, async () => {
   const t0 = Date.now();
   try {
     const activeAlerts = await alertsSource.fetchAlerts();
@@ -1714,8 +1714,9 @@ startIsolatedPoller("alerts.in.ua", 15_000, 50, async () => {
   }
 }, 15_000, { maxRetries: 1 });
 
-// 5. Public State Air-Defense & Civil-Defense Bulletins Scanner (UkraineAlarm v3 + 18 verified Ukrainian RSS feeds, isolated 10s loop)
-startIsolatedPoller("public.osint", 10_000, 150, async () => {
+// 5. Public State Air-Defense & Civil-Defense Bulletins Scanner (UkraineAlarm v3 + alerts.in.ua SITREP + 18 verified RSS feeds, isolated 10s loop)
+// Starts at 1.8s so alerts.in.ua and deepstate.frontline populate live alerts + frontline geometry BEFORE the first OSINT pass!
+startIsolatedPoller("public.osint", 10_000, 1_800, async () => {
   const tOsint = Date.now();
   try {
     const osintObs = await publicOsintSource.fetchPublicOsintObservations();
@@ -1793,8 +1794,8 @@ startIsolatedPoller("nasa-firms", 60_000, 1_200, async () => {
   }
 }, 22_000, { maxRetries: 2, fastRecoveryDelayMs: 15_000 });
 
-// 7. Live DeepStateMap Frontline & Occupied Zones Scanner (10m normal loop, fast 15s recovery on cold-boot failure!)
-startIsolatedPoller("deepstate.frontline", 10 * 60_000, 1_800, async () => {
+// 7. Live DeepStateMap Frontline & Occupied Zones Scanner (10m normal loop, immediate 20ms cold-boot fetch so OSINT has live frontline immediately!)
+startIsolatedPoller("deepstate.frontline", 10 * 60_000, 20, async () => {
   const tFront = Date.now();
   try {
     const snap = await frontlineSource.fetchFrontline();
@@ -2050,6 +2051,17 @@ const main = async (): Promise<void> => {
   server.listen(env.port, env.host, async () => {
     log.info({ host: env.host, port: env.port, releaseSha: RELEASE_SHA }, "Eye Radar HTTP/WS server listening");
   });
+
+  // Autonomous production self-keepalive (9 min cadence) so free-tier container stays warm 24/7 even if external cron jitters
+  if (process.env.NODE_ENV === "production") {
+    const selfUrl = (process.env.RENDER_EXTERNAL_URL || "https://eye-radar.onrender.com").replace(/\/+$/, "");
+    setInterval(() => {
+      void fetch(`${selfUrl}/health`, {
+        headers: { "User-Agent": "EyeRadar-SelfKeepalive/1.0" },
+        signal: AbortSignal.timeout(8_000)
+      }).catch(() => {});
+    }, 9 * 60_000).unref();
+  }
 
   if (existsSync(join(DIST_CLIENT, "index.html"))) {
     await readFile(join(DIST_CLIENT, "index.html"), "utf8");

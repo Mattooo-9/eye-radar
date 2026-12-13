@@ -33,6 +33,7 @@ interface LiveDiagnosticSnippet {
   measuredSpeed?: number;
   measuredAltitude?: number;
   measuredHeading?: number;
+  evidence?: string[];
 }
 
 function formatUncertainty(meters?: number): string {
@@ -102,7 +103,8 @@ export const TargetCard = ({
           lifecycle: diag.lifecycle,
           measuredSpeed: typeof diag.measuredSpeed === "number" ? diag.measuredSpeed : undefined,
           measuredAltitude: typeof diag.measuredAltitude === "number" ? diag.measuredAltitude : undefined,
-          measuredHeading: typeof diag.measuredHeading === "number" ? diag.measuredHeading : undefined
+          measuredHeading: typeof diag.measuredHeading === "number" ? diag.measuredHeading : undefined,
+          evidence: Array.isArray(diag.evidence) ? diag.evidence.map(String) : undefined
         });
       })
       .catch(() => {});
@@ -279,7 +281,9 @@ export const TargetCard = ({
                   : isSensor
                   ? headingDesc.forwardSummary
                   : hasKnownHeading
-                  ? `Напрямок за зведенням: ${headingDesc.forwardSummary}`
+                  ? liveDiag?.evidence?.includes("inferred_frontline_approach")
+                    ? `Орієнтовний вектор підльоту (з лінії фронту): ${headingDesc.forwardSummary}`
+                    : `Напрямок за зведенням: ${headingDesc.forwardSummary}`
                   : "Напрямок: Невідомо (курс не вказано у зведенні)"}
               </span>
               {destinationPrediction && (

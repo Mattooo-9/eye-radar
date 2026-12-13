@@ -550,7 +550,9 @@ export class TrackManager {
         measuredLat: observation.lat,
         measuredLon: observation.lon,
         measuredHeading: isTextReport
-          ? (obsEvidenceList.includes("explicit_air_force_heading") || obsEvidenceList.includes("corridor_sequence_verified")
+          ? (obsEvidenceList.includes("explicit_air_force_heading") ||
+              obsEvidenceList.includes("corridor_sequence_verified") ||
+              obsEvidenceList.includes("inferred_frontline_approach")
               ? observation.heading
               : undefined)
           : observation.heading,
@@ -784,7 +786,9 @@ export class TrackManager {
       measuredLat: observation.lat,
       measuredLon: observation.lon,
       measuredHeading: isTextReportUpdate
-        ? (obsEvTokens.includes("explicit_air_force_heading") || obsEvTokens.includes("corridor_sequence_verified")
+        ? (obsEvTokens.includes("explicit_air_force_heading") ||
+            obsEvTokens.includes("corridor_sequence_verified") ||
+            obsEvTokens.includes("inferred_frontline_approach")
             ? observation.heading
             : undefined)
         : (observation.heading ?? previous.measuredHeading),

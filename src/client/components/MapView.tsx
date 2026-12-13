@@ -3421,7 +3421,7 @@ export const MapView = memo(({
               ctx.stroke();
               ctx.restore();
             }
-            const itemHasDirection = item.type !== "unknown";
+            const itemHasDirection = item.type !== "unknown" && item.hasKnownHeading;
             const angleRad = itemHasDirection ? (item.screenHeadingDeg * Math.PI) / 180 : 0;
             const sinA = Math.sin(angleRad);
             const cosA = Math.cos(angleRad);
@@ -3476,7 +3476,7 @@ export const MapView = memo(({
               ctx.stroke();
               ctx.restore();
             }
-            const itemHasDirection2 = item.type !== "unknown";
+            const itemHasDirection2 = item.type !== "unknown" && item.hasKnownHeading;
             const angleRad2 = itemHasDirection2 ? (item.screenHeadingDeg * Math.PI) / 180 : 0;
             const sinB = Math.sin(angleRad2);
             const cosB = Math.cos(angleRad2);

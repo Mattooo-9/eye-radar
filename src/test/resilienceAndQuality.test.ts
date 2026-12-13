@@ -571,7 +571,23 @@ describe("Syndication De-Inflation, 5-Axis Warning Authenticity, Corridor Contin
       isJet: true,
       isInboundApproach: true
     });
-    expect(inboundKinT14m.liveSpeedMs).toBeGreaterThanOrEqual(22); // Continuous flight floor — never freezes!
+    const inboundKinT14mPlus10s = computeCorridorKinematics({
+      anchorLat: 50.591,
+      anchorLon: 32.387,
+      publishedAt: now - 14 * 60_000,
+      now: now + 10_000,
+      headingDeg: 205,
+      trackType: "uav",
+      isJet: true,
+      isInboundApproach: true
+    });
+    // Exact analytical derivative match: 10s tick velocity equals real 10s displacement (zero backwards rubber-banding!)
+    expect(inboundKinT14m.liveSpeedMs).toBeGreaterThan(0);
+    const actualStepM = Math.hypot(
+      (inboundKinT14mPlus10s.lat - inboundKinT14m.lat) * 111_139,
+      (inboundKinT14mPlus10s.lon - inboundKinT14m.lon) * 111_139 * Math.cos((50.591 * Math.PI) / 180)
+    );
+    expect(Math.abs(actualStepM - inboundKinT14m.liveSpeedMs * 10)).toBeLessThan(60);
 
     const khCityMd = [
       "## 4. THREAT ACTIVITY",
@@ -723,5 +739,33 @@ describe("Syndication De-Inflation, 5-Axis Warning Authenticity, Corridor Contin
     const thermalMeta = getTargetDisplayMeta("thermal", "firms-viirs-123", "Теплова аномалія NASA FIRMS (VIIRS)", "NASA FIRMS VIIRS");
     expect(thermalMeta.dataCategoryBadge).toContain("NASA FIRMS");
     expect(thermalMeta.dataCategoryBadge).not.toContain("ADS-B");
+  });
+
+  it("recognizes Ukrainian inbound city approaches and keeps reconnaissance UAV activity truthfully unoriented without drift", () => {
+    const now = new Date("2026-12-13T15:38:00+02:00").getTime();
+    const md = [
+      "## 4. THREAT ACTIVITY",
+      "- **15:21 — attack drones (1 tracked)** over Kharkiv (Харків) — 🏍 Реактивний БпЛА на Харків",
+      "- **15:26 — attack drones** over m. Kramatorsk (м. Краматорськ) — 🛸 Activity of reconnaissance UAVs",
+      "## 6. LAST THREAT MESSAGES",
+      "- **15:37** — Повітряні сили ЗСУ: Запоріжжя: реактивні БпЛА в напрямку міста"
+    ].join("\n");
+
+    const parsed = parseAlertsInUaSitrep(md, now);
+    const kh = parsed.activeThreats.find((t) => t.place.nameUk === "Харків");
+    expect(kh).toBeDefined();
+    expect(kh?.modelUk).toBe("Реактивний БпЛА");
+    expect(kh?.isInboundApproach).toBe(true);
+
+    const kram = parsed.activeThreats.find((t) => t.place.nameUk === "Краматорськ");
+    expect(kram).toBeDefined();
+    expect(kram?.modelUk).toBe("Розвідувальний БпЛА");
+    expect(kram?.isInboundApproach).toBe(false);
+    expect(kram?.heading).toBeUndefined();
+
+    const zp = parsed.airForceMessages.find((m) => m.place.nameUk === "Запоріжжя");
+    expect(zp).toBeDefined();
+    expect(zp?.modelUk).toBe("Реактивний БпЛА");
+    expect(zp?.isInboundApproach).toBe(true);
   });
 });

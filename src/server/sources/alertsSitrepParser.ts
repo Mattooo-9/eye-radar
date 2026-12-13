@@ -522,6 +522,10 @@ function slugOf(place: GeoPoint): string {
 }
 
 const GENERIC_MODELS = new Set(["Ударний БпЛА", "Повітряна ціль (ПС ЗСУ)"]);
+const INBOUND_APPROACH_RE =
+  /(?:\b(?:heading\s+toward(?:s)?|approaching|toward(?:s)?\s+the\s+city|to\s+[A-Z][a-z'’-]+)|курсом\s+на|наближа|[ву]\s+напрямку|напрямок\s*[—–-]|вектор\s*[—–-]|(?:бпла|дрон[иів]?|ракет[аи]?|каб[иів]?|ціл[ьі])\s+на\s+[А-ЯІЇЄҐ])/iu;
+const RECON_OR_LOITER_RE =
+  /\bactivity\s+of\s+reconnaissance|\breconnaissance\s+uav\b|активність\s+розвід|\bover\s+the\s+city\b|над\s+містом/iu;
 const BOILERPLATE_THREAT_SIREN_RE =
   /\b(?:the\s+threat\s+of\s+using\s+(?:uavs?|attack\s+drones?|strike\s+drones?|unmanned\s+aerial\s+vehicles?|guided\s+aerial\s+bombs?|aerial\s+bombs?|ballistic\s+weapons?|aviation\s+strike\s+assets?)|загроза\s+застосування\s+(?:бпла|ударних\s+бпла|каб|авіаційних\s+засобів|балістичного))(?:\s+in\s+(?:the\s+)?[a-z'’-]+(?:\s+(?:region|oblast|direction|sector|area))?)?\s*[.!]*\s*$/iu;
 const LIFTED_NOTICE_RE =
@@ -653,7 +657,8 @@ export function parseAlertsInUaSitrep(markdown: string, now = Date.now()): Parse
       const isInboundSec6 =
         !isBareWaypointPair &&
         !origin &&
-        /\b(?:heading\s+toward(?:s)?|approaching|toward(?:s)?\s+the\s+city|\bto\s+[A-Z]|курсом\s+на|наближа)/i.test(placeText);
+        !RECON_OR_LOITER_RE.test(placeText) &&
+        INBOUND_APPROACH_RE.test(placeText);
 
     airForceMessages.push({
       id: `sitrep-af-${slugOf(place)}-${Math.floor(basePublishedAt / 60000)}-${idx}`,
@@ -719,7 +724,8 @@ export function parseAlertsInUaSitrep(markdown: string, now = Date.now()): Parse
       const hasTrackedInRow = /\(\d+\s+tracked\)/i.test(clean);
       const isDirectApproach =
         /\bapproaching\s+[A-Z][a-z'’-]+/i.test(noteText) ||
-        /\b[A-Z][a-z'’-]+\s*:\s*[^|]*?(?:heading|moving|flying)\s+toward(?:s)?\s+the\s+city\b/i.test(noteText);
+        /\b[A-Z][a-z'’-]+\s*:\s*[^|]*?(?:heading|moving|flying)\s+toward(?:s)?\s+the\s+city\b/i.test(noteText) ||
+        /[А-ЯІЇЄҐ][а-яіїєґ'’-]+\s*:\s*[^|]*?(?:[ву]\s+напрямку\s+міста|курсом\s+на\s+місто)/iu.test(noteText);
       if (!hasTrackedInRow || !isDirectApproach) {
         continue;
       }
@@ -905,9 +911,8 @@ export function parseAlertsInUaSitrep(markdown: string, now = Date.now()): Parse
       isTrackedTarget &&
       !isSeaApproach &&
       !parsedOrigin &&
-      /\b(?:heading\s+toward(?:s)?|approaching|toward(?:s)?\s+the\s+city|\bto\s+[A-Z]|курсом\s+на|наближа)/i.test(
-        cleanTargetedNote
-      );
+      !RECON_OR_LOITER_RE.test(cleanTargetedNote) &&
+      INBOUND_APPROACH_RE.test(cleanTargetedNote);
 
     const threat: SitrepAirThreat = {
       id: `sitrep-active-${slugOf(place)}${trackType === "uav" ? "" : `-${trackType}`}`,

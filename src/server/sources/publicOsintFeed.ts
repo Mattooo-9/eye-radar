@@ -355,6 +355,7 @@ export class PublicOsintFeedSource {
   private lastSitrepPollAt = 0;
   private cachedSitrepActiveThreats: SitrepAirThreat[] = [];
   private cachedSitrepAirForceMessages: SitrepAirThreat[] = [];
+  private lockedApproachHeadings = new Map<string, { heading: number; lockedAt: number }>();
   private feedDiagnostics = new Map<string, PublicFeedDiagnostic>();
 
   constructor() {
@@ -1185,10 +1186,13 @@ export class PublicOsintFeedSource {
       // Heading priority:
       // 1) Explicit Air Force bearing (cardinal or named A -> B)
       // 2) Multi-sighting empirical corridor bearing P1(t1) -> P2(t2)
-      // 3) Physical frontline/border inward approach axis so active in-flight tracked targets NEVER sit frozen at 0 km/h!
+      // 3) Locked frontline/border inward approach axis ONLY for confirmed moving/inbound targets (NEVER recon/loiter fixes!),
+      //    locked per dispatch so live DeepState frontline refreshes NEVER rotate and teleport targets mid-flight!
+      const slug = st.place.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+      const objId = `osint-sitrep-${slug}${st.trackType === "uav" ? "" : `-${st.trackType}`}`;
       const corridorHeading = corridor.derivedHeadingById.get(st.id);
       const liveFront = this.getNearestLiveFrontline(st.place.lat, st.place.lon);
-      const sectorInwardHeading =
+      const rawSectorInwardHeading =
         liveFront.distKm < 145
           ? computeInwardThreatHeading(
               st.place.lat,
@@ -1196,19 +1200,46 @@ export class PublicOsintFeedSource {
               calculateBearing(liveFront.lat, liveFront.lon, st.place.lat, st.place.lon)
             )
           : computeInwardThreatHeading(st.place.lat, st.place.lon);
-      // "over the city" / "at <Place>" without any stated course is a fix AT that place: never invent a course or drift.
+
+      const noteTail = st.rawText.split("—").pop() || st.rawText;
+      const isReconLoiter =
+        st.modelUk === "Розвідувальний БпЛА" ||
+        /\bactivity\s+of\s+reconnaissance|\breconnaissance\s+uav|активність\s+розвід|розвідувальн/iu.test(st.rawText);
+      // Position-fix-only dispatches ("over the city", "at <Place>", "Activity of reconnaissance UAVs", "над містом / у районі")
+      // have NO stated flight course: stay truthfully anchored at that place with heading = undefined and speed = 0!
       const isPositionFixOnly =
         typeof st.heading !== "number" &&
         typeof corridorHeading !== "number" &&
         !st.isInboundApproach &&
-        /\bover\s+the\s+city\b|\b(?:at|over|near)\s+[A-Z][A-Za-z'’-]+\s*\.?\s*$/i.test(st.rawText.split("—").pop() || "");
+        (isReconLoiter ||
+          /\bover\s+the\s+city\b|\b(?:at|over|near)\s+[A-Z][A-Za-z'’-]+\s*\.?\s*$|над\s+містом|у\s+районі\s+[А-ЯІЇЄҐ]|біля\s+[А-ЯІЇЄҐ]|над\s+[А-ЯІЇЄҐ]/iu.test(
+            noteTail
+          ));
+
+      let lockedInwardHeading: number | undefined;
+      if (!isPositionFixOnly && typeof st.heading !== "number" && typeof corridorHeading !== "number") {
+        const lockKey = `${objId}:${Math.floor(st.publishedAt / 60_000)}`;
+        const existingLock = this.lockedApproachHeadings.get(lockKey);
+        if (existingLock) {
+          lockedInwardHeading = existingLock.heading;
+        } else {
+          lockedInwardHeading = rawSectorInwardHeading;
+          this.lockedApproachHeadings.set(lockKey, { heading: rawSectorInwardHeading, lockedAt: now });
+          if (this.lockedApproachHeadings.size > 200) {
+            for (const [k, v] of this.lockedApproachHeadings.entries()) {
+              if (now - v.lockedAt > 60 * 60_000) this.lockedApproachHeadings.delete(k);
+            }
+          }
+        }
+      }
+
       const orientHeading = isPositionFixOnly
         ? undefined
         : typeof st.heading === "number"
           ? st.heading
           : typeof corridorHeading === "number"
           ? corridorHeading
-          : sectorInwardHeading;
+          : lockedInwardHeading;
       const isJet = /реактив|jet/i.test(st.modelUk) || /реактив|jet/i.test(st.rawText);
       const kinematics = computeCorridorKinematics({
         anchorLat: st.place.lat,
@@ -1226,15 +1257,25 @@ export class PublicOsintFeedSource {
       const kinInsideUa = isInsideUkraineGeo(kinematics.lat, kinematics.lon);
       const liveLat = kinInsideUa ? kinematics.lat : st.place.lat;
       const liveLon = kinInsideUa ? kinematics.lon : st.place.lon;
-      const liveSpeedMs = kinInsideUa ? kinematics.liveSpeedMs : Math.max(18, Math.round(kinematics.liveSpeedMs * 0.6));
+      const liveSpeedMs = kinInsideUa
+        ? kinematics.liveSpeedMs
+        : typeof orientHeading === "number" && kinematics.liveSpeedMs > 0
+        ? Math.round(kinematics.liveSpeedMs * 0.6 * 10) / 10
+        : 0;
 
       const routeLabel =
         st.destinationPlace && st.destinationPlace.nameUk !== st.place.nameUk
           ? `${st.place.nameUk} → ${st.destinationPlace.nameUk}`
           : st.place.nameUk;
       const trailHistory = corridor.trailById.get(st.id);
-      const slug = st.place.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
-      const objId = `osint-sitrep-${slug}${st.trackType === "uav" ? "" : `-${st.trackType}`}`;
+      const headingEvidenceTokens: string[] = [];
+      if (typeof st.heading === "number") {
+        headingEvidenceTokens.push("explicit_air_force_heading");
+      } else if (typeof corridorHeading === "number") {
+        headingEvidenceTokens.push("corridor_sequence_verified");
+      } else if (typeof orientHeading === "number") {
+        headingEvidenceTokens.push("inferred_frontline_approach");
+      }
       bestByKey.set(
         objId,
         createUnifiedObservation({
@@ -1262,8 +1303,10 @@ export class PublicOsintFeedSource {
             "official_air_force_bulletin",
             "air_defense_osint",
             "alerts_in_ua_sitrep_verified",
-            ...(typeof orientHeading === "number" ? ["explicit_air_force_heading"] : []),
-            ...(trailHistory && trailHistory.length >= 2 ? ["corridor_sequence_verified"] : [])
+            ...headingEvidenceTokens,
+            ...(trailHistory && trailHistory.length >= 2 && !headingEvidenceTokens.includes("corridor_sequence_verified")
+              ? ["corridor_sequence_verified"]
+              : [])
           ],
           threatEvidence: ["official_air_force_bulletin", "air_defense_osint"],
           provenance: `Повітряні сили ЗСУ / alerts.in.ua: «${st.rawText}»`

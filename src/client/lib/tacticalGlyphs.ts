@@ -54,6 +54,18 @@ export function renderTacticalGlyph(
     ctx.stroke();
     ctx.setLineDash([]);
     ctx.restore();
+  } else if (!hasDirection && type !== "unknown") {
+    // Truthful area-fix cue ring when a target's sector is confirmed (e.g. recon UAV loitering over city)
+    // without a stated flight heading — visually distinguishes stationary fixes from directed flight vectors.
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(0, 0, s * 1.06, 0, Math.PI * 2);
+    ctx.strokeStyle = "rgba(251, 191, 36, 0.72)";
+    ctx.lineWidth = 1.2;
+    ctx.setLineDash([4, 3]);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.restore();
   }
 
   // 3. Soft drop shadow so the freestanding silhouette stands out against both Day and Night satellite terrain
@@ -116,39 +128,92 @@ export function renderTacticalGlyph(
       ctx.stroke();
     }
   } else if (type === "munition") {
-    // Sleek cruise/ballistic missile silhouette with thruster flame
-    ctx.fillStyle = "#f97316";
-    ctx.strokeStyle = isSelected ? "#ffffff" : "#431407";
-    ctx.lineWidth = 1.1;
+    const isBallistic = /баліст|іскандер|кинджал|циркон|ballistic|iskander|kinzhal|zircon/i.test(model);
+    if (isBallistic) {
+      // Ballistic / Aeroballistic missile (Iskander-M / Kinzhal / Zircon):
+      // Heavy pointed ogive warhead, slender rocket body, 4 cropped delta tail fins (NO cruise wings), bright booster flare
+      ctx.fillStyle = "#ff3b1f";
+      ctx.strokeStyle = isSelected ? "#ffffff" : "#450a0a";
+      ctx.lineWidth = 1.15;
 
-    ctx.beginPath();
-    ctx.moveTo(0, -s * 1.02); // Pointed warhead nose
-    ctx.lineTo(s * 0.16, -s * 0.56);
-    ctx.lineTo(s * 0.16, -s * 0.10);
-    ctx.lineTo(s * 0.72, s * 0.22); // Swept cruise wing
-    ctx.lineTo(s * 0.72, s * 0.38);
-    ctx.lineTo(s * 0.16, s * 0.20);
-    ctx.lineTo(s * 0.15, s * 0.68);
-    ctx.lineTo(s * 0.42, s * 0.88); // Tail fin
-    ctx.lineTo(s * 0.42, s * 0.98);
-    ctx.lineTo(0, s * 0.84);
-    ctx.lineTo(-s * 0.42, s * 0.98);
-    ctx.lineTo(-s * 0.42, s * 0.88);
-    ctx.lineTo(-s * 0.15, s * 0.68);
-    ctx.lineTo(-s * 0.16, s * 0.20);
-    ctx.lineTo(-s * 0.72, s * 0.38);
-    ctx.lineTo(-s * 0.72, s * 0.22);
-    ctx.lineTo(-s * 0.16, -s * 0.10);
-    ctx.lineTo(-s * 0.16, -s * 0.56);
-    ctx.closePath();
-    ctx.fill();
-    ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(0, -s * 1.08); // Sharp supersonic ogive nose (ПЕРЕД)
+      ctx.lineTo(s * 0.21, -s * 0.52);
+      ctx.lineTo(s * 0.21, s * 0.44);
+      ctx.lineTo(s * 0.52, s * 0.78); // Cropped ballistic delta stabilizer fin
+      ctx.lineTo(s * 0.52, s * 0.94);
+      ctx.lineTo(s * 0.17, s * 0.80);
+      ctx.lineTo(0, s * 0.88);
+      ctx.lineTo(-s * 0.17, s * 0.80);
+      ctx.lineTo(-s * 0.52, s * 0.94);
+      ctx.lineTo(-s * 0.52, s * 0.78);
+      ctx.lineTo(-s * 0.21, s * 0.44);
+      ctx.lineTo(-s * 0.21, -s * 0.52);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
 
-    // Exhaust glow
-    ctx.fillStyle = "#fef08a";
-    ctx.beginPath();
-    ctx.arc(0, s * 0.92, s * 0.13, 0, Math.PI * 2);
-    ctx.fill();
+      // Warhead nose cone highlight
+      ctx.fillStyle = "#fed7aa";
+      ctx.beginPath();
+      ctx.moveTo(0, -s * 0.96);
+      ctx.lineTo(s * 0.11, -s * 0.54);
+      ctx.lineTo(-s * 0.11, -s * 0.54);
+      ctx.closePath();
+      ctx.fill();
+
+      // High-intensity ballistic rocket motor plume
+      const flare = 1 + 0.22 * Math.sin(timeMs / 90);
+      ctx.fillStyle = "#fef08a";
+      ctx.beginPath();
+      ctx.moveTo(-s * 0.13, s * 0.84);
+      ctx.lineTo(0, s * (1.16 * flare));
+      ctx.lineTo(s * 0.13, s * 0.84);
+      ctx.closePath();
+      ctx.fill();
+    } else {
+      // Cruise missile (Kh-101 / Kalibr / Kh-32 / Kh-59): needle fuselage + swept mid-body cruise wings + tail fins
+      ctx.fillStyle = "#f97316";
+      ctx.strokeStyle = isSelected ? "#ffffff" : "#431407";
+      ctx.lineWidth = 1.1;
+
+      ctx.beginPath();
+      ctx.moveTo(0, -s * 1.04); // Pointed warhead nose (ПЕРЕД)
+      ctx.lineTo(s * 0.15, -s * 0.56);
+      ctx.lineTo(s * 0.15, -s * 0.10);
+      ctx.lineTo(s * 0.76, s * 0.22); // Swept cruise wing
+      ctx.lineTo(s * 0.76, s * 0.37);
+      ctx.lineTo(s * 0.15, s * 0.19);
+      ctx.lineTo(s * 0.14, s * 0.68);
+      ctx.lineTo(s * 0.42, s * 0.88); // Cruciform tail fin
+      ctx.lineTo(s * 0.42, s * 0.98);
+      ctx.lineTo(0, s * 0.84);
+      ctx.lineTo(-s * 0.42, s * 0.98);
+      ctx.lineTo(-s * 0.42, s * 0.88);
+      ctx.lineTo(-s * 0.14, s * 0.68);
+      ctx.lineTo(-s * 0.15, s * 0.19);
+      ctx.lineTo(-s * 0.76, s * 0.37);
+      ctx.lineTo(-s * 0.76, s * 0.22);
+      ctx.lineTo(-s * 0.15, -s * 0.10);
+      ctx.lineTo(-s * 0.15, -s * 0.56);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      // Fuselage spine highlight
+      ctx.strokeStyle = "#ffedd5";
+      ctx.lineWidth = 1.0;
+      ctx.beginPath();
+      ctx.moveTo(0, -s * 0.86);
+      ctx.lineTo(0, s * 0.64);
+      ctx.stroke();
+
+      // Turbofan exhaust glow
+      ctx.fillStyle = "#fef08a";
+      ctx.beginPath();
+      ctx.arc(0, s * 0.92, s * 0.13, 0, Math.PI * 2);
+      ctx.fill();
+    }
   } else if (type === "bomb") {
     // Guided glide bomb (КАБ / УМПК) with deployed glide wings
     ctx.fillStyle = "#f59e0b";
@@ -269,41 +334,127 @@ export function renderTacticalGlyph(
     ctx.arc(0, 0, s * 0.17, 0, Math.PI * 2);
     ctx.fill();
   } else {
-    // Confirmed UAV (Jet UAV / Geran / Italmas / Gerber / Recon) aerodynamic delta-wing silhouette
-    // Oriented strictly nose-forward (-Y = 0°) with ZERO sticking-out arrows!
+    // Confirmed UAV silhouettes differentiated strictly by real aerospace class,
+    // all oriented nose-forward (-Y = 0°) with ZERO sticking-out arrows!
+    const isReconUav = /розвід|recon|orlan|zala|supercam/i.test(model);
     const isJetUav = /реактив|jet/i.test(model);
-    ctx.fillStyle = isJetUav ? "#f43f5e" : color;
-    ctx.strokeStyle = isSelected ? "#ffffff" : "#450a0a";
-    ctx.lineWidth = 1.15;
 
-    ctx.beginPath();
-    ctx.moveTo(0, -s * 0.98); // Sharp forward nose cone (ПЕРЕД)
-    ctx.lineTo(s * 0.15, -s * 0.44);
-    ctx.lineTo(s * 0.78, s * 0.44); // Delta wingtip leading edge
-    ctx.lineTo(s * 0.78, s * 0.66); // Wingtip stabilizer fin
-    ctx.lineTo(s * 0.20, s * 0.46);
-    ctx.lineTo(0, s * 0.64); // Rear motor / turbojet nozzle
-    ctx.lineTo(-s * 0.20, s * 0.46);
-    ctx.lineTo(-s * 0.78, s * 0.66);
-    ctx.lineTo(-s * 0.78, s * 0.44);
-    ctx.lineTo(-s * 0.15, -s * 0.44);
-    ctx.closePath();
-    ctx.fill();
-    ctx.stroke();
+    if (isReconUav) {
+      // Reconnaissance UAV (Orlan-10 / Supercam / ZALA): high-aspect-ratio straight fixed wing + horizontal T-tail
+      ctx.fillStyle = "#f59e0b";
+      ctx.strokeStyle = isSelected ? "#ffffff" : "#451a03";
+      ctx.lineWidth = 1.1;
 
-    // Forward nose & fuselage spine highlight so nose orientation is unmistakable at a glance
-    ctx.strokeStyle = "#ffe4e6";
-    ctx.lineWidth = 1.0;
-    ctx.beginPath();
-    ctx.moveTo(0, -s * 0.80);
-    ctx.lineTo(0, s * 0.44);
-    ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(0, -s * 0.88); // Nose EO/IR optics pod (ПЕРЕД)
+      ctx.lineTo(s * 0.12, -s * 0.48);
+      ctx.lineTo(s * 0.12, -s * 0.18);
+      ctx.lineTo(s * 0.98, -s * 0.10); // Long straight recon wingtip leading
+      ctx.lineTo(s * 0.98, s * 0.08);  // Long straight recon wingtip trailing
+      ctx.lineTo(s * 0.11, s * 0.08);
+      ctx.lineTo(s * 0.09, s * 0.62);
+      ctx.lineTo(s * 0.38, s * 0.68);  // Straight horizontal tailplane
+      ctx.lineTo(s * 0.38, s * 0.82);
+      ctx.lineTo(0, s * 0.76);
+      ctx.lineTo(-s * 0.38, s * 0.82);
+      ctx.lineTo(-s * 0.38, s * 0.68);
+      ctx.lineTo(-s * 0.09, s * 0.62);
+      ctx.lineTo(-s * 0.11, s * 0.08);
+      ctx.lineTo(-s * 0.98, s * 0.08);
+      ctx.lineTo(-s * 0.98, -s * 0.10);
+      ctx.lineTo(-s * 0.12, -s * 0.18);
+      ctx.lineTo(-s * 0.12, -s * 0.48);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
 
-    if (isJetUav) {
+      // Optical gimbal nose glint
+      ctx.fillStyle = "#fef3c7";
+      ctx.beginPath();
+      ctx.arc(0, -s * 0.56, s * 0.08, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (isJetUav) {
+      // Jet-powered Strike UAV (Реактивний БпЛА / Geran-3 / Shahed-238):
+      // Swept supersonic-style delta-jet with side intake strakes, sharp needle nose, and pulsing turbojet flame
+      ctx.fillStyle = "#f43f5e";
+      ctx.strokeStyle = isSelected ? "#ffffff" : "#4c0519";
+      ctx.lineWidth = 1.15;
+
+      ctx.beginPath();
+      ctx.moveTo(0, -s * 1.04); // Sharp needle nose cone (ПЕРЕД)
+      ctx.lineTo(s * 0.16, -s * 0.46);
+      ctx.lineTo(s * 0.28, -s * 0.18); // Side air-intake strake
+      ctx.lineTo(s * 0.84, s * 0.42);  // Swept jet delta wingtip
+      ctx.lineTo(s * 0.84, s * 0.64);  // Canted stabilizer fin
+      ctx.lineTo(s * 0.24, s * 0.44);
+      ctx.lineTo(s * 0.16, s * 0.68);  // Turbojet exhaust shroud
+      ctx.lineTo(-s * 0.16, s * 0.68);
+      ctx.lineTo(-s * 0.24, s * 0.44);
+      ctx.lineTo(-s * 0.84, s * 0.64);
+      ctx.lineTo(-s * 0.84, s * 0.42);
+      ctx.lineTo(-s * 0.28, -s * 0.18);
+      ctx.lineTo(-s * 0.16, -s * 0.46);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      // Crisp fuselage spine highlight
+      ctx.strokeStyle = "#ffe4e6";
+      ctx.lineWidth = 1.1;
+      ctx.beginPath();
+      ctx.moveTo(0, -s * 0.88);
+      ctx.lineTo(0, s * 0.50);
+      ctx.stroke();
+
+      // Pulsing turbojet exhaust plume
+      const jetFlicker = 1 + 0.18 * Math.sin(timeMs / 100);
       ctx.fillStyle = "#fde047";
       ctx.beginPath();
-      ctx.arc(0, s * 0.66, s * 0.11, 0, Math.PI * 2);
+      ctx.moveTo(-s * 0.12, s * 0.66);
+      ctx.lineTo(0, s * (0.98 * jetFlicker));
+      ctx.lineTo(s * 0.12, s * 0.66);
+      ctx.closePath();
       ctx.fill();
+    } else {
+      // Strike UAV (Ударний БпЛА / Shahed-136 / Geran-2): classic triangular delta-wing with vertical wingtip endplates + rear pusher prop
+      ctx.fillStyle = color;
+      ctx.strokeStyle = isSelected ? "#ffffff" : "#450a0a";
+      ctx.lineWidth = 1.15;
+
+      ctx.beginPath();
+      ctx.moveTo(0, -s * 0.98); // Sharp forward nose cone (ПЕРЕД)
+      ctx.lineTo(s * 0.16, -s * 0.42);
+      ctx.lineTo(s * 0.80, s * 0.42); // Delta wingtip leading edge
+      ctx.lineTo(s * 0.80, s * 0.66); // Vertical wingtip endplate
+      ctx.lineTo(s * 0.68, s * 0.66);
+      ctx.lineTo(s * 0.68, s * 0.50);
+      ctx.lineTo(s * 0.18, s * 0.46);
+      ctx.lineTo(0, s * 0.60); // Rear pusher motor hub
+      ctx.lineTo(-s * 0.18, s * 0.46);
+      ctx.lineTo(-s * 0.68, s * 0.50);
+      ctx.lineTo(-s * 0.68, s * 0.66);
+      ctx.lineTo(-s * 0.80, s * 0.66);
+      ctx.lineTo(-s * 0.80, s * 0.42);
+      ctx.lineTo(-s * 0.16, -s * 0.42);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      // Forward nose & fuselage spine highlight
+      ctx.strokeStyle = "#ffe4e6";
+      ctx.lineWidth = 1.0;
+      ctx.beginPath();
+      ctx.moveTo(0, -s * 0.80);
+      ctx.lineTo(0, s * 0.42);
+      ctx.stroke();
+
+      // Subtle rear pusher-propeller arc
+      ctx.strokeStyle = "rgba(255, 228, 230, 0.72)";
+      ctx.lineWidth = 1.1;
+      ctx.beginPath();
+      ctx.moveTo(-s * 0.22, s * 0.66);
+      ctx.lineTo(s * 0.22, s * 0.66);
+      ctx.stroke();
     }
   }
 

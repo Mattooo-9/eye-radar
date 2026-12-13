@@ -719,7 +719,6 @@ export function computeCorridorKinematics(params: {
       ? 84
       : 46;
 
-  const minCruiseFloorMs = trackType === "munition" ? 55 : trackType === "bomb" ? 40 : isJet ? 22 : 16;
   const hRad = (headingDeg * Math.PI) / 180;
   const latCos = Math.cos((anchorLat * Math.PI) / 180) || 1;
 
@@ -741,18 +740,19 @@ export function computeCorridorKinematics(params: {
   if (typeof effectiveDestLat === "number" && typeof effectiveDestLon === "number") {
     const dToDest = haversineMeters(startLat, startLon, effectiveDestLat, effectiveDestLon);
     if (dToDest > 2_000) {
-      // Converge smoothly INTO the target city without overshooting 8 km out the opposite side!
+      // Converge smoothly INTO the target city without overshooting out the opposite side!
       capDistM = Math.min(capDistM, isInboundApproach ? dToDest * 0.96 : dToDest * 0.92);
     }
   }
 
-  // Choose time-constant tauSec = capDistM / baseCruiseMs so d(t) = capDistM * (1 - exp(-t / tauSec))
-  // asymptotically approaches capDistM smoothly without EVER hitting a sudden hard wall!
-  const tauSec = Math.max(140, capDistM / baseCruiseMs);
+  // Choose time-constant tauSec = max(220, capDistM / baseCruiseMs) so d(t) = capDistM * (1 - exp(-t / tauSec))
+  // asymptotically approaches capDistM smoothly without hitting a wall, AND liveSpeedMs equals the EXACT
+  // analytical derivative d(advanceM)/dt so 1 Hz trackManager.tick() matches 10s poll updates with ZERO rubber-banding!
+  const tauSec = Math.max(220, capDistM / baseCruiseMs);
   const elapsedSec = Math.max(0, (now - publishedAt) / 1000);
   const advanceM = capDistM * (1 - Math.exp(-elapsedSec / tauSec));
-  const rawInstMs = baseCruiseMs * Math.exp(-elapsedSec / tauSec);
-  const instantaneousMs = Math.round(Math.max(minCruiseFloorMs, rawInstMs) * 10) / 10;
+  const rawInstMs = (capDistM / tauSec) * Math.exp(-elapsedSec / tauSec);
+  const instantaneousMs = rawInstMs >= 1.2 ? Math.round(rawInstMs * 10) / 10 : 0;
 
   const startLatCos = Math.cos((startLat * Math.PI) / 180) || 1;
   const nextLat = startLat + (advanceM * Math.cos(hRad)) / 111_139;

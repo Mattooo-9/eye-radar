@@ -412,9 +412,9 @@ export const useWsRadar = (
               for (const rid of decoded.removedIds) {
                 fallbackTracksMap.current.delete(rid);
               }
-              const activeTracks = Array.from(fallbackTracksMap.current.values());
-              trackStore.recordDecoded(decoded.tracks.length);
-              trackStore.ingestDelta(decoded.tracks, decoded.removedIds);
+              const activeTracks = filterTruthfulDisplayPackets(Array.from(fallbackTracksMap.current.values()));
+              trackStore.recordDecoded(activeTracks.length);
+              trackStore.replaceSnapshot(activeTracks);
               // Snapshots → immediate update; deltas → throttled
               throttledSetPackets(activeTracks, decoded.kind === 0x00);
             } else if (kind === 0x02) {
@@ -473,18 +473,30 @@ export const useWsRadar = (
       }
     };
 
+    const handleResumeSync = () => {
+      if (unmounted) return;
+      const ws = socketRef.current;
+      const wsFresh = ws && ws.readyState === WebSocket.OPEN && Date.now() - lastWsFrameAtRef.current < 12_000;
+      if (wsFresh) {
+        // App returned from background on a healthy socket: request fresh binary snapshot immediately
+        try {
+          ws.send(JSON.stringify([8, 0]));
+        } catch {}
+      } else {
+        // Closed or half-open mobile zombie socket: tear down and reconnect immediately
+        try {
+          ws?.close();
+        } catch {}
+        socketRef.current = null;
+        void connect();
+      }
+      // Always pull an immediate HTTP snapshot on foreground resume so live targets appear in < 400ms
+      void pollFallback(true);
+    };
+
     const handleVisibilityChange = () => {
       if (typeof document !== "undefined" && document.visibilityState === "visible") {
-        if (socketRef.current && socketRef.current.readyState === WebSocket.OPEN) {
-          // App returned from background: request fresh snapshot resync immediately
-          socketRef.current.send(JSON.stringify([8, 0]));
-        } else {
-          try {
-            socketRef.current?.close();
-          } catch {}
-          socketRef.current = null;
-          void connect();
-        }
+        handleResumeSync();
       }
     };
 
@@ -510,11 +522,23 @@ export const useWsRadar = (
     }
     if (typeof window !== "undefined") {
       window.addEventListener("online", handleOnline);
+      window.addEventListener("focus", handleResumeSync);
     }
 
     void connect();
     void pollFallback(true);
     pollTimerRef.current = window.setInterval(() => {
+      const ws = socketRef.current;
+      if (ws && ws.readyState === WebSocket.OPEN && Date.now() - lastWsFrameAtRef.current > 20_000) {
+        // Half-open zombie WebSocket watchdog: force clean reconnect + HTTP sync so autonomous updates never stall
+        try {
+          ws.close();
+        } catch {}
+        socketRef.current = null;
+        void connect();
+        void pollFallback(true);
+        return;
+      }
       void pollFallback(false);
     }, 6_000);
 
@@ -538,6 +562,7 @@ export const useWsRadar = (
       }
       if (typeof window !== "undefined") {
         window.removeEventListener("online", handleOnline);
+        window.removeEventListener("focus", handleResumeSync);
       }
       if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
       if (pollTimerRef.current) clearInterval(pollTimerRef.current);
