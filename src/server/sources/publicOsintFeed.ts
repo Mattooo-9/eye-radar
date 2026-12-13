@@ -681,9 +681,9 @@ export class PublicOsintFeedSource {
     const toPersist: PersistedOsintBulletin[] = [];
 
     // 0. Real-Time Official Air-Target SITREP Feed (https://alerts.in.ua/llm — ПС ЗСУ / Active Tracked Targets)
-    //    Polled every 15s (non-Telegram open web) so live tracked UAVs, Jet UAVs, Missiles & KABs
-    //    immediately corroborate district alerts AND emit direct real-time air targets!
-    if (now - this.lastSitrepPollAt >= 15_000) {
+    //    Polled every 10s (non-Telegram open web) so live tracked UAVs, Jet UAVs, Missiles & KABs
+    //    immediately corroborate district alerts AND emit direct real-time air targets with minimal latency!
+    if (now - this.lastSitrepPollAt >= 10_000) {
       this.lastSitrepPollAt = now;
       try {
         const sitrepRes = await fetch(ALERTS_IN_UA_SITREP_URL, {
@@ -1249,7 +1249,7 @@ export class PublicOsintFeedSource {
         headingDeg: orientHeading,
         trackType: st.trackType,
         isJet,
-        isInboundApproach: Boolean(st.isInboundApproach) && !corridor.trailById.has(st.id),
+        isInboundApproach: Boolean(st.isInboundApproach),
         empiricalSpeedMs: corridor.derivedSpeedMsById.get(st.id),
         destLat: st.destinationPlace?.lat,
         destLon: st.destinationPlace?.lon
@@ -1267,7 +1267,11 @@ export class PublicOsintFeedSource {
         st.destinationPlace && st.destinationPlace.nameUk !== st.place.nameUk
           ? `${st.place.nameUk} → ${st.destinationPlace.nameUk}`
           : st.place.nameUk;
-      const trailHistory = corridor.trailById.get(st.id);
+      const rawTrail = corridor.trailById.get(st.id);
+      const trailHistory =
+        rawTrail && rawTrail.length >= 2 && st.isInboundApproach
+          ? ([...rawTrail.slice(0, -1), [liveLat, liveLon, now]] as Array<[number, number, number]>)
+          : rawTrail;
       const headingEvidenceTokens: string[] = [];
       if (typeof st.heading === "number") {
         headingEvidenceTokens.push("explicit_air_force_heading");

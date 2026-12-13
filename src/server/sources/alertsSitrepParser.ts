@@ -844,6 +844,10 @@ export function parseAlertsInUaSitrep(markdown: string, now = Date.now()): Parse
     if (typeof heading !== "number" && targetedNote !== noteText) {
       heading = parseEnglishAirForceDirection(stripRegionPrefix(noteText), place, oblastHintSec4);
     }
+    // Sea-to-shore approaches ("з акваторії Чорного моря, курсом на Одесу/Чорноморськ") fly inward from the sea (NW ~325°)
+    if (isSeaApproach && typeof heading !== "number") {
+      heading = /азов|azov/i.test(overClause) ? 315 : 325;
+    }
 
     const { origin: parsedOrigin, destination: parsedDest, destinationIsOblast } =
       extractOriginAndDestination(cleanTargetedNote, oblastHintSec4);
@@ -909,10 +913,10 @@ export function parseAlertsInUaSitrep(markdown: string, now = Date.now()): Parse
 
     const isInboundApproach =
       isTrackedTarget &&
-      !isSeaApproach &&
-      !parsedOrigin &&
-      !RECON_OR_LOITER_RE.test(cleanTargetedNote) &&
-      INBOUND_APPROACH_RE.test(cleanTargetedNote);
+      (isSeaApproach ||
+        (!parsedOrigin &&
+          !RECON_OR_LOITER_RE.test(cleanTargetedNote) &&
+          INBOUND_APPROACH_RE.test(cleanTargetedNote)));
 
     const threat: SitrepAirThreat = {
       id: `sitrep-active-${slugOf(place)}${trackType === "uav" ? "" : `-${trackType}`}`,

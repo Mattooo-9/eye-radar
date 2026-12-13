@@ -3029,9 +3029,11 @@ export const MapView = memo(({
             curHeading = effectiveHeading;
           } else {
             // Live 60/120 FPS Aerodynamic Kinematic Propagation in Geographic Coordinates
+            // Uses local client receive time (receivedAt) so phone clock skew NEVER shifts targets off-position!
             const prev = targetInterpRef.current[id];
             const latCos = Math.cos((lat * Math.PI) / 180) || 1;
-            const packetAgeSec = Math.max(0, Math.min(45.0, (now - (timestamp || now)) / 1000));
+            const localReceivedAt = trackStore.getReceivedAt(id) ?? now;
+            const packetAgeSec = Math.max(0, Math.min(8.0, (now - localReceivedAt) / 1000));
 
             // Dead-reckoned true position calculated from latest packet timestamp along verified course
             const pHeadingRad = (effectiveHeading * Math.PI) / 180;

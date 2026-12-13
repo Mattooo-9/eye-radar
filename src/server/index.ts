@@ -1691,8 +1691,8 @@ if (openskyLiveSource.isConfigured()) {
   });
 }
 
-// 4. Official Air-Raid Sirens 4-Mirror Parallel Consensus Scanner (ubilling + siren.pp.ua + vadimklimenko + alerts.in.ua, isolated 15s loop)
-startIsolatedPoller("alerts.in.ua", 15_000, 20, async () => {
+// 4. Official Air-Raid Sirens 4-Mirror Parallel Consensus Scanner (ubilling + siren.pp.ua + vadimklimenko + alerts.in.ua, isolated 10s loop)
+startIsolatedPoller("alerts.in.ua", 10_000, 20, async () => {
   const t0 = Date.now();
   try {
     const activeAlerts = await alertsSource.fetchAlerts();

@@ -767,5 +767,45 @@ describe("Syndication De-Inflation, 5-Axis Warning Authenticity, Corridor Contin
     expect(zp).toBeDefined();
     expect(zp?.modelUk).toBe("Реактивний БпЛА");
     expect(zp?.isInboundApproach).toBe(true);
+
+    // Real Black Sea coastal approach & corridor-linked Dnipro south inbound approach NEVER overshoot past target cities!
+    const seaAndDniproMd = [
+      "## 4. THREAT ACTIVITY",
+      "- **15:38 — attack drones (1 tracked)** over Chorne more (Чорне море) — 🏍 Реактивний БпЛА з акваторії Чорного моря, курсом на Одесу/Чорноморськ",
+      "## 6. LAST THREAT MESSAGES",
+      "- **15:50** — Повітряні сили ЗСУ: Дніпро: реактивний БпЛА в напрямку міста з півдня"
+    ].join("\n");
+    const parsedLive2 = parseAlertsInUaSitrep(seaAndDniproMd, new Date("2026-12-13T16:00:00+02:00").getTime());
+    const seaOdesa = parsedLive2.activeThreats.find((t) => t.place.nameUk === "Одеса");
+    expect(seaOdesa).toBeDefined();
+    expect(seaOdesa?.isInboundApproach).toBe(true);
+    expect(seaOdesa?.heading).toBe(0);
+    const seaKin = computeCorridorKinematics({
+      anchorLat: seaOdesa!.place.lat,
+      anchorLon: seaOdesa!.place.lon,
+      publishedAt: new Date("2026-12-13T15:38:00+02:00").getTime(),
+      now: new Date("2026-12-13T15:41:00+02:00").getTime(),
+      headingDeg: seaOdesa!.heading,
+      trackType: "uav",
+      isJet: true,
+      isInboundApproach: true
+    });
+    expect(seaKin.lat).toBeLessThan(seaOdesa!.place.lat); // Approaches Odesa from the Black Sea (south), NEVER overshoots inland!
+
+    const dniproSouth = parsedLive2.airForceMessages.find((m) => m.place.nameUk === "Дніпро");
+    expect(dniproSouth).toBeDefined();
+    expect(dniproSouth?.isInboundApproach).toBe(true);
+    expect(dniproSouth?.heading).toBe(0);
+    const dniproKin10m = computeCorridorKinematics({
+      anchorLat: dniproSouth!.place.lat,
+      anchorLon: dniproSouth!.place.lon,
+      publishedAt: new Date("2026-12-13T15:50:00+02:00").getTime(),
+      now: new Date("2026-12-13T16:00:00+02:00").getTime(),
+      headingDeg: dniproSouth!.heading,
+      trackType: "uav",
+      isJet: true,
+      isInboundApproach: true
+    });
+    expect(dniproKin10m.lat).toBeLessThanOrEqual(dniproSouth!.place.lat); // Approaches Dnipro from south, NEVER overshoots 29 km north!
   });
 });

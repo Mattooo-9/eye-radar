@@ -355,6 +355,10 @@ export class MutableTrackStore {
     return this.tracks.get(id);
   }
 
+  getReceivedAt(id: string): number | undefined {
+    return this.receivedAtById.get(id);
+  }
+
   getAllTracks(): TrackPacket[] {
     if (this.listDirty) {
       this.activeList = Array.from(this.tracks.values());
