@@ -144,9 +144,10 @@ export const useWsRadar = (
           if (unmounted) return;
           const { type, tracks, removedIds, events, expectedSeq, message } = e.data;
           if (type === "TRACKS_UPDATED" && Array.isArray(tracks)) {
-            trackStore.recordDecoded((tracks as TrackPacket[]).length);
-            trackStore.ingestDelta(tracks as TrackPacket[], removedIds || []);
-            throttledSetPackets(tracks as TrackPacket[]);
+            const cleanTracks = filterTruthfulDisplayPackets(tracks as TrackPacket[]);
+            trackStore.recordDecoded(cleanTracks.length);
+            trackStore.replaceSnapshot(cleanTracks);
+            throttledSetPackets(cleanTracks);
           } else if (type === "IMPACTS_UPDATED" && Array.isArray(events)) {
             trackStore.setImpacts(events as ImpactEvent[]);
             setImpacts(events as ImpactEvent[]);
@@ -185,9 +186,9 @@ export const useWsRadar = (
         for (const rid of decoded.removedIds) {
           fallbackTracksMap.current.delete(rid);
         }
-        const activeTracks = Array.from(fallbackTracksMap.current.values());
-        trackStore.recordDecoded(decoded.tracks.length);
-        trackStore.ingestDelta(decoded.tracks, decoded.removedIds);
+        const activeTracks = filterTruthfulDisplayPackets(Array.from(fallbackTracksMap.current.values()));
+        trackStore.recordDecoded(activeTracks.length);
+        trackStore.replaceSnapshot(activeTracks);
         throttledSetPackets(activeTracks);
       } catch (err) {
         console.error("Binary decode error (fallback)", err);
@@ -280,7 +281,8 @@ export const useWsRadar = (
                 t.callsign
               ];
             });
-            trackStore.replaceSnapshot(converted);
+            const cleanConverted = filterTruthfulDisplayPackets(converted);
+            trackStore.replaceSnapshot(cleanConverted);
             for (const t of data.tracks) {
               if (Array.isArray(t.measuredHistory) && t.measuredHistory.length >= 2) {
                 trackStore.seedTrail(
@@ -289,12 +291,12 @@ export const useWsRadar = (
                 );
               }
             }
-            throttledSetPackets(converted, true);
+            throttledSetPackets(cleanConverted, true);
             const nowSave = Date.now();
-            if (nowSave - lastSessionSaveRef.current > 15_000) {
+            if (nowSave - lastSessionSaveRef.current > 15_000 || cleanConverted.length === 0) {
               lastSessionSaveRef.current = nowSave;
               try {
-                sessionStorage.setItem("eye-radar-tracks-v1", JSON.stringify({ ts: nowSave, tracks: converted }));
+                sessionStorage.setItem("eye-radar-tracks-v1", JSON.stringify({ ts: nowSave, tracks: cleanConverted }));
               } catch {}
             }
           }

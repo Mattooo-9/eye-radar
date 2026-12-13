@@ -125,7 +125,8 @@ export const TargetCard = ({
       : "state-unknown";
 
   const meta = getTargetDisplayMeta(type, id, packetModel, packetCallsign);
-  const isSensor = meta.dataCategory === "sensor_observation";
+  const isThermal = type === ("thermal" as any) || id.startsWith("firms-");
+  const isSensor = meta.dataCategory === "sensor_observation" && !isThermal;
   const isUnverified = meta.dataCategory === "unverified_report";
 
   // Strictly separate physically measured sensor telemetry (ADS-B) from district/text OSINT notices
@@ -234,7 +235,9 @@ export const TargetCard = ({
           <div className="live-prov-header">
             <span className="live-prov-dot" />
             <span className="live-prov-title">
-              {isSensor
+              {isThermal
+                ? "СУПУТНИКОВА ТЕРМОТОЧКА NASA FIRMS (VIIRS)"
+                : isSensor
                 ? "ФАКТИЧНЕ ДЖЕРЕЛО ТРАНСПОНДЕРА (ADS-B)"
                 : epistemicState === "unverified"
                 ? "НЕПЕРЕВІРЕНЕ ПОВІДОМЛЕННЯ (ОЧЕВИДЕЦЬ)"
@@ -248,7 +251,9 @@ export const TargetCard = ({
           </div>
           <div className="live-prov-quote">
             {liveDiag?.provenanceStr ||
-              (isSensor
+              (isThermal
+                ? `Супутникова інфрачервона фіксація NASA FIRMS VIIRS · похибка ${formatUncertainty(uncertaintyRadius)}`
+                : isSensor
                 ? `Відкритий ADS-B/MLAT транспондер (${packetCallsign || id})`
                 : `Офіційна тривога району ДСНС/ОВА · сектор: ${nearestLandmark}`)}
           </div>
@@ -269,11 +274,13 @@ export const TargetCard = ({
           <div className="vector-row">
             <div>
               <span className="vector-text">
-                {isSensor
+                {isThermal
+                  ? "Напрямок: Наземна теплова точка (не рухається)"
+                  : isSensor
                   ? headingDesc.forwardSummary
                   : hasKnownHeading
                   ? `Напрямок за зведенням: ${headingDesc.forwardSummary}`
-                  : "Напрямок: Невідомо (офіційна тривога району — курс не вказано)"}
+                  : "Напрямок: Невідомо (курс не вказано у зведенні)"}
               </span>
               {destinationPrediction && (
                 <div className="destination-predicted">
@@ -292,7 +299,9 @@ export const TargetCard = ({
               {measuredSpeedKmh !== null ? `${measuredSpeedKmh} км/год` : "Невідомо"}
             </span>
             <span className="sub-value">
-              {measuredSpeedKmh !== null
+              {isThermal
+                ? "Наземна термоточка"
+                : measuredSpeedKmh !== null
                 ? "Транспондер ADS-B"
                 : isSensor
                 ? "Дані відсутні"
@@ -306,7 +315,9 @@ export const TargetCard = ({
               {altSummary ? `${altSummary.altitudeM} м` : "Невідомо"}
             </span>
             <span className="sub-value">
-              {altSummary
+              {isThermal
+                ? "Поверхня землі (VIIRS)"
+                : altSummary
                 ? `${altSummary.flightLevel} • ${altSummary.bandLabel}`
                 : isSensor
                 ? "Дані відсутні"
@@ -331,7 +342,9 @@ export const TargetCard = ({
             <span className="value">{formatUncertainty(uncertaintyRadius)}</span>
             <span className="sub-value">
               {confidence
-                ? isSensor
+                ? isThermal
+                  ? `Впевненість VIIRS: ${Math.round(confidence * 100)}%`
+                  : isSensor
                   ? `Сенсор ADS-B: ${Math.round(confidence * 100)}%`
                   : `Байєсівська оцінка: ${Math.round(confidence * 100)}%`
                 : "Оцінка джерела"}

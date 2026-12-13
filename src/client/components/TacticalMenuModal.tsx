@@ -565,20 +565,6 @@ export const TacticalMenuModal: React.FC<TacticalMenuModalProps> = ({
                   <span className="switch-knob" />
                 </button>
               </div>
-
-              <div className="tactical-toggle-row">
-                <div>
-                  <div className="toggle-label-main">🔊 Звукові сигнали небезпеки</div>
-                  <div className="toggle-label-sub">Звукове сповіщення при наближенні загрози в радіус 25 км</div>
-                </div>
-                <button
-                  type="button"
-                  className={`toggle-switch ${soundEnabled ? "on" : "off"}`}
-                  onClick={onToggleSound}
-                >
-                  <span className="switch-knob" />
-                </button>
-              </div>
             </div>
           )}
 

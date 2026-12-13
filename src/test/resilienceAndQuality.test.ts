@@ -10,6 +10,8 @@ import {
   validatePublicWarningAuthenticity
 } from "../server/core/dataQualityEngine.js";
 import { parseAlertsInUaSitrep, parseEnglishAirForceDirection } from "../server/sources/alertsSitrepParser.js";
+import { parseAlertsInUaSitrepOblasts } from "../server/sources/alertsInUa.js";
+import { getTargetDisplayMeta } from "../client/lib/targetSpecs.js";
 import {
   decodeBinaryTracks,
   encodeBinaryDelta,
@@ -697,5 +699,29 @@ describe("Syndication De-Inflation, 5-Axis Warning Authenticity, Corridor Contin
     expect(missile).toBeDefined();
     expect(missile?.place.nameUk).not.toBe("Чернігів"); // raion contact stays in Nizhyn raion, not teleported to the oblast capital
     expect(new Set(parsed.activeThreats.map((t) => t.id)).size).toBe(parsed.activeThreats.length);
+  });
+
+  it("extracts active Ukrainian oblasts from alerts.in.ua/llm §3 while excluding Russian cross-border territories and labels NASA FIRMS hotspots honestly", () => {
+    const sitrepSec3 = [
+      "## 3. CURRENT WARNING STATUS",
+      "**Donetska oblast (Донецька область)** — air raid alert in effect since Dec 12, 21:45, ongoing for 16 h 15 min.",
+      "**Zaporizka oblast (Запорізька область)** — air raid alert in effect since 13:10, ongoing for 50 min.",
+      "**m. Kyiv (м. Київ)** — air raid alert in effect since 13:55, ongoing for 5 min.",
+      "**Respublika Adyheia (Республіка Адигея)** — air raid alert in effect since 13:20.",
+      "**Krasnodarskyi krai (Краснодарський край)** — air raid alert in effect since 13:20.",
+      "## 4. THREAT ACTIVITY"
+    ].join("\n");
+
+    const regions = parseAlertsInUaSitrepOblasts(sitrepSec3, Date.now());
+    const names = regions.map((r) => r.name);
+    expect(names).toContain("Донецька область");
+    expect(names).toContain("Запорізька область");
+    expect(names).toContain("м. Київ");
+    expect(names).not.toContain("Республіка Адигея");
+    expect(names).not.toContain("Краснодарський край");
+
+    const thermalMeta = getTargetDisplayMeta("thermal", "firms-viirs-123", "Теплова аномалія NASA FIRMS (VIIRS)", "NASA FIRMS VIIRS");
+    expect(thermalMeta.dataCategoryBadge).toContain("NASA FIRMS");
+    expect(thermalMeta.dataCategoryBadge).not.toContain("ADS-B");
   });
 });

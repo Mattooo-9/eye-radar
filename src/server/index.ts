@@ -1096,12 +1096,23 @@ const server = createServer(async (req, res) => {
     const q = parseWithSchema({ offsetSec: url.searchParams.get("offsetSec") ?? 0 }, ReplayQuerySchema);
     const offsetSec = q.ok ? q.data.offsetSec : 0;
     const targetTs = Date.now() - offsetSec * 1000;
-    const historical = offsetSec >= 30 ? await intelligenceStore.getHistoricalSnapshotNear(targetTs) : null;
+    if (offsetSec >= 30) {
+      const historical = await intelligenceStore.getHistoricalSnapshotNear(targetTs);
+      json(res, 200, {
+        timestamp: targetTs,
+        offsetSec,
+        available: Boolean(historical),
+        source: historical ? "neon_postgres" : "no_snapshot",
+        tracks: historical ?? []
+      });
+      return;
+    }
     json(res, 200, {
       timestamp: targetTs,
-      offsetSec,
-      source: historical ? "neon_postgres" : "live_state",
-      tracks: historical ?? trackManager.snapshot(false)
+      offsetSec: 0,
+      available: true,
+      source: "live_state",
+      tracks: trackManager.snapshot(false)
     });
     return;
   }

@@ -405,7 +405,8 @@ async function main() {
       const trackedLines = rawLines.filter(
         (l) =>
           !/\boblast\b|область/i.test(l.split("—")[1] || "") &&
-          (/\(\d+\s*tracked\)/i.test(l) || /heading|toward|towards|approaching|guided aerial|missile|ballistic|high-speed/i.test(l))
+          !/the\s+threat\s+of\s+using\s+(?:uavs?|attack\s+drones?|guided\s+aerial\s+bombs?|ballistic)/i.test(l) &&
+          (/\(\d+\s*tracked\)/i.test(l) || /heading|toward|towards|approaching|missile|ballistic|high-speed/i.test(l))
       );
       const servedSitrepCount = tracks.filter((t) => String(t.id || "").startsWith("osint-sitrep-")).length;
       liveSitrepParityDetail = `upstreamSec4Lines=${rawLines.length}, upstreamTrackedLines=${trackedLines.length}, servedSitrepTargets=${servedSitrepCount}`;

@@ -107,8 +107,10 @@ export function getTargetDisplayMeta(
   const isLegacyAtChannel = Boolean(packetCallsign && packetCallsign.startsWith("@"));
   const isDistrictAlarm = id.startsWith("osint-dsns-");
   const isPrivateIntel = id.startsWith("priv-");
-  const dataCategoryBadge =
-    dataCategory === "unverified_report"
+  const isThermalHotspot = type === "thermal" || id.startsWith("firms-");
+  const dataCategoryBadge = isThermalHotspot
+    ? "СУПУТНИКОВИЙ СЕНСОР (NASA FIRMS)"
+    : dataCategory === "unverified_report"
       ? "НЕПЕРЕВІРЕНЕ ПОВІДОМЛЕННЯ (ОЧЕВИДЕЦЬ)"
       : dataCategory === "osint_message"
       ? isDistrictAlarm
@@ -121,6 +123,17 @@ export function getTargetDisplayMeta(
       : "РЕАЛЬНИЙ ТРАНСПОНДЕР (ADS-B)";
 
   const cleanModel = (packetModel || "").replace(/\s*\(OSINT\)/gi, "").trim();
+  if (isThermalHotspot) {
+    return {
+      modelName: cleanModel || "Теплова аномалія NASA FIRMS (VIIRS)",
+      categoryLabel: "Супутникова інфрачервона фіксація (наземна)",
+      dataCategory: "sensor_observation",
+      dataCategoryBadge,
+      threatLevel: "LOW",
+      color: "#f97316",
+      safetyNote: "Інфрачервона теплова аномалія супутника NASA VIIRS (пожежа або промислове джерело тепла, не повітряна ціль)."
+    };
+  }
   const isUnconfirmedSiren =
     /повітряна тривога|тип не уточнено|тип не підтверджено/i.test(cleanModel) ||
     (type === "unknown" && isDistrictAlarm);

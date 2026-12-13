@@ -151,11 +151,15 @@ export class IntelligenceStore {
       const compact = realTracks.map((t) => ({
         id: t.id,
         type: t.type,
+        dataCategory: t.dataCategory,
         lat: t.lat,
         lon: t.lon,
         heading: t.heading,
+        measuredHeading: t.measuredHeading,
         speed: t.speed,
         altitude: t.altitude,
+        uncertaintyRadius: t.uncertaintyRadius,
+        threatLevel: t.threatLevel,
         model: t.model,
         callsign: t.callsign,
         confidence: t.confidence,
@@ -182,7 +186,7 @@ export class IntelligenceStore {
          WHERE recorded_at BETWEEN $1 AND $2
          ORDER BY ABS(recorded_at - $3) ASC
          LIMIT 1`,
-        [targetTimestamp - 120_000, targetTimestamp + 120_000, targetTimestamp]
+        [targetTimestamp - 180_000, targetTimestamp + 180_000, targetTimestamp]
       );
       if (res.rows.length > 0 && Array.isArray(res.rows[0].tracks_json)) {
         return res.rows[0].tracks_json;

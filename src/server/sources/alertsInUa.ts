@@ -40,13 +40,55 @@ const STANDING_OCCUPIED_ALERT_KEYS = new Set([
   "м. севастополь"
 ]);
 
+const CANONICAL_UK_OBLAST_TITLES = new Set([
+  ...Object.values(OBLAST_KEY_TO_UK_TITLE).map((v) => v.toLowerCase()),
+  "м. київ",
+  "автономна республіка крим",
+  "севастополь"
+]);
+
 function normalizeAlertKey(name: string): string {
   const clean = name.trim().toLowerCase().replace(/\s+/g, " ");
   if (clean === "м. київ" || clean === "київ" || clean === "місто київ") return "м. київ";
   if (clean === "м. севастополь" || clean === "севастополь") return "севастополь";
   if (clean.startsWith("м. запоріжжя")) return "запорізька область";
   if (clean.startsWith("м. харків")) return "харківська область";
+  if (clean.startsWith("м. миколаїв")) return "миколаївська область";
   return clean;
+}
+
+/**
+ * Extracts active Ukrainian oblast/Kyiv alerts from Section 3 (`## 3. CURRENT WARNING STATUS`)
+ * of the live https://alerts.in.ua/llm civil-defense SITREP. Strictly filters out Russian
+ * cross-border territories (e.g. Rostovska oblast, Krasnodarskyi krai) via the canonical Ukraine whitelist.
+ */
+export function parseAlertsInUaSitrepOblasts(markdown: string, now = Date.now()): AlertRegion[] {
+  if (!markdown || markdown.length < 100) return [];
+  const startIdx = markdown.indexOf("## 3. CURRENT WARNING STATUS");
+  if (startIdx < 0) return [];
+  const after = markdown.slice(startIdx + "## 3. CURRENT WARNING STATUS".length);
+  const nextSec = after.match(/\n## \d+\./);
+  const sec3 = nextSec && typeof nextSec.index === "number" ? after.slice(0, nextSec.index) : after;
+
+  const regions: AlertRegion[] = [];
+  const lineRe = /^\*\*[^*\n]+\(([^)\n]+)\)\*\*\s*—\s*air raid alert in effect/gmi;
+  let m: RegExpExecArray | null;
+  while ((m = lineRe.exec(sec3)) !== null) {
+    const rawUkName = m[1].trim();
+    const key = normalizeAlertKey(rawUkName);
+    if (!CANONICAL_UK_OBLAST_TITLES.has(key)) continue;
+    const canonicalName =
+      Object.values(OBLAST_KEY_TO_UK_TITLE).find((t) => t.toLowerCase() === key) ??
+      (key === "м. київ" ? "м. Київ" : rawUkName);
+    regions.push({
+      id: key,
+      name: canonicalName,
+      active: true,
+      type: canonicalName.includes("область") ? "oblast" : "city",
+      updatedAt: now
+    });
+  }
+  return regions;
 }
 
 /**
@@ -92,9 +134,11 @@ export function filterFreshAlertsComUaStates(
 
 function mergeAlertRegion(target: Map<string, AlertRegion>, incoming: AlertRegion): void {
   const key = normalizeAlertKey(incoming.name);
+  const canonicalOblast = Object.values(OBLAST_KEY_TO_UK_TITLE).find((t) => t.toLowerCase() === key);
+  const preferredName = canonicalOblast ?? incoming.name;
   const existing = target.get(key);
   if (!existing) {
-    target.set(key, { ...incoming, id: key });
+    target.set(key, { ...incoming, id: key, name: preferredName });
     return;
   }
   const earliestStart =
@@ -103,6 +147,7 @@ function mergeAlertRegion(target: Map<string, AlertRegion>, incoming: AlertRegio
       : existing.startedAt ?? incoming.startedAt;
   target.set(key, {
     ...existing,
+    name: canonicalOblast ?? existing.name,
     startedAt: earliestStart,
     changedAt: existing.changedAt || incoming.changedAt,
     updatedAt: Math.max(existing.updatedAt, incoming.updatedAt)
@@ -333,12 +378,13 @@ export class AlertsInUaSource {
             changedAt: reg.lastUpdate || undefined,
             startedAt: parseChangedTimestamp(reg.lastUpdate)
           });
-        } else if (reg.regionType === "District") {
-          // Derive parent oblast for fresh (< 4h) district AIR alerts so partial-oblast sirens stay synchronized
+        } else if (reg.regionType === "District" || reg.regionType === "Community") {
+          // Derive parent oblast for active (< 24h) district/community AIR alerts so long frontline
+          // alerts (e.g. 16h Kramatorsk/Donetsk) and localized yellow drone sirens stay synchronized
           const freshestTs = Math.max(
             ...airAlerts.map((al) => Date.parse(al.lastUpdate || reg.lastUpdate || "") || 0)
           );
-          if (freshestTs > 0 && now - freshestTs <= 4 * 3600 * 1000) {
+          if (freshestTs > 0 && now - freshestTs <= 24 * 3600 * 1000) {
             const place = findCityInText(reg.regionName);
             const parentTitle = place?.oblast ? OBLAST_KEY_TO_UK_TITLE[place.oblast.toLowerCase()] : undefined;
             if (parentTitle) {
@@ -414,7 +460,7 @@ export class AlertsInUaSource {
             const dDis = parseChangedTimestamp(distInfo?.disabled_at);
             if (dEn && dEn > newestEventTs) newestEventTs = dEn;
             if (dDis && dDis > newestEventTs) newestEventTs = dDis;
-            if (distInfo?.enabled && dEn && now - dEn <= 4 * 3600 * 1000 && dEn > freshestDistTs) {
+            if (distInfo?.enabled && dEn && now - dEn <= 24 * 3600 * 1000 && dEn > freshestDistTs) {
               freshestDistTs = dEn;
               freshestDistStr = distInfo.enabled_at || undefined;
             }
@@ -439,10 +485,24 @@ export class AlertsInUaSource {
       return { source: "vadimklimenko", regions };
     };
 
+    const pollAlertsInUaLlm = async (): Promise<MirrorResult> => {
+      const response = await fetch("https://alerts.in.ua/llm", {
+        headers: { "User-Agent": "EyeRadar/2.0 (Civil Airspace Awareness; Non-Telegram)" },
+        signal: AbortSignal.timeout(5500)
+      });
+      if (!response.ok) throw new Error(`alerts.in.ua/llm HTTP ${response.status}`);
+      const md = await response.text();
+      if (!md.includes("CURRENT WARNING STATUS")) {
+        throw new Error("alerts.in.ua/llm missing warning status section");
+      }
+      return { source: "alerts.in.ua", regions: parseAlertsInUaSitrepOblasts(md, now) };
+    };
+
     const mirrorResults = await Promise.allSettled([
       pollUbilling(),
       pollSirenPpUa(),
-      pollVadimKlimenko()
+      pollVadimKlimenko(),
+      pollAlertsInUaLlm()
     ]);
     const succeededSources: string[] = [];
     const fused = new Map<string, AlertRegion>();

@@ -10,6 +10,7 @@ interface LiveTimelineBarProps {
   onSelectTier: (tier: PerformanceTier) => void;
   solarMode?: SolarMode;
   onSelectSolarMode?: (mode: SolarMode) => void;
+  replayStatusText?: string | null;
 }
 
 const TIMELINE_STEPS = [
@@ -38,7 +39,8 @@ export const LiveTimelineBar: React.FC<LiveTimelineBarProps> = ({
   performanceTier,
   onSelectTier,
   solarMode = "auto",
-  onSelectSolarMode
+  onSelectSolarMode,
+  replayStatusText = null
 }) => {
   const triggerHaptic = () => {
     // Haptic feedback disabled per user requirement
@@ -63,7 +65,10 @@ export const LiveTimelineBar: React.FC<LiveTimelineBarProps> = ({
     <div className="live-timeline-container">
       {selectedOffsetSec > 0 && (
         <div className="timeline-historical-banner">
-          <span>⏳ ІСТОРІЯ: -{Math.round(selectedOffsetSec / 60)} ХВ</span>
+          <span>
+            ⏳ ІСТОРІЯ: -{Math.round(selectedOffsetSec / 60)} ХВ
+            {replayStatusText ? ` · ${replayStatusText}` : ""}
+          </span>
           <button
             type="button"
             className="timeline-return-live-btn"

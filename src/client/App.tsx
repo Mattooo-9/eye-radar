@@ -28,7 +28,7 @@ import { LocationSetupModal, type ConfirmedLocation } from "./components/Locatio
 import { isControlledUkraineLocationClient } from "./lib/ukraineBorders";
 import { detectHardwareTier } from "./lib/hardwareBenchmark.js";
 import { trackStore, isCivilAviation } from "./lib/trackStore.js";
-import { isConfirmedAirTargetPacket } from "./lib/uiTruthfulnessGuard.js";
+import { filterTruthfulDisplayPackets, isConfirmedAirTargetPacket } from "./lib/uiTruthfulnessGuard.js";
 
 const getUserId = (): string => {
   const tgUserId = window.Telegram?.WebApp?.initDataUnsafe?.user?.id;
@@ -182,6 +182,8 @@ export const App = () => {
   const [alertsModalOpen, setAlertsModalOpen] = useState(false);
   const [reportOpen, setReportOpen] = useState(false);
   const [timelineOffsetSec, setTimelineOffsetSec] = useState<number>(0);
+  const [replayPackets, setReplayPackets] = useState<TrackPacket[]>([]);
+  const [replayStatusText, setReplayStatusText] = useState<string | null>(null);
   const [performanceTier, setPerformanceTier] = useState<PerformanceTier>(() => detectHardwareTier());
 
   // Load saved performance tier from localStorage if present
@@ -446,6 +448,75 @@ export const App = () => {
     // Target designation and telemetry info must ONLY be displayed when explicitly tapped by the user!
   }, [filteredPackets, location, tacticalFilters]);
 
+  // Real persisted Neon PostgreSQL historical replay when user selects 5/10/30/60m offset (zero synthetic backward extrapolation!)
+  useEffect(() => {
+    if (timelineOffsetSec <= 0) {
+      setReplayPackets([]);
+      setReplayStatusText(null);
+      return;
+    }
+    let cancelled = false;
+    setReplayStatusText("завантаження знімка...");
+    const path = `/api/replay?offsetSec=${timelineOffsetSec}`;
+    fetch(path, { signal: AbortSignal.timeout(8000) })
+      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
+      .catch(() =>
+        fetch(`https://eye-radar.onrender.com${path}`, { signal: AbortSignal.timeout(8000) }).then((r) =>
+          r.ok ? r.json() : null
+        )
+      )
+      .then((data: any) => {
+        if (cancelled) return;
+        if (!data || !data.available || !Array.isArray(data.tracks)) {
+          setReplayPackets([]);
+          setReplayStatusText("знімок за цей час відсутній");
+          return;
+        }
+        const converted: TrackPacket[] = data.tracks.map((t: any) => {
+          const isTextual =
+            t.dataCategory === "osint_message" ||
+            t.dataCategory === "unverified_report" ||
+            String(t.id || "").startsWith("osint-") ||
+            String(t.id || "").startsWith("citizen-");
+          const h = isTextual
+            ? typeof t.measuredHeading === "number" && Number.isFinite(t.measuredHeading)
+              ? t.measuredHeading
+              : typeof t.heading === "number" && t.heading >= 0
+              ? t.heading
+              : -1
+            : t.heading;
+          return [
+            String(t.id),
+            t.type,
+            Number(t.lat),
+            Number(t.lon),
+            typeof h === "number" ? h : -1,
+            typeof t.speed === "number" ? t.speed : 0,
+            typeof t.timestamp === "number" ? t.timestamp : data.timestamp || Date.now(),
+            typeof t.confidence === "number" ? t.confidence : 0.7,
+            typeof t.uncertaintyRadius === "number" ? t.uncertaintyRadius : isTextual ? 4000 : 120,
+            t.threatLevel,
+            t.altitude,
+            t.model,
+            t.callsign
+          ];
+        });
+        const clean = filterTruthfulDisplayPackets(converted).filter(isConfirmedAirTargetPacket);
+        setReplayPackets(clean);
+        setReplayStatusText(clean.length > 0 ? `архів Neon · цілей: ${clean.length}` : "архів Neon · цілей не було");
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setReplayPackets([]);
+        setReplayStatusText("архів тимчасово недоступний");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [timelineOffsetSec]);
+
+  const displayedPackets = timelineOffsetSec > 0 ? replayPackets : filteredPackets;
+
   const targetCounts = useMemo(() => {
     let uav = 0;
     let munition = 0;
@@ -629,12 +700,13 @@ export const App = () => {
         onSelectTier={setPerformanceTier}
         solarMode={solarMode}
         onSelectSolarMode={setSolarMode}
+        replayStatusText={replayStatusText}
       />
 
       {/* 3. Full-screen map (edge to edge, clean, zero watermarks) */}
       <ErrorBoundary>
         <MapView
-          packets={filteredPackets}
+          packets={displayedPackets}
           impacts={impacts}
           mapStyleUrl={mapStyleUrl}
           pmtilesUrl={pmtilesUrl}
@@ -665,13 +737,19 @@ export const App = () => {
           onMapReady={(m) => {
             setMapInstance(m);
             (window as any).__eyeRadarMap = m;
-            setCurrentZoom(m.getZoom());
-            m.on("zoom", () => {
-              setCurrentZoom(m.getZoom());
+            setCurrentZoom(Math.round(m.getZoom() * 2) / 2);
+            m.on("zoomend", () => {
+              setCurrentZoom(Math.round(m.getZoom() * 2) / 2);
             });
           }}
           onPickLocation={handlePickLocation}
           onSelectTarget={(target) => {
+            if (!target) {
+              setSelectedTarget(null);
+              setInspectedTarget(null);
+              setSelectedImpact(null);
+              return;
+            }
             const isSame = selectedTarget && selectedTarget[0] === target[0];
             setSelectedTarget(isSame ? null : target);
             setInspectedTarget(isSame ? null : target);
@@ -696,7 +774,7 @@ export const App = () => {
 
       {/* Live Interactive Threat Feed Dock (Bottom-Left) */}
       <LiveThreatDrawer
-        packets={filteredPackets}
+        packets={displayedPackets}
         location={location}
         activeAlerts={activeAlerts}
         selectedTargetId={selectedTarget?.[0] ?? null}
@@ -787,7 +865,7 @@ export const App = () => {
       {/* 4. Active Target Flyout Card (dynamically updated with live telemetry) */}
       {(() => {
         const liveTarget = inspectedTarget
-          ? filteredPackets.find((p) => p[0] === inspectedTarget[0]) ?? inspectedTarget
+          ? displayedPackets.find((p) => p[0] === inspectedTarget[0]) ?? inspectedTarget
           : null;
         return liveTarget ? (
           <TargetCard
@@ -924,7 +1002,6 @@ export const App = () => {
                           type="button"
                           className={`alert-region-chip ${alertState.status !== "fresh" ? "stale-chip" : ""}`}
                           onClick={() => {
-                            window.Telegram?.WebApp?.HapticFeedback?.impactOccurred?.("light");
                             handleSelectOblastFromAlert(regionName);
                             setAlertsModalOpen(false);
                           }}

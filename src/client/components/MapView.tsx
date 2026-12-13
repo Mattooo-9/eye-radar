@@ -11,6 +11,7 @@ import { getFrontlineGeoJSON, getOccupiedZoneGeoJSON } from "../lib/ukraineBorde
 import type { AlertFeedStatus, FilterState } from "../types";
 import { getTierConfig } from "../lib/hardwareBenchmark.js";
 import { trackStore, isCivilAviation, type ClientUncertaintyEvent } from "../lib/trackStore.js";
+import { isConfirmedAirTargetPacket } from "../lib/uiTruthfulnessGuard.js";
 import { renderTacticalGlyph } from "../lib/tacticalGlyphs.js";
 import { LOCATIONS } from "./CitySelector";
 import { computeAdaptiveMapConfig, ensurePmtilesProtocol, resolveMapStyle } from "../lib/mapStyles";
@@ -1490,6 +1491,9 @@ export const syncUkraineAlerts = (
           id: "ukraine-alerts-fill",
           type: "fill",
           source: "ukraine-oblasts",
+          layout: {
+            visibility: showAlerts ? "visible" : "none"
+          },
           paint: {
             "fill-color": alertColor,
             "fill-opacity": isStale ? 0.08 : 0.11
@@ -1512,6 +1516,9 @@ export const syncUkraineAlerts = (
           id: "ukraine-alerts-glow",
           type: "line",
           source: "ukraine-oblasts",
+          layout: {
+            visibility: showAlerts ? "visible" : "none"
+          },
           paint: {
             "line-color": alertColor,
             "line-width": ["interpolate", ["linear"], ["zoom"], 4, 2.0, 7, 3.0, 10, 4.2],
@@ -1536,6 +1543,9 @@ export const syncUkraineAlerts = (
           id: "ukraine-alerts-border",
           type: "line",
           source: "ukraine-oblasts",
+          layout: {
+            visibility: showAlerts ? "visible" : "none"
+          },
           paint: {
             "line-color": alertColor,
             "line-width": ["interpolate", ["linear"], ["zoom"], 4, 0.75, 7, 1.1, 10, 1.45],
@@ -2313,29 +2323,36 @@ export const MapView = memo(({
       const clickX = e.point.x;
       const clickY = e.point.y;
 
-      // 1. Check if an impact event was clicked
-      if (impactsRef.current && impactsRef.current.length > 0) {
-        let closestImpact: ImpactEvent | null = null;
-        let minImpactDist = 26;
-        for (const imp of impactsRef.current) {
-          const pt = map.project([imp.lon, imp.lat]);
-          const dist = Math.hypot(pt.x - clickX, pt.y - clickY);
-          if (dist < minImpactDist) {
-            minImpactDist = dist;
-            closestImpact = imp;
-          }
-        }
-        if (closestImpact) {
-          onSelectImpactRef.current?.(closestImpact);
+      // 1. Only hit-test the currently inspected impact marker (impacts are never drawn unrequested on the live radar)
+      if (selectedImpactRef.current && selectedImpactRef.current.type === "impact") {
+        const imp = selectedImpactRef.current;
+        const pt = map.project([imp.lon, imp.lat]);
+        if (Math.hypot(pt.x - clickX, pt.y - clickY) < 26) {
+          onSelectImpactRef.current?.(imp);
           return;
         }
       }
 
-      // 2. Check if a target was clicked
+      // 2. Hit-test the exact live/replay rendered airborne targets (syncs with trackStore & active filters)
+      const hitCandidates =
+        (timelineOffsetRef.current || 0) === 0 && trackStore.getTrackCount() > 0
+          ? trackStore.getAllTracks()
+          : packetsRef.current;
+      const activeFilters = filtersRef.current;
       let closestTarget: TrackPacket | null = null;
-      let minTargetDist = 36; // comfortable touch target radius for mobile
-      for (const p of packetsRef.current) {
-        const [id, , lat, lon] = p;
+      let minTargetDist = 42; // comfortable touch target radius for smartphones
+      for (const p of hitCandidates) {
+        if (!isConfirmedAirTargetPacket(p)) continue;
+        const [id, type, lat, lon] = p;
+        const isCivil = isCivilAviation(p);
+        if (isCivil && showAviationRef.current === false) continue;
+        if (activeFilters) {
+          if (type === "uav" && !activeFilters.uav) continue;
+          if (type === "munition" && !activeFilters.munition) continue;
+          if (type === "bomb" && activeFilters.bomb === false) continue;
+          if (type === "fpv" && activeFilters.fpv === false) continue;
+          if (type === "helicopter" && activeFilters.helicopter === false) continue;
+        }
         const interp = targetInterpRef.current[id];
         const checkLat = interp ? interp.lat : lat;
         const checkLon = interp ? interp.lon : lon;
@@ -2351,11 +2368,11 @@ export const MapView = memo(({
         return;
       }
 
-      // 3. Check if a FIRMS hotspot was clicked (only when FIRMS layer is active)
+      // 3. Check if a FIRMS thermal hotspot was clicked (only when FIRMS layer is active)
       if (showFirmsRef.current) {
         const firms = trackStore.getFirmsEvents();
         let closestFirms: ClientUncertaintyEvent | null = null;
-        let minFirmsDist = 24;
+        let minFirmsDist = 26;
         for (const f of firms) {
           const pt = map.project([f.lon, f.lat]);
           const dist = Math.hypot(pt.x - clickX, pt.y - clickY);
@@ -2365,20 +2382,21 @@ export const MapView = memo(({
           }
         }
         if (closestFirms) {
+          const firmsId = closestFirms.id.startsWith("firms-") ? closestFirms.id : `firms-${closestFirms.id}`;
           const firmsPacket: TrackPacket = [
-            closestFirms.id,
+            firmsId,
             "thermal" as any,
             closestFirms.lat,
             closestFirms.lon,
-            0,
+            -1,
             0,
             closestFirms.timestamp,
             closestFirms.confidence,
-            closestFirms.uncertaintyRadius,
+            closestFirms.uncertaintyRadius || 375,
             "low" as any,
-            0,
-            "NASA FIRMS Thermal",
-            "HOTSPOT"
+            undefined,
+            "Теплова аномалія NASA FIRMS (VIIRS)",
+            "NASA FIRMS VIIRS"
           ];
           onSelectTargetRef.current?.(firmsPacket);
           return;
@@ -2481,16 +2499,29 @@ export const MapView = memo(({
           m.setPaintProperty(satLayer, "raster-contrast", targetContrast);
         } catch {}
       }
-      // Normalize symbol layers on external vector styles to prefer Ukrainian names without mixed-language clutter
+      // Normalize name-based symbol layers on external vector styles to prefer Ukrainian names
+      // without clobbering numeric/code layers like OSM house numbers (`ofm-housenumber-labels`) or road shields!
       try {
         const styleLayers = m.getStyle()?.layers;
         if (Array.isArray(styleLayers)) {
           for (const lyr of styleLayers) {
-            if (lyr.type === "symbol" && (lyr.layout as any)?.["text-field"]) {
+            const tf = (lyr.layout as any)?.["text-field"];
+            if (lyr.type !== "symbol" || !tf) continue;
+            const tfStr = typeof tf === "string" ? tf : JSON.stringify(tf);
+            if (
+              lyr.id.includes("housenumber") ||
+              lyr.id.includes("shield") ||
+              tfStr.includes("housenumber") ||
+              tfStr.includes('"ref"') ||
+              tfStr.includes('"ele"')
+            ) {
+              continue;
+            }
+            if (tfStr.includes("name")) {
               m.setLayoutProperty(lyr.id, "text-field", [
                 "coalesce",
                 ["get", "name:uk"],
-                ["get", "name:nonlatin"],
+                ["get", "name:latin"],
                 ["get", "name"]
               ]);
             }
@@ -2502,9 +2533,11 @@ export const MapView = memo(({
     map.on("load", () => {
       resizeCanvasSafe();
       applyImmediateSolarLighting(map);
-      if (performanceTierRef.current !== "LOW") { syncWeatherLayer(map, showWeatherRef.current !== false); }
+      if (showWeatherRef.current === true) {
+        void syncWeatherLayer(map, true, performanceTierRef.current === "LOW");
+      }
       syncUkraineBorders(map, showFrontlineRef.current !== false);
-      syncUkraineAlerts(map, activeAlertsRef.current, showAlertsRef.current !== false, alertStatusRef.current !== "fresh");
+      syncUkraineAlerts(map, activeAlertsRef.current, showAlertsRef.current === true, alertStatusRef.current !== "fresh");
       const scaleControl = new maplibregl.ScaleControl({ maxWidth: 110, unit: "metric" });
       map.addControl(scaleControl, "bottom-right");
       triggerInstantRedraw();
@@ -2512,16 +2545,16 @@ export const MapView = memo(({
     map.on("style.load", () => {
       applyImmediateSolarLighting(map);
       syncUkraineBorders(map, showFrontlineRef.current !== false);
-      syncUkraineAlerts(map, activeAlertsRef.current, showAlertsRef.current !== false, alertStatusRef.current !== "fresh");
-      if (performanceTierRef.current !== "LOW" && showWeatherRef.current !== false) {
-        void syncWeatherLayer(map, true);
+      syncUkraineAlerts(map, activeAlertsRef.current, showAlertsRef.current === true, alertStatusRef.current !== "fresh");
+      if (showWeatherRef.current === true) {
+        void syncWeatherLayer(map, true, performanceTierRef.current === "LOW");
       }
       triggerInstantRedraw();
     });
     map.on("idle", () => {
       if (!map.getLayer("ukraine-alerts-fill") || !map.getLayer("frontline-dash")) {
         syncUkraineBorders(map, showFrontlineRef.current !== false);
-        syncUkraineAlerts(map, activeAlertsRef.current, showAlertsRef.current !== false, alertStatusRef.current !== "fresh");
+        syncUkraineAlerts(map, activeAlertsRef.current, showAlertsRef.current === true, alertStatusRef.current !== "fresh");
       }
     });
     map.on("resize", () => {
@@ -2608,7 +2641,7 @@ export const MapView = memo(({
       map.setStyle(resolved.style);
       map.once("styledata", () => {
         syncUkraineBorders(map, showFrontlineRef.current !== false);
-        syncUkraineAlerts(map, activeAlertsRef.current, showAlertsRef.current !== false, alertStatusRef.current !== "fresh");
+        syncUkraineAlerts(map, activeAlertsRef.current, showAlertsRef.current === true, alertStatusRef.current !== "fresh");
         void syncWeatherLayer(map, Boolean(showWeatherRef.current), performanceTierRef.current === "LOW");
       });
     }
@@ -2665,7 +2698,7 @@ export const MapView = memo(({
     if (renderRef.current) {
       renderRef.current();
     }
-  }, [packets, filters, impacts, showFirms, showAviation, showAlerts, showUncertainty, selectedImpact, selectedTarget, solarMode, timelineOffsetSec]);
+  }, [packets, filters, impacts, showFirms, showAviation, showAlerts, showUncertainty, selectedImpact, selectedTarget, solarMode, visionMode, timelineOffsetSec]);
 
   // 6. Synchronized Canvas overlay render loop (locked 1:1 with MapLibre camera, event-driven with idle sleep)
   useEffect(() => {
@@ -2747,71 +2780,74 @@ export const MapView = memo(({
         const currentFilters = filtersRef.current;
         const currentSelected = selectedTargetRef.current;
 
-        // B. Dynamic Planetary & Local Solar Illumination (skipped on LOW-tier old smartphones to save full-screen alpha fill-rate!)
-        if (showDayNightRef.current !== false && !isLowTierFast && visionModeRef.current === "satellite") {
+        // B. Dynamic Planetary & Local Solar Illumination
+        // Physical raster tile brightness updates on ALL tiers (0 FPS cost), while full-screen Canvas2D gradient washes are skipped on LOW-tier smartphones!
+        if (showDayNightRef.current !== false && visionModeRef.current === "satellite") {
           const center = map.getCenter();
           const effectiveDate = new Date(now - (timelineOffsetRef.current || 0) * 1000);
           const localSun = getLocalSolarStatus(center.lat, center.lng, effectiveDate);
           const mode = solarModeRef.current || "auto";
           const elev = mode === "day" ? 25 : mode === "night" ? -18 : localSun.elevationDeg;
 
-          ctx.save();
-          // Draw curved astronomical solar terminator line across overview zoom only (cached every 30s to eliminate 10,800 projections/sec!)
-          if (mode === "auto" && zoom <= 8.0) {
-            if (now - lastTerminatorCalcRef.current > 30_000 || cachedTerminatorRef.current.length === 0) {
-              lastTerminatorCalcRef.current = now;
-              cachedTerminatorRef.current = getTerminatorCoordinates(effectiveDate);
-            }
-            const termCoords = cachedTerminatorRef.current;
-            if (termCoords.length > 2) {
-              ctx.beginPath();
-              let started = false;
-              for (const [tLon, tLat] of termCoords) {
-                const pt = map.project([tLon, tLat]);
-                if (!started) {
-                  ctx.moveTo(pt.x, pt.y);
-                  started = true;
-                } else {
-                  ctx.lineTo(pt.x, pt.y);
-                }
+          if (!isLowTierFast) {
+            ctx.save();
+            // Draw curved astronomical solar terminator line across overview zoom only (cached every 30s to eliminate 10,800 projections/sec!)
+            if (mode === "auto" && zoom <= 8.0) {
+              if (now - lastTerminatorCalcRef.current > 30_000 || cachedTerminatorRef.current.length === 0) {
+                lastTerminatorCalcRef.current = now;
+                cachedTerminatorRef.current = getTerminatorCoordinates(effectiveDate);
               }
-              ctx.strokeStyle = "rgba(251, 191, 36, 0.35)";
-              ctx.lineWidth = 1.5;
-              ctx.setLineDash([6, 4]);
-              ctx.stroke();
-              ctx.setLineDash([]);
+              const termCoords = cachedTerminatorRef.current;
+              if (termCoords.length > 2) {
+                ctx.beginPath();
+                let started = false;
+                for (const [tLon, tLat] of termCoords) {
+                  const pt = map.project([tLon, tLat]);
+                  if (!started) {
+                    ctx.moveTo(pt.x, pt.y);
+                    started = true;
+                  } else {
+                    ctx.lineTo(pt.x, pt.y);
+                  }
+                }
+                ctx.strokeStyle = "rgba(251, 191, 36, 0.35)";
+                ctx.lineWidth = 1.5;
+                ctx.setLineDash([6, 4]);
+                ctx.stroke();
+                ctx.setLineDash([]);
+              }
             }
-          }
 
-          if (elev < 0) {
-            // Sun is below horizon: astronomical / nautical night
-            const nightFactor = Math.min(1, Math.max(0, -elev / 10));
-            const baseAlpha = 0.36 * nightFactor;
+            if (elev < 0) {
+              // Sun is below horizon: astronomical / nautical night
+              const nightFactor = Math.min(1, Math.max(0, -elev / 10));
+              const baseAlpha = 0.36 * nightFactor;
 
-            // Deep nocturnal atmosphere wash across the Earth (realistic satellite night view)
-            const nightGrad = ctx.createLinearGradient(0, 0, 0, height);
-            nightGrad.addColorStop(0, `rgba(4, 9, 24, ${Math.min(0.55, baseAlpha + 0.10)})`);
-            nightGrad.addColorStop(0.5, `rgba(3, 8, 22, ${baseAlpha})`);
-            nightGrad.addColorStop(1, `rgba(2, 6, 20, ${Math.min(0.55, baseAlpha + 0.08)})`);
-            ctx.fillStyle = nightGrad;
-            ctx.fillRect(0, 0, width, height);
+              // Deep nocturnal atmosphere wash across the Earth (realistic satellite night view)
+              const nightGrad = ctx.createLinearGradient(0, 0, 0, height);
+              nightGrad.addColorStop(0, `rgba(4, 9, 24, ${Math.min(0.55, baseAlpha + 0.10)})`);
+              nightGrad.addColorStop(0.5, `rgba(3, 8, 22, ${baseAlpha})`);
+              nightGrad.addColorStop(1, `rgba(2, 6, 20, ${Math.min(0.55, baseAlpha + 0.08)})`);
+              ctx.fillStyle = nightGrad;
+              ctx.fillRect(0, 0, width, height);
 
-            // Twilight golden/amber glow along the horizon if dusk/dawn (-12 < elev < 0)
-            if (elev > -12) {
-              const twilightFactor = 1 - -elev / 12;
-              const twiGrad = ctx.createLinearGradient(0, height * 0.65, 0, height);
-              twiGrad.addColorStop(0, "rgba(217, 119, 6, 0)");
-              twiGrad.addColorStop(1, `rgba(217, 119, 6, ${0.22 * twilightFactor})`);
-              ctx.fillStyle = twiGrad;
-              ctx.fillRect(0, height * 0.65, width, height * 0.35);
+              // Twilight golden/amber glow along the horizon if dusk/dawn (-12 < elev < 0)
+              if (elev > -12) {
+                const twilightFactor = 1 - -elev / 12;
+                const twiGrad = ctx.createLinearGradient(0, height * 0.65, 0, height);
+                twiGrad.addColorStop(0, "rgba(217, 119, 6, 0)");
+                twiGrad.addColorStop(1, `rgba(217, 119, 6, ${0.22 * twilightFactor})`);
+                ctx.fillStyle = twiGrad;
+                ctx.fillRect(0, height * 0.65, width, height * 0.35);
+              }
+            } else if (elev < 10) {
+              // Golden hour warm sunlight tint
+              const goldenFactor = (10 - elev) / 10;
+              ctx.fillStyle = `rgba(245, 158, 11, ${goldenFactor * 0.09})`;
+              ctx.fillRect(0, 0, width, height);
             }
-          } else if (elev < 10) {
-            // Golden hour warm sunlight tint
-            const goldenFactor = (10 - elev) / 10;
-            ctx.fillStyle = `rgba(245, 158, 11, ${goldenFactor * 0.09})`;
-            ctx.fillRect(0, 0, width, height);
+            ctx.restore();
           }
-          ctx.restore();
 
           // Physical MapLibre satellite tile brightness synchronization (instant on mode change, 2s throttle otherwise)
           if (now - lastBrightnessCheckRef.current > 2000 || lastAppliedBrightnessRef.current < 0) {
@@ -2882,7 +2918,7 @@ export const MapView = memo(({
         try {
           const bounds = map.getBounds();
           const pad = 0.8; // ~80 km geo padding
-          if (zoom < 7.0 || (bounds.getEast() - bounds.getWest()) > 15) {
+          if (offsetSec > 0 || zoom < 7.0 || (bounds.getEast() - bounds.getWest()) > 15) {
             visiblePackets = currentPackets;
           } else {
             visiblePackets = trackStore.searchViewport(
@@ -2939,6 +2975,9 @@ export const MapView = memo(({
         }
 
         for (const packet of visiblePackets) {
+          if (!isConfirmedAirTargetPacket(packet)) {
+            continue;
+          }
           const [id, type, lat, lon, heading, speed, timestamp, confidence, uncertaintyRadius, , altitude, packetModel] = packet;
 
           const isCivil = isCivilAviation(packet);
@@ -2982,12 +3021,10 @@ export const MapView = memo(({
           let curLon = lon;
           let curHeading = effectiveHeading;
 
-          if (offsetSec > 0 && speed > 2 && hasKnownHeading) {
-            const backH = (effectiveHeading + 180) % 360;
-            const hRad = (backH * Math.PI) / 180;
-            const dist = speed * offsetSec;
-            curLat = lat + (dist * Math.cos(hRad)) / 111139;
-            curLon = lon + (dist * Math.sin(hRad)) / (111139 * Math.cos((lat * Math.PI) / 180));
+          if (offsetSec > 0) {
+            // Historical Neon PostgreSQL replay: render exact recorded coordinates directly (zero synthetic backward extrapolation!)
+            curLat = lat;
+            curLon = lon;
             curHeading = effectiveHeading;
           } else {
             // Live 60/120 FPS Aerodynamic Kinematic Propagation in Geographic Coordinates
