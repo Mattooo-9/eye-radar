@@ -15,6 +15,7 @@ import { isConfirmedAirTargetPacket } from "../lib/uiTruthfulnessGuard.js";
 import { renderTacticalGlyph } from "../lib/tacticalGlyphs.js";
 import { LOCATIONS } from "./CitySelector";
 import { computeAdaptiveMapConfig, ensurePmtilesProtocol, resolveMapStyle } from "../lib/mapStyles";
+import { ensureEsriHdProtocol } from "../lib/esriHdProtocol";
 import { fetchWithTimeout } from "../lib/compatFetch";
 
 export type VisionMode = "satellite" | "nvg" | "flir" | "tactical";
@@ -2459,6 +2460,7 @@ export const MapView = memo(({
     }
 
     ensurePmtilesProtocol(maplibregl);
+    ensureEsriHdProtocol(maplibregl);
 
     const resolvedInitial = resolveMapStyle({
       visionMode,
@@ -2740,6 +2742,19 @@ export const MapView = memo(({
               tfStr.includes('"ele"')
             ) {
               continue;
+            }
+            if (!lyr.id.startsWith("ofm-")) {
+              try {
+                m.setPaintProperty(lyr.id, "text-opacity", [
+                  "interpolate",
+                  ["linear"],
+                  ["zoom"],
+                  16.0,
+                  1.0,
+                  17.0,
+                  0.0
+                ]);
+              } catch {}
             }
             if (tfStr.includes("name")) {
               m.setLayoutProperty(lyr.id, "text-field", [

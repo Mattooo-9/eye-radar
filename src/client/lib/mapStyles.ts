@@ -11,7 +11,7 @@ export const PROTOMAPS_SPRITE_DARK_URL =
 export const LOCAL_PMTILES_PATH = "/tiles/ukraine-overview.pmtiles";
 
 const ESRI_WORLD_IMAGERY_TILES = [
-  "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}"
+  "esri-hd://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}"
 ];
 
 let protocolRegistered = false;
@@ -173,9 +173,9 @@ export function buildRealisticSatelliteStyle(options: {
         "raster-opacity": 1.0,
         "raster-fade-duration": 150,
         "raster-resampling": "linear",
-        "raster-brightness-max": 0.96,
-        "raster-saturation": -0.02,
-        "raster-contrast": 0.12
+        "raster-brightness-max": 0.98,
+        "raster-saturation": 0.04,
+        "raster-contrast": 0.16
       }
     },
     // Crisp GPU administrative borders (country / oblast / rayon)
@@ -212,11 +212,11 @@ export function buildRealisticSatelliteStyle(options: {
       paint: {
         "line-color": "rgba(186, 230, 253, 0.58)",
         "line-width": ["interpolate", ["linear"], ["zoom"], 13.5, 0.55, 17, 1.35],
-        "line-opacity": ["interpolate", ["linear"], ["zoom"], 13.5, 0.0, 14.3, 0.65, 17, 0.85]
+        "line-opacity": ["interpolate", ["linear"], ["zoom"], 13.5, 0.0, 14.3, 0.55, 16.8, 0.72, 18.2, 0.0]
       }
     });
 
-    // Minor streets & urban grid (z12-z19) with smooth LOD fade
+    // Minor streets & urban grid (z12-z19, faded out cleanly at max zoom z18+)
     layers.push({
       id: "ofm-roads-minor",
       type: "line",
@@ -231,7 +231,7 @@ export function buildRealisticSatelliteStyle(options: {
       paint: {
         "line-color": "rgba(226, 232, 240, 0.62)",
         "line-width": ["interpolate", ["exponential", 1.5], ["zoom"], 12, 0.7, 15, 2.0, 18, 4.4],
-        "line-opacity": ["interpolate", ["linear"], ["zoom"], 12, 0.0, 13, 0.55, 16, 0.80]
+        "line-opacity": ["interpolate", ["linear"], ["zoom"], 12, 0.0, 13, 0.50, 16.5, 0.70, 18.0, 0.0]
       }
     });
   }
@@ -259,11 +259,11 @@ export function buildRealisticSatelliteStyle(options: {
         "rgba(241, 245, 249, 0.70)"
       ],
       "line-width": ["interpolate", ["exponential", 1.5], ["zoom"], 8, 0.8, 12, 2.0, 16, 4.4, 19, 7.5],
-      "line-opacity": ["interpolate", ["linear"], ["zoom"], 8, 0.0, 9.5, 0.60, 14, 0.82]
+      "line-opacity": ["interpolate", ["linear"], ["zoom"], 8, 0.0, 9.5, 0.60, 16.5, 0.76, 18.2, 0.0]
     }
   });
 
-  // Curved vector street names (z13-z19)
+  // Curved vector street names (z13-z17, completely hidden at max zoom)
   if (!isLow) {
     layers.push({
       id: "ofm-street-labels",
@@ -282,11 +282,12 @@ export function buildRealisticSatelliteStyle(options: {
       paint: {
         "text-color": "#ffffff",
         "text-halo-color": "rgba(2, 6, 23, 0.96)",
-        "text-halo-width": 2.0
+        "text-halo-width": 2.0,
+        "text-opacity": ["interpolate", ["linear"], ["zoom"], 16.0, 1.0, 17.0, 0.0]
       }
     });
 
-    // Real OSM house numbers at detailed street zoom (z15-z19)
+    // Real OSM house numbers at detailed street zoom (z15-z17.2, hidden cleanly at max zoom)
     layers.push({
       id: "ofm-housenumber-labels",
       type: "symbol",
@@ -303,12 +304,13 @@ export function buildRealisticSatelliteStyle(options: {
       paint: {
         "text-color": "rgba(241, 245, 249, 0.94)",
         "text-halo-color": "rgba(2, 6, 23, 0.95)",
-        "text-halo-width": 1.5
+        "text-halo-width": 1.5,
+        "text-opacity": ["interpolate", ["linear"], ["zoom"], 16.4, 0.95, 17.2, 0.0]
       }
     });
   }
 
-  // Razor-sharp Ukrainian vector place labels (cities, towns, villages, districts) z6-z19
+  // Razor-sharp Ukrainian vector place labels (cities, towns, villages, districts) z6-z16.8 (hidden at max zoom)
   layers.push(
     {
       id: "ofm-places-label",
@@ -346,7 +348,8 @@ export function buildRealisticSatelliteStyle(options: {
         ],
         "text-halo-color": "rgba(2, 6, 23, 0.94)",
         "text-halo-width": 1.8,
-        "text-halo-blur": 0.4
+        "text-halo-blur": 0.4,
+        "text-opacity": ["interpolate", ["linear"], ["zoom"], 15.8, 1.0, 16.8, 0.0]
       }
     },
     ...overviewVectorLayers
