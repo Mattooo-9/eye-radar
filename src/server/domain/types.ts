@@ -243,6 +243,7 @@ export interface AlertRegion {
   startedAt?: number;
   alertLevel?: "red" | "yellow";
   threatKind?: "missile" | "drone" | "artillery" | "air_raid";
+  activeDistricts?: string[];
 }
 
 export interface UserAlertPreference {

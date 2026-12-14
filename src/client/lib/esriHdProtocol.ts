@@ -46,8 +46,7 @@ export function parseEsriHdTileUrl(
 }
 
 export function getTargetSharpenSize(): number {
-  const dpr = typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1;
-  return dpr >= 1.5 ? 512 : 256;
+  return 256;
 }
 
 /**
@@ -123,7 +122,8 @@ function cacheParentBuffer(key: string, buf: ArrayBuffer): void {
 
 async function fetchOrReuseRealTileBuffer(
   cacheKey: string,
-  url: string
+  url: string,
+  cacheInMemory = true
 ): Promise<ArrayBuffer | null> {
   if (knownPlaceholderKeys.has(cacheKey)) {
     return null;
@@ -148,7 +148,9 @@ async function fetchOrReuseRealTileBuffer(
         recordPlaceholderKey(cacheKey);
         return null;
       }
-      cacheParentBuffer(cacheKey, buf);
+      if (cacheInMemory) {
+        cacheParentBuffer(cacheKey, buf);
+      }
       return buf;
     } catch {
       return null;
@@ -163,12 +165,12 @@ async function fetchOrReuseRealTileBuffer(
 
 async function encodeCanvasToJpegBuffer(canvas: OffscreenCanvas | HTMLCanvasElement): Promise<ArrayBuffer | null> {
   if (typeof OffscreenCanvas !== "undefined" && canvas instanceof OffscreenCanvas) {
-    const blob = await canvas.convertToBlob({ type: "image/jpeg", quality: 0.91 });
+    const blob = await canvas.convertToBlob({ type: "image/jpeg", quality: 0.86 });
     return await blob.arrayBuffer();
   }
   if (typeof HTMLCanvasElement !== "undefined" && canvas instanceof HTMLCanvasElement) {
     const blob = await new Promise<Blob | null>((resolve) =>
-      canvas.toBlob((b) => resolve(b), "image/jpeg", 0.91)
+      canvas.toBlob((b) => resolve(b), "image/jpeg", 0.86)
     );
     return blob ? await blob.arrayBuffer() : null;
   }
@@ -240,15 +242,12 @@ export async function resolveEsriHdTile(
   const outSize = getTargetSharpenSize();
 
   if (!knownPlaceholderKeys.has(primaryKey)) {
-    const primaryBuf = await fetchOrReuseRealTileBuffer(primaryKey, primaryUrl);
+    const primaryBuf = await fetchOrReuseRealTileBuffer(primaryKey, primaryUrl, z >= 13 && z <= 18);
     if (signal?.aborted) {
       return { data: new ArrayBuffer(0) };
     }
     if (primaryBuf) {
-      if (z >= 17) {
-        const sharpened = await cropAndSharpenTile(primaryBuf, 0, 0, 256, 256, 0.25, outSize);
-        if (sharpened) return { data: sharpened };
-      }
+      // Return native Esri imagery directly with zero CPU re-encoding lag
       return { data: primaryBuf };
     }
   }

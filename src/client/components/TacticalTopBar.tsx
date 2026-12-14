@@ -14,6 +14,7 @@ interface TacticalTopBarProps {
   onOpenMenu: () => void;
   onOpenReport: () => void;
   onOpenAlerts: () => void;
+  onOpenSupport?: () => void;
 }
 
 const formatShortTime = (ts: number | null | undefined): string => {
@@ -36,7 +37,8 @@ export const TacticalTopBar: React.FC<TacticalTopBarProps> = ({
   connectionState = "open",
   onOpenMenu,
   onOpenReport,
-  onOpenAlerts
+  onOpenAlerts,
+  onOpenSupport
 }) => {
   const isLiveWs = connectionState === "open";
   const timeLabel = formatShortTime(alertsUpdatedAt);
@@ -106,6 +108,18 @@ export const TacticalTopBar: React.FC<TacticalTopBarProps> = ({
       </div>
 
       <div className="top-bar-right">
+        {onOpenSupport && (
+          <button
+            type="button"
+            className="top-bar-support-btn"
+            onClick={onOpenSupport}
+            title="Підтримати розробників EYE RADAR (Telegram Stars)"
+          >
+            <span aria-hidden="true">⭐</span>
+            <span className="support-btn-text">Підтримати</span>
+          </button>
+        )}
+
         <button
           type="button"
           className="top-bar-report-btn"

@@ -333,7 +333,7 @@ export const TacticalMenuModal: React.FC<TacticalMenuModalProps> = ({
             className={`tactical-nav-item ${activeTab === "intel" ? "active" : ""}`}
             onClick={() => setActiveTab("intel")}
           >
-            Інтел
+            Джерела
           </button>
         </div>
 
@@ -440,13 +440,13 @@ export const TacticalMenuModal: React.FC<TacticalMenuModalProps> = ({
                     <div className="tactical-legend-row">
                       <span className="tactical-legend-swatch swatch-missile" aria-hidden="true" />
                       <span>
-                        <strong>Червоний (#ff1e56)</strong> — ракетна небезпека (регіональне попередження, координати не підтверджено)
+                        <strong>Червоний (#ef4444)</strong> — ракетна небезпека (регіон / непідтверджені координати)
                       </span>
                     </div>
                     <div className="tactical-legend-row">
                       <span className="tactical-legend-swatch swatch-alert" aria-hidden="true" />
                       <span>
-                        <strong>Помаранчевий (#f59e0b)</strong> — повітряна тривога або загроза БпЛА
+                        <strong>Жовтий (#facc15)</strong> — загроза БпЛА або повітряна тривога в області / районі
                       </span>
                     </div>
                   </div>
@@ -1052,6 +1052,21 @@ export const TacticalMenuModal: React.FC<TacticalMenuModalProps> = ({
             </div>
           )}
         </div>
+
+        {onOpenSupport && (
+          <div className="tactical-menu-footer">
+            <button
+              type="button"
+              className="support-dev-btn support-dev-btn-wide"
+              onClick={() => {
+                onClose();
+                onOpenSupport();
+              }}
+            >
+              ⭐ Підтримати розробників EYE RADAR
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );

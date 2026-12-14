@@ -179,6 +179,9 @@ export function mergeAlertRegion(target: Map<string, AlertRegion>, incoming: Ale
     : incomingRank >= existingRank
       ? incoming.threatKind ?? existing.threatKind
       : existing.threatKind ?? incoming.threatKind;
+  const mergedDistricts = Array.from(
+    new Set([...(existing.activeDistricts ?? []), ...(incoming.activeDistricts ?? [])])
+  );
   target.set(key, {
     ...existing,
     name: canonicalOblast ?? existing.name,
@@ -186,7 +189,8 @@ export function mergeAlertRegion(target: Map<string, AlertRegion>, incoming: Ale
     changedAt: existing.changedAt || incoming.changedAt,
     updatedAt: Math.max(existing.updatedAt, incoming.updatedAt),
     alertLevel: mergedAlertLevel,
-    threatKind: mergedThreatKind
+    threatKind: mergedThreatKind,
+    ...(mergedDistricts.length > 0 ? { activeDistricts: mergedDistricts } : {})
   });
 }
 
@@ -495,6 +499,25 @@ export class AlertsInUaSource {
         if (stateStartedAt && stateStartedAt > newestEventTs) newestEventTs = stateStartedAt;
         if (stateDisabledAt && stateDisabledAt > newestEventTs) newestEventTs = stateDisabledAt;
 
+        const activeDistricts: string[] = [];
+        let freshestDistTs = 0;
+        let freshestDistStr: string | undefined;
+        if (stateInfo.districts && typeof stateInfo.districts === "object") {
+          for (const [distName, distInfo] of Object.entries(stateInfo.districts)) {
+            const dEn = parseChangedTimestamp(distInfo?.enabled_at);
+            const dDis = parseChangedTimestamp(distInfo?.disabled_at);
+            if (dEn && dEn > newestEventTs) newestEventTs = dEn;
+            if (dDis && dDis > newestEventTs) newestEventTs = dDis;
+            if (distInfo?.enabled && dEn && now - dEn <= 24 * 3600 * 1000) {
+              activeDistricts.push(distName);
+              if (dEn > freshestDistTs) {
+                freshestDistTs = dEn;
+                freshestDistStr = distInfo.enabled_at || undefined;
+              }
+            }
+          }
+        }
+
         if (stateInfo.enabled) {
           if (STANDING_OCCUPIED_ALERT_KEYS.has(stateKey) || (stateStartedAt && now - stateStartedAt <= 24 * 3600 * 1000)) {
             regions.push({
@@ -504,33 +527,21 @@ export class AlertsInUaSource {
               type: stateName.includes("область") ? "oblast" : "city",
               updatedAt: now,
               changedAt: stateInfo.enabled_at || undefined,
-              startedAt: stateStartedAt
+              startedAt: stateStartedAt,
+              ...(activeDistricts.length > 0 ? { activeDistricts } : {})
             });
           }
-        } else if (stateInfo.districts && typeof stateInfo.districts === "object") {
-          let freshestDistTs = 0;
-          let freshestDistStr: string | undefined;
-          for (const distInfo of Object.values(stateInfo.districts)) {
-            const dEn = parseChangedTimestamp(distInfo?.enabled_at);
-            const dDis = parseChangedTimestamp(distInfo?.disabled_at);
-            if (dEn && dEn > newestEventTs) newestEventTs = dEn;
-            if (dDis && dDis > newestEventTs) newestEventTs = dDis;
-            if (distInfo?.enabled && dEn && now - dEn <= 24 * 3600 * 1000 && dEn > freshestDistTs) {
-              freshestDistTs = dEn;
-              freshestDistStr = distInfo.enabled_at || undefined;
-            }
-          }
-          if (freshestDistTs > 0) {
-            regions.push({
-              id: stateKey,
-              name: stateName,
-              active: true,
-              type: stateName.includes("область") ? "oblast" : "city",
-              updatedAt: now,
-              changedAt: freshestDistStr,
-              startedAt: freshestDistTs
-            });
-          }
+        } else if (freshestDistTs > 0) {
+          regions.push({
+            id: stateKey,
+            name: stateName,
+            active: true,
+            type: stateName.includes("область") ? "oblast" : "city",
+            updatedAt: now,
+            changedAt: freshestDistStr,
+            startedAt: freshestDistTs,
+            ...(activeDistricts.length > 0 ? { activeDistricts } : {})
+          });
         }
       }
 

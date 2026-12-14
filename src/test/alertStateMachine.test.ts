@@ -129,4 +129,34 @@ describe("Alert State Machine (NEW -> APPROACHING -> CRITICAL -> PASSED/CLEARED)
     const res3 = sm.evaluateTrack(userPref, track, t0 + 65_000);
     expect(res3.shouldNotify).toBe(false);
   });
+
+  it("uses wider protection envelope for high-speed missiles (APPROACHING at 50km, CRITICAL at 12km)", () => {
+    const t0 = 1700000000000;
+    const missileApproaching: TrackState = {
+      id: "munition-kh101-test",
+      type: "munition",
+      lat: 50.45 + 50 / 111,
+      lon: 30.52,
+      heading: 180,
+      speed: 240,
+      timestamp: t0,
+      confidence: 0.9,
+      threatLevel: "critical",
+      model: "Крилата ракета Х-101",
+      sources: new Set(["osint"])
+    };
+
+    const resAppr = sm.evaluateTrack(userPref, missileApproaching, t0);
+    expect(resAppr.state).toBe("APPROACHING");
+    expect(resAppr.shouldNotify).toBe(true);
+
+    const t1 = t0 + COOLDOWN_PER_TRACK_MS + 5_000;
+    const resCrit = sm.evaluateTrack(
+      userPref,
+      { ...missileApproaching, lat: 50.45 + 12 / 111, timestamp: t1 },
+      t1
+    );
+    expect(resCrit.state).toBe("CRITICAL");
+    expect(resCrit.shouldNotify).toBe(true);
+  });
 });

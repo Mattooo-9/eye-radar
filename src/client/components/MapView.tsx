@@ -1536,10 +1536,10 @@ export const syncUkraineAlerts = (
         ? ["in", ["get", "shapeISO"], ["literal", missileIsos]]
         : ["==", ["get", "shapeISO"], "___NONE___"];
 
-    const standardColor = "#f59e0b";
-    const missileColor = isStale ? "#f59e0b" : "#ff1e56";
+    const standardColor = "#facc15";
+    const missileColor = isStale ? "#facc15" : "#ef4444";
 
-    // 3. Standard / Drone regional alert shading (amber)
+    // 3. Standard / Drone regional alert shading (vivid yellow)
     if (!map.getLayer("ukraine-alerts-fill")) {
       map.addLayer(
         {
@@ -1551,7 +1551,7 @@ export const syncUkraineAlerts = (
           },
           paint: {
             "fill-color": standardColor,
-            "fill-opacity": isStale ? 0.07 : 0.10
+            "fill-opacity": isStale ? 0.10 : 0.20
           },
           filter: alertFilter
         },
@@ -1560,11 +1560,11 @@ export const syncUkraineAlerts = (
     } else {
       map.setFilter("ukraine-alerts-fill", alertFilter);
       map.setPaintProperty("ukraine-alerts-fill", "fill-color", standardColor);
-      map.setPaintProperty("ukraine-alerts-fill", "fill-opacity", isStale ? 0.07 : 0.10);
+      map.setPaintProperty("ukraine-alerts-fill", "fill-opacity", isStale ? 0.10 : 0.20);
       map.setLayoutProperty("ukraine-alerts-fill", "visibility", showAlerts ? "visible" : "none");
     }
 
-    // 4. Soft ambient perimeter glow for standard alerts
+    // 4. Soft ambient perimeter glow for standard / drone alerts
     if (!map.getLayer("ukraine-alerts-glow")) {
       map.addLayer(
         {
@@ -1576,9 +1576,9 @@ export const syncUkraineAlerts = (
           },
           paint: {
             "line-color": standardColor,
-            "line-width": ["interpolate", ["linear"], ["zoom"], 4, 2.0, 7, 3.0, 10, 4.2],
+            "line-width": ["interpolate", ["linear"], ["zoom"], 4, 2.2, 7, 3.2, 10, 4.4],
             "line-blur": ["interpolate", ["linear"], ["zoom"], 4, 1.8, 7, 2.5, 10, 3.5],
-            "line-opacity": isStale ? 0.12 : 0.18
+            "line-opacity": isStale ? 0.14 : 0.24
           },
           filter: alertFilter
         },
@@ -1587,11 +1587,11 @@ export const syncUkraineAlerts = (
     } else {
       map.setFilter("ukraine-alerts-glow", alertFilter);
       map.setPaintProperty("ukraine-alerts-glow", "line-color", standardColor);
-      map.setPaintProperty("ukraine-alerts-glow", "line-opacity", isStale ? 0.12 : 0.18);
+      map.setPaintProperty("ukraine-alerts-glow", "line-opacity", isStale ? 0.14 : 0.24);
       map.setLayoutProperty("ukraine-alerts-glow", "visibility", showAlerts ? "visible" : "none");
     }
 
-    // 5. Hairline precision border for standard alerts
+    // 5. Crisp border for standard / drone alerts
     if (!map.getLayer("ukraine-alerts-border")) {
       map.addLayer(
         {
@@ -1603,8 +1603,8 @@ export const syncUkraineAlerts = (
           },
           paint: {
             "line-color": standardColor,
-            "line-width": ["interpolate", ["linear"], ["zoom"], 4, 0.75, 7, 1.1, 10, 1.45],
-            "line-opacity": isStale ? 0.34 : 0.42
+            "line-width": ["interpolate", ["linear"], ["zoom"], 4, 1.0, 7, 1.4, 10, 1.8],
+            "line-opacity": isStale ? 0.38 : 0.68
           },
           filter: alertFilter
         },
@@ -1613,11 +1613,11 @@ export const syncUkraineAlerts = (
     } else {
       map.setFilter("ukraine-alerts-border", alertFilter);
       map.setPaintProperty("ukraine-alerts-border", "line-color", standardColor);
-      map.setPaintProperty("ukraine-alerts-border", "line-opacity", isStale ? 0.34 : 0.42);
+      map.setPaintProperty("ukraine-alerts-border", "line-opacity", isStale ? 0.38 : 0.68);
       map.setLayoutProperty("ukraine-alerts-border", "visibility", showAlerts ? "visible" : "none");
     }
 
-    // 6. Dedicated crimson polygon fill, glow, and border for regional missile danger
+    // 6. Dedicated red polygon fill, glow, and border for regional missile danger
     if (!map.getLayer("ukraine-missile-alerts-fill")) {
       map.addLayer(
         {
@@ -1629,7 +1629,7 @@ export const syncUkraineAlerts = (
           },
           paint: {
             "fill-color": missileColor,
-            "fill-opacity": isStale ? 0.09 : 0.17
+            "fill-opacity": isStale ? 0.12 : 0.26
           },
           filter: missileFilter
         },
@@ -1638,7 +1638,7 @@ export const syncUkraineAlerts = (
     } else {
       map.setFilter("ukraine-missile-alerts-fill", missileFilter);
       map.setPaintProperty("ukraine-missile-alerts-fill", "fill-color", missileColor);
-      map.setPaintProperty("ukraine-missile-alerts-fill", "fill-opacity", isStale ? 0.09 : 0.17);
+      map.setPaintProperty("ukraine-missile-alerts-fill", "fill-opacity", isStale ? 0.12 : 0.26);
       map.setLayoutProperty("ukraine-missile-alerts-fill", "visibility", showAlerts ? "visible" : "none");
     }
 
@@ -1653,9 +1653,9 @@ export const syncUkraineAlerts = (
           },
           paint: {
             "line-color": missileColor,
-            "line-width": ["interpolate", ["linear"], ["zoom"], 4, 2.5, 7, 3.8, 10, 5.0],
+            "line-width": ["interpolate", ["linear"], ["zoom"], 4, 2.8, 7, 4.0, 10, 5.2],
             "line-blur": ["interpolate", ["linear"], ["zoom"], 4, 2.0, 7, 2.8, 10, 3.8],
-            "line-opacity": isStale ? 0.16 : 0.30
+            "line-opacity": isStale ? 0.18 : 0.34
           },
           filter: missileFilter
         },
@@ -1664,7 +1664,7 @@ export const syncUkraineAlerts = (
     } else {
       map.setFilter("ukraine-missile-alerts-glow", missileFilter);
       map.setPaintProperty("ukraine-missile-alerts-glow", "line-color", missileColor);
-      map.setPaintProperty("ukraine-missile-alerts-glow", "line-opacity", isStale ? 0.16 : 0.30);
+      map.setPaintProperty("ukraine-missile-alerts-glow", "line-opacity", isStale ? 0.18 : 0.34);
       map.setLayoutProperty("ukraine-missile-alerts-glow", "visibility", showAlerts ? "visible" : "none");
     }
 
@@ -1679,8 +1679,8 @@ export const syncUkraineAlerts = (
           },
           paint: {
             "line-color": missileColor,
-            "line-width": ["interpolate", ["linear"], ["zoom"], 4, 1.2, 7, 1.7, 10, 2.2],
-            "line-opacity": isStale ? 0.42 : 0.78
+            "line-width": ["interpolate", ["linear"], ["zoom"], 4, 1.4, 7, 1.9, 10, 2.5],
+            "line-opacity": isStale ? 0.45 : 0.88
           },
           filter: missileFilter
         },
@@ -1689,7 +1689,7 @@ export const syncUkraineAlerts = (
     } else {
       map.setFilter("ukraine-missile-alerts-border", missileFilter);
       map.setPaintProperty("ukraine-missile-alerts-border", "line-color", missileColor);
-      map.setPaintProperty("ukraine-missile-alerts-border", "line-opacity", isStale ? 0.42 : 0.78);
+      map.setPaintProperty("ukraine-missile-alerts-border", "line-opacity", isStale ? 0.45 : 0.88);
       map.setLayoutProperty("ukraine-missile-alerts-border", "visibility", showAlerts ? "visible" : "none");
     }
   } catch {}
@@ -2028,74 +2028,6 @@ const drawTacticalPerimeterIndicator = (
   ctx.fillText(label, -tw / 2, 16);
 
   ctx.restore();
-};
-
-const drawAlertsLayer = (
-  ctx: CanvasRenderingContext2D,
-  map: maplibregl.Map,
-  missileThreatOblasts: string[],
-  munitionScreenPts: Array<{ x: number; y: number }>,
-  width: number,
-  height: number,
-  zoom: number,
-  isStale = false
-) => {
-  // GPU polygon shading (amber for standard/drone alerts, crimson for missile danger) handles region fills;
-  // draw only a minimal icon-only crimson warning emblem at uncorroborated missile oblast centroids when zoomed out.
-  if (isStale || zoom > 7.8 || !missileThreatOblasts || missileThreatOblasts.length === 0) return;
-
-  const drawnIsos = new Set<string>();
-  for (const oblastName of missileThreatOblasts) {
-    const iso = mapAlertToIso(oblastName);
-    if (!iso || drawnIsos.has(iso)) continue;
-    drawnIsos.add(iso);
-    const center = OBLAST_ISO_CENTERS[iso];
-    if (!center) continue;
-    const pt = map.project(center);
-    if (pt.x < -30 || pt.x > width + 30 || pt.y < -30 || pt.y > height + 30) continue;
-
-    const hasNearbyMunitionTrack = munitionScreenPts.some(
-      (m) => Math.hypot(m.x - pt.x, m.y - pt.y) <= 70
-    );
-    if (hasNearbyMunitionTrack) continue;
-
-    ctx.save();
-    ctx.translate(pt.x, pt.y);
-    // Subtle outer warning ring
-    ctx.beginPath();
-    ctx.arc(0, 0, 12, 0, Math.PI * 2);
-    ctx.strokeStyle = "rgba(255, 30, 86, 0.45)";
-    ctx.lineWidth = 1.1;
-    ctx.stroke();
-
-    // Crisp 20x20 crimson warning triangle (zero text box clutter)
-    ctx.beginPath();
-    ctx.moveTo(0, -9);
-    ctx.lineTo(9, 7.5);
-    ctx.lineTo(-9, 7.5);
-    ctx.closePath();
-    ctx.fillStyle = "rgba(255, 30, 86, 0.24)";
-    ctx.fill();
-    ctx.strokeStyle = "#ff1e56";
-    ctx.lineWidth = 1.6;
-    ctx.lineJoin = "round";
-    ctx.stroke();
-
-    // Exclamation mark inside triangle
-    ctx.beginPath();
-    ctx.moveTo(0, -3.5);
-    ctx.lineTo(0, 2.2);
-    ctx.strokeStyle = "#fff1f2";
-    ctx.lineWidth = 1.7;
-    ctx.lineCap = "round";
-    ctx.stroke();
-
-    ctx.beginPath();
-    ctx.arc(0, 4.9, 1.0, 0, Math.PI * 2);
-    ctx.fillStyle = "#fff1f2";
-    ctx.fill();
-    ctx.restore();
-  }
 };
 
 const drawSingleFirmsDot = (
@@ -3086,31 +3018,28 @@ export const MapView = memo(({
             }
 
             if (elev < 0) {
-              // Sun is below horizon: astronomical / nautical night
-              const nightFactor = Math.min(1, Math.max(0, -elev / 10));
-              const baseAlpha = 0.36 * nightFactor;
+              // Keep realistic Esri satellite terrain crisp & legible at night (gentle tint on auto, deeper on manual night mode)
+              const nightFactor = Math.min(1, Math.max(0, -elev / 12));
+              const isExplicitNight = mode === "night";
+              const baseAlpha = (isExplicitNight ? 0.28 : 0.11) * nightFactor;
 
-              // Deep nocturnal atmosphere wash across the Earth (realistic satellite night view)
               const nightGrad = ctx.createLinearGradient(0, 0, 0, height);
-              nightGrad.addColorStop(0, `rgba(4, 9, 24, ${Math.min(0.55, baseAlpha + 0.10)})`);
-              nightGrad.addColorStop(0.5, `rgba(3, 8, 22, ${baseAlpha})`);
-              nightGrad.addColorStop(1, `rgba(2, 6, 20, ${Math.min(0.55, baseAlpha + 0.08)})`);
+              nightGrad.addColorStop(0, `rgba(4, 10, 26, ${baseAlpha + (isExplicitNight ? 0.08 : 0.03)})`);
+              nightGrad.addColorStop(1, `rgba(2, 6, 20, ${baseAlpha})`);
               ctx.fillStyle = nightGrad;
               ctx.fillRect(0, 0, width, height);
 
-              // Twilight golden/amber glow along the horizon if dusk/dawn (-12 < elev < 0)
               if (elev > -12) {
                 const twilightFactor = 1 - -elev / 12;
-                const twiGrad = ctx.createLinearGradient(0, height * 0.65, 0, height);
+                const twiGrad = ctx.createLinearGradient(0, height * 0.7, 0, height);
                 twiGrad.addColorStop(0, "rgba(217, 119, 6, 0)");
-                twiGrad.addColorStop(1, `rgba(217, 119, 6, ${0.22 * twilightFactor})`);
+                twiGrad.addColorStop(1, `rgba(217, 119, 6, ${0.14 * twilightFactor})`);
                 ctx.fillStyle = twiGrad;
-                ctx.fillRect(0, height * 0.65, width, height * 0.35);
+                ctx.fillRect(0, height * 0.7, width, height * 0.3);
               }
             } else if (elev < 10) {
-              // Golden hour warm sunlight tint
               const goldenFactor = (10 - elev) / 10;
-              ctx.fillStyle = `rgba(245, 158, 11, ${goldenFactor * 0.09})`;
+              ctx.fillStyle = `rgba(245, 158, 11, ${goldenFactor * 0.07})`;
               ctx.fillRect(0, 0, width, height);
             }
             ctx.restore();
@@ -3125,18 +3054,21 @@ export const MapView = memo(({
               ? "esri-satellite-layer"
               : null;
             if (satLayer) {
-              let targetBrightness = 0.96;
-              let targetSaturation = -0.04;
-              let targetContrast = 0.12;
+              const isExplicitNight = mode === "night";
+              const minBrightness = isExplicitNight ? 0.52 : 0.78;
+              const minSaturation = isExplicitNight ? -0.26 : -0.06;
+              let targetBrightness = 0.98;
+              let targetSaturation = 0.02;
+              let targetContrast = 0.14;
               if (elev <= -8) {
-                targetBrightness = 0.36;
-                targetSaturation = -0.48;
-                targetContrast = 0.24;
+                targetBrightness = minBrightness;
+                targetSaturation = minSaturation;
+                targetContrast = isExplicitNight ? 0.20 : 0.15;
               } else if (elev < 5) {
                 const dayFactor = (elev + 8) / 13;
-                targetBrightness = Number((0.36 + dayFactor * 0.60).toFixed(2));
-                targetSaturation = Number((-0.48 + dayFactor * 0.44).toFixed(2));
-                targetContrast = Number((0.24 - dayFactor * 0.12).toFixed(2));
+                targetBrightness = Number((minBrightness + dayFactor * (0.98 - minBrightness)).toFixed(2));
+                targetSaturation = Number((minSaturation + dayFactor * (0.02 - minSaturation)).toFixed(2));
+                targetContrast = Number((0.18 - dayFactor * 0.04).toFixed(2));
               }
 
               if (Math.abs(targetBrightness - lastAppliedBrightnessRef.current) > 0.01) {
@@ -3550,7 +3482,7 @@ export const MapView = memo(({
           }
         }
 
-        // Pre-seed collision boxes with tight target glyph footprints so callout pills avoid covering other target icons
+        // Pre-seed collision boxes with tight target glyph footprints
         for (const tItem of tacticalItems) {
           placedPillBoxes.push({
             x: tItem.targetX - 9,
@@ -3558,23 +3490,6 @@ export const MapView = memo(({
             w: 18,
             h: 18
           });
-        }
-
-        // Draw icon-only non-positional missile danger warning emblem behind targets when zoomed out
-        if (showAlertsRef.current === true) {
-          const munitionPts = renderItems
-            .filter((it) => it.type === "munition")
-            .map((it) => ({ x: it.targetX, y: it.targetY }));
-          drawAlertsLayer(
-            ctx,
-            map,
-            missileThreatOblastsRef.current,
-            munitionPts,
-            width,
-            height,
-            zoom,
-            alertStatusRef.current !== "fresh"
-          );
         }
 
         // Pass 2.5: Background Civil Aviation (Layer 2)
@@ -3670,22 +3585,6 @@ export const MapView = memo(({
                 timeMs: now
               });
               ctx.restore();
-
-              // Display callout pill strictly when target is clicked/selected
-              if (cItem.isSelected) {
-                drawMilitaryCalloutPill(
-                  ctx,
-                  cItem.targetX,
-                  cItem.targetY,
-                  cItem.shortName,
-                  cItem.speedKmh,
-                  cItem.altMsl,
-                  "#94a3b8",
-                  cItem.isSelected,
-                  true,
-                  placedPillBoxes
-                );
-              }
             }
           }
         }
@@ -3840,35 +3739,8 @@ export const MapView = memo(({
           }
         }
 
-        // Pass 4: Draw tactical perimeter indicators for off-screen targets & expose hit targets for tap-to-jump
-        if (perimeterItems.length > 0) {
-          const sortedPerimeter = perimeterItems
-            .sort((a, b) => a.distKm - b.distKm)
-            .slice(0, 12);
-          renderedPerimeterRef.current = sortedPerimeter
-            .filter((p: any) => p.packet && Number.isFinite(p.lat) && Number.isFinite(p.lon))
-            .map((p: any) => ({
-              id: p.id,
-              lat: p.lat,
-              lon: p.lon,
-              edgeX: p.edgeX,
-              edgeY: p.edgeY,
-              packet: p.packet
-            }));
-          for (const pItem of sortedPerimeter) {
-            drawTacticalPerimeterIndicator(
-              ctx,
-              pItem.edgeX,
-              pItem.edgeY,
-              pItem.angleRad,
-              pItem.color,
-              pItem.distKm,
-              pItem.shortName
-            );
-          }
-        } else {
-          renderedPerimeterRef.current = [];
-        }
+        // Zero off-screen arrow clutter on map
+        renderedPerimeterRef.current = [];
 
         // 2.4 Draw Selected Impact ONLY when explicitly inspected from the Events menu (keep live radar map strictly airborne-targets-only)
         if (selectedImpactRef.current && impactsRef.current && impactsRef.current.length > 0) {

@@ -3181,6 +3181,28 @@ body {
   flex-shrink: 0;
 }
 
+.top-bar-support-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  background: linear-gradient(135deg, rgba(250, 204, 21, 0.18), rgba(234, 179, 8, 0.28));
+  border: 1px solid rgba(250, 204, 21, 0.65);
+  border-radius: 8px;
+  color: #fef08a;
+  font-size: 10.5px;
+  font-weight: 800;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all 0.18s ease;
+}
+
+.top-bar-support-btn:hover {
+  background: linear-gradient(135deg, rgba(250, 204, 21, 0.34), rgba(234, 179, 8, 0.44));
+  border-color: #fde047;
+  transform: translateY(-1px);
+}
+
 .top-bar-report-btn {
   display: flex;
   align-items: center;
@@ -3270,6 +3292,13 @@ body {
     flex-shrink: 0;
   }
   .alert-pill-chevron {
+    display: none;
+  }
+  .top-bar-support-btn {
+    padding: 3px 6px;
+    font-size: 9.5px;
+  }
+  .top-bar-support-btn .support-btn-text {
     display: none;
   }
   .top-bar-report-btn {
@@ -5629,8 +5658,23 @@ button.top-bar-calm-pill {
 }
 
 .alert-region-chip.missile-chip {
-  border-color: rgba(255, 30, 86, 0.65);
-  background: rgba(255, 30, 86, 0.14);
+  border-color: rgba(239, 68, 68, 0.72);
+  background: rgba(239, 68, 68, 0.16);
+}
+
+.tactical-menu-footer {
+  padding: 10px 14px calc(10px + env(safe-area-inset-bottom, 0px));
+  border-top: 1px solid rgba(250, 204, 21, 0.25);
+  background: rgba(15, 23, 42, 0.96);
+  display: flex;
+  justify-content: center;
+}
+
+.support-dev-btn-wide {
+  width: 100%;
+  justify-content: center;
+  padding: 9px 14px;
+  font-size: 12.5px;
 }
 
 .support-dev-bar {
@@ -5909,13 +5953,13 @@ button.top-bar-calm-pill {
 }
 
 .tactical-legend-swatch.swatch-missile {
-  background: rgba(255, 30, 86, 0.35);
-  border: 1.5px solid #ff1e56;
+  background: rgba(239, 68, 68, 0.38);
+  border: 1.5px solid #ef4444;
 }
 
 .tactical-legend-swatch.swatch-alert {
-  background: rgba(245, 158, 11, 0.30);
-  border: 1.5px solid #f59e0b;
+  background: rgba(250, 204, 21, 0.34);
+  border: 1.5px solid #facc15;
 }
 
 .tactical-legend-badges {

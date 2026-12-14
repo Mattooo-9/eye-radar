@@ -79,24 +79,37 @@ export class AlertStateMachine {
     }
 
     // Determine state transition based on geometry and kinematics
+    // Missiles travel 800-3000+ km/h and cover 50-65 km in ~1.5-4 min -> wider protection envelope
+    const isMissile = track.type === "munition";
+    const criticalRadiusKm = isMissile ? 15.0 : 5.0;
+    const criticalEtaMin = isMissile ? 3.0 : 2.0;
+    const criticalEtaCapKm = isMissile ? 30.0 : 8.0;
+    const approachingRadiusKm = isMissile ? Math.max(pref.radiusKm, 65.0) : pref.radiusKm;
+    const approachingAreaCapKm = isMissile ? Math.max(pref.radiusKm, 45.0) : Math.min(pref.radiusKm, 20.0);
+    const clearedMarginKm = isMissile ? Math.max(pref.radiusKm + 55, 90) : pref.radiusKm + 25;
+
     let nextState: ThreatState = "NEW";
 
-    if (distanceKm > pref.radiusKm + 25) {
+    if (distanceKm > clearedMarginKm) {
       nextState = "CLEARED";
-    } else if (distanceKm <= 5.0 || (etaMinutes !== null && etaMinutes <= 2.0 && distanceKm <= 8.0 && isClosing)) {
+    } else if (
+      distanceKm <= criticalRadiusKm ||
+      (etaMinutes !== null && etaMinutes <= criticalEtaMin && distanceKm <= criticalEtaCapKm && isClosing)
+    ) {
       nextState = "CRITICAL";
     } else if (
       (previousState === "CRITICAL" || previousState === "APPROACHING") &&
       ((hasKnownHeading && angularDivergence > 90) || consecutiveDiverging >= 2) &&
-      distanceKm > 4.0
+      distanceKm > Math.max(4.0, criticalRadiusKm - 1.0)
     ) {
       nextState = "PASSED";
     } else if (
-      (distanceKm <= Math.min(pref.radiusKm, 18.0) && (isClosing || (etaMinutes !== null && etaMinutes <= 8.0))) ||
-      (!hasKnownHeading && distanceKm <= Math.min(pref.radiusKm, 12.0))
+      (distanceKm <= approachingRadiusKm && (isClosing || (etaMinutes !== null && etaMinutes <= 10.0))) ||
+      (isMissile && distanceKm <= approachingAreaCapKm) ||
+      (!hasKnownHeading && distanceKm <= approachingAreaCapKm)
     ) {
       nextState = "APPROACHING";
-    } else if (distanceKm <= pref.radiusKm + 10.0) {
+    } else if (distanceKm <= clearedMarginKm - 15) {
       nextState = "NEW";
     } else {
       nextState = "CLEARED";

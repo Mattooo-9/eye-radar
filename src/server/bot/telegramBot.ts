@@ -811,7 +811,7 @@ export class EyeRadarBotManager {
             `• Сигнали початку та відбою повітряної тривоги для вашого сектору\n` +
             `• Попередження про пряме наближення ударних БпЛА, ракет та КАБів у радіус ${radiusKm} км\n\n` +
             `_Змінити локацію можна кліком на карті або командою /setlocation_`,
-          { parse_mode: "Markdown", ttlMs: SIX_HOURS_MS }
+          { parse_mode: "Markdown", ttlMs: THIRTY_MINUTES_MS, category: "standard" }
         );
         return true;
       } catch (err) {
@@ -871,15 +871,22 @@ export class EyeRadarBotManager {
       // 1. Regional Air Raid & Missile Danger transitions (Start / Escalation / All-Clear)
       // Strictly evaluate transitions ONLY when official alert source is fresh (outage != all-clear!)
       if (isAlertFeedFresh) {
+        const isFirstCheck = pref.lastAlertState === undefined && pref.lastAlertLevel === undefined;
         const prevLevel: "none" | "air_raid" | "missile" =
           pref.lastAlertLevel ?? (pref.lastAlertState ? "air_raid" : pref.lastAlertState === false ? "none" : "none");
-        if (pref.lastAlertState === undefined && pref.lastAlertLevel === undefined) {
+        const shouldSendInitialActive =
+          isFirstCheck && targetAlertLevel !== "none" && now - (pref.lastNotified ?? 0) > 10 * 60_000;
+
+        if (isFirstCheck && !shouldSendInitialActive) {
           pref.lastAlertState = isOblastAlarmed;
           pref.lastAlertLevel = targetAlertLevel;
           this.storage.savePreference(pref);
-        } else if (isOblastAlarmed !== pref.lastAlertState || targetAlertLevel !== prevLevel) {
+        } else if (shouldSendInitialActive || isOblastAlarmed !== pref.lastAlertState || targetAlertLevel !== prevLevel) {
           pref.lastAlertState = isOblastAlarmed;
           pref.lastAlertLevel = targetAlertLevel;
+          if (shouldSendInitialActive) {
+            pref.lastNotified = now;
+          }
           this.storage.savePreference(pref);
 
           try {
@@ -968,9 +975,12 @@ export class EyeRadarBotManager {
                   : `🧭 Швидкість та висота: *невідомо* (текстове повідомлення)\n`;
 
               let msg = "";
+              const isMissileTrack = evalResult.targetType === "munition";
               if (evalResult.state === "CRITICAL") {
                 msg =
-                  `🔴 *ПІДВИЩЕНА НЕБЕЗПЕКА В СЕКТОРІ*\n\n` +
+                  (isMissileTrack
+                    ? `🚀 *РАКЕТНА ЗАГРОЗА ПОРУЧ!*\n\n`
+                    : `🔴 *ПІДВИЩЕНА НЕБЕЗПЕКА В СЕКТОРІ*\n\n`) +
                   `🎯 Об'єкт: *${evalResult.targetModel}*\n` +
                   sourceLine +
                   `📏 Орієнтовна відстань: *~${evalResult.distanceKm} км*\n` +
@@ -978,7 +988,9 @@ export class EyeRadarBotManager {
                   `\n🚨 *Перебувайте в укритті та стежте за офіційним сигналом тривоги!*`;
               } else if (evalResult.state === "APPROACHING") {
                 msg =
-                  `⚠️ *УВАГА: ПОВІДОМЛЕННЯ ПРО РУХ У ВАШОМУ НАПРЯМКУ*\n\n` +
+                  (isMissileTrack
+                    ? `🚀 *РАКЕТА У НАПРЯМКУ ВАШОГО СЕКТОРУ*\n\n`
+                    : `⚠️ *УВАГА: ПОВІДОМЛЕННЯ ПРО РУХ У ВАШОМУ НАПРЯМКУ*\n\n`) +
                   `🎯 Об'єкт: *${evalResult.targetModel}*\n` +
                   sourceLine +
                   `📏 Орієнтовна відстань: *~${evalResult.distanceKm} км*\n` +
@@ -998,14 +1010,13 @@ export class EyeRadarBotManager {
               }
 
               if (msg) {
-                const isActiveDanger = evalResult.state === "CRITICAL" || evalResult.state === "APPROACHING";
                 try {
                   const trackSendRes = await sendBotMessage(pref.chatId, msg, {
                     parse_mode: "Markdown",
-                    category: isActiveDanger ? "active_warning" : "standard",
-                    ttlMs: isActiveDanger ? undefined : THIRTY_MINUTES_MS,
+                    category: "standard",
+                    ttlMs: THIRTY_MINUTES_MS,
                     dedupKey: `track:${track.id}`,
-                    holdUntilClear: isActiveDanger
+                    holdUntilClear: false
                   });
                   if (trackSendRes.blocked) {
                     pref.enabled = false;

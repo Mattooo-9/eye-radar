@@ -627,30 +627,20 @@ export function renderTacticalGlyph(
   ctx.save();
 
   const isDetailed = zoom >= 8.5 && !isLowTier;
-  const s = Math.max(11, Math.min(20, size * 0.68));
+  const s = Math.max(13.5, Math.min(25, size * 0.84));
   const quantizedS = Math.round(s * 2) / 2;
   const variant = resolveGlyphVariant(type, model);
 
-  // 1. Selection lock ring ONLY when clicked/selected, OR subtle dashed sector ring for unoriented area fixes
+  // Selection lock ring strictly when tapped/selected (zero dashed circles cluttering airframes)
   if (isSelected) {
     const pulse = 0.5 + 0.5 * Math.sin(timeMs / 240);
-    const ringR = s * 1.28 + pulse * 2.5;
+    const ringR = s * 1.25 + pulse * 2.2;
     ctx.save();
     ctx.beginPath();
     ctx.arc(0, 0, ringR, 0, Math.PI * 2);
     ctx.strokeStyle = "#ffffff";
     ctx.lineWidth = 1.6;
     ctx.setLineDash([5, 3]);
-    ctx.stroke();
-    ctx.setLineDash([]);
-    ctx.restore();
-  } else if (!hasDirection && variant !== "unknown_contact") {
-    ctx.save();
-    ctx.beginPath();
-    ctx.arc(0, 0, s * 1.08, 0, Math.PI * 2);
-    ctx.strokeStyle = "rgba(251, 191, 36, 0.72)";
-    ctx.lineWidth = 1.2;
-    ctx.setLineDash([4, 3]);
     ctx.stroke();
     ctx.setLineDash([]);
     ctx.restore();

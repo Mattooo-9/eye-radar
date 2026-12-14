@@ -373,6 +373,7 @@ export const App = () => {
             changedAt?: string;
             alertLevel?: "red" | "yellow";
             threatKind?: "missile" | "drone" | "artillery" | "air_raid";
+            activeDistricts?: string[];
           }>;
           missileThreatOblasts?: string[];
           history?: ClientAlertHistoryItem[];
@@ -400,7 +401,8 @@ export const App = () => {
             startedAt: item.startedAt,
             changedAt: item.changedAt,
             alertLevel: item.alertLevel,
-            threatKind: item.threatKind
+            threatKind: item.threatKind,
+            activeDistricts: Array.isArray(item.activeDistricts) ? item.activeDistricts : undefined
           };
         }
         const serverHistory = Array.isArray(data.history) ? data.history.slice(0, 20) : undefined;
@@ -768,6 +770,7 @@ export const App = () => {
         onOpenMenu={() => setTacticalMenuOpen(true)}
         onOpenReport={() => setReportOpen(true)}
         onOpenAlerts={() => setAlertsModalOpen(true)}
+        onOpenSupport={() => setSupportOpen(true)}
       />
 
 
@@ -1141,6 +1144,12 @@ export const App = () => {
                               {alertLabelUk}
                               {durationLabel ? ` · ${durationLabel}` : ""}
                             </span>
+                            {detail?.activeDistricts && detail.activeDistricts.length > 0 && (
+                              <span className="alert-region-duration">
+                                {detail.activeDistricts.slice(0, 3).join(", ")}
+                                {detail.activeDistricts.length > 3 ? ` (+${detail.activeDistricts.length - 3})` : ""}
+                              </span>
+                            )}
                           </span>
                         </button>
                       );

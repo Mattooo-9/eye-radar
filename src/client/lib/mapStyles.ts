@@ -171,7 +171,7 @@ export function buildRealisticSatelliteStyle(options: {
       source: "satellite-tiles",
       paint: {
         "raster-opacity": 1.0,
-        "raster-fade-duration": 150,
+        "raster-fade-duration": 100,
         "raster-resampling": "linear",
         "raster-brightness-max": 0.98,
         "raster-saturation": 0.04,

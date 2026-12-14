@@ -246,7 +246,13 @@ function rememberUpdate(id: number): boolean {
 }
 
 function formatLiveAlertsMessage(data: any): string {
-  const alerts: Array<{ name: string; active?: boolean; alertLevel?: string; threatKind?: string }> = Array.isArray(data?.alerts)
+  const alerts: Array<{
+    name: string;
+    active?: boolean;
+    alertLevel?: string;
+    threatKind?: string;
+    activeDistricts?: string[];
+  }> = Array.isArray(data?.alerts)
     ? data.alerts.filter((a: any) => a?.active && typeof a?.name === "string")
     : [];
   const missileSet = new Set<string>(Array.isArray(data?.missileThreatOblasts) ? data.missileThreatOblasts : []);
@@ -256,26 +262,30 @@ function formatLiveAlertsMessage(data: any): string {
   if (alerts.length === 0) {
     return "⚠️ *Стан офіційних тривог тимчасово недоступний* (це НЕ відбій — перевіряйте офіційні канали ДСНС).";
   }
+  const formatDistrictSuffix = (a: { activeDistricts?: string[] }) =>
+    Array.isArray(a.activeDistricts) && a.activeDistricts.length > 0
+      ? ` _[${a.activeDistricts.slice(0, 2).join(", ")}${a.activeDistricts.length > 2 ? ` +${a.activeDistricts.length - 2}` : ""}]_`
+      : "";
   const missileOblasts = alerts.filter((a) => missileSet.has(a.name) || a.alertLevel === "red" || a.threatKind === "missile");
   const standardAlerts = alerts.filter((a) => !missileOblasts.some((m) => m.name === a.name));
   const blocks: string[] = [];
   if (missileOblasts.length > 0) {
     blocks.push(
-      `🔴 *Ракетна небезпека (${missileOblasts.length})* _(координати не підтверджено / регіон)_:\n` +
-        missileOblasts.slice(0, 12).map((a) => `• ${a.name}`).join("\n")
+      `🔴 *Ракетна небезпека (${missileOblasts.length})* _(регіон / непідтверджені координати)_:\n` +
+        missileOblasts.slice(0, 12).map((a) => `• ${a.name}${formatDistrictSuffix(a)}`).join("\n")
     );
   }
   if (standardAlerts.length > 0) {
     blocks.push(
-      `🟠 *Повітряна тривога / загроза БпЛА (${standardAlerts.length}):*\n` +
+      `🟡 *Повітряна тривога / загроза БпЛА (${standardAlerts.length}):*\n` +
         standardAlerts
           .slice(0, 18)
           .map((a) =>
             a.threatKind === "drone" || a.alertLevel === "yellow"
-              ? `• ${a.name} _(БпЛА)_`
+              ? `• ${a.name}${formatDistrictSuffix(a)} _(БпЛА)_`
               : a.threatKind === "artillery"
-                ? `• ${a.name} _(артилерія)_`
-                : `• ${a.name}`
+                ? `• ${a.name}${formatDistrictSuffix(a)} _(артилерія)_`
+                : `• ${a.name}${formatDistrictSuffix(a)}`
           )
           .join("\n")
     );
