@@ -808,4 +808,40 @@ describe("Syndication De-Inflation, 5-Axis Warning Authenticity, Corridor Contin
     });
     expect(dniproKin10m.lat).toBeLessThanOrEqual(dniproSouth!.place.lat); // Approaches Dnipro from south, NEVER overshoots 29 km north!
   });
+
+  it("parses multi-city plural Air Force bulletins, oblast-summary direct city approaches, and rural corridor towns (Shyriaieve, Pobuzke, Sedniv)", () => {
+    const md = [
+      "## 4. THREAT ACTIVITY",
+      "- **22:06 — attack drones (1 tracked)** over Zaporizka oblast (Запорізька область) — 🏍 A jet-powered drone heading toward Zaporizhzhia from the east",
+      "- **03:48 — attack drones (1 tracked)** over Shyriaieve (Ширяєве) — 🏍 Одещина: реактивний БпЛА на Ширяєве",
+      "## 6. LAST THREAT MESSAGES",
+      "- **22:13** — Повітряні сили ЗСУ: Реактивні БпЛА над Дніпром та Запоріжжям.",
+      "- **21:29** — Повітряні сили ЗСУ: Реактивний БпЛА на межі Кіровоградщини та Миколаївщини, курсом на Побузьке",
+      "- **03:27** — Повітряні сили ЗСУ: Чернігівщина: реактивний БпЛА на Седнів"
+    ].join("\n");
+
+    const parsed = parseAlertsInUaSitrep(md, new Date("2026-12-14T04:00:00+02:00").getTime());
+
+    // 1. Oblast-summary direct approach for Zaporizhzhia is captured (heading 270° west from the east)
+    const zp4 = parsed.activeThreats.find((t) => t.place.nameUk === "Запоріжжя");
+    expect(zp4).toBeDefined();
+    expect(zp4?.isTrackedTarget).toBe(true);
+    expect(zp4?.isInboundApproach).toBe(true);
+    expect(zp4?.heading).toBe(270);
+
+    // 2. Rural corridor town Shyriaieve resolves accurately in Odesa oblast
+    const shyr = parsed.activeThreats.find((t) => t.place.nameUk === "Ширяєве");
+    expect(shyr).toBeDefined();
+    expect(shyr?.isTrackedTarget).toBe(true);
+    expect(shyr?.isInboundApproach).toBe(true);
+    expect(shyr?.modelUk).toBe("Реактивний БпЛА");
+
+    // 3. Multi-city plural §6 dispatch ("над Дніпром та Запоріжжям") emits BOTH Dnipro and Zaporizhzhia
+    const multiCities = parsed.airForceMessages.filter((m) => m.rawText.includes("над Дніпром та Запоріжжям"));
+    expect(multiCities.map((m) => m.place.nameUk).sort()).toEqual(["Дніпро", "Запоріжжя"]);
+
+    // 4. Rural towns Pobuzke and Sedniv resolve without falling back or dropping
+    expect(parsed.airForceMessages.find((m) => m.place.nameUk === "Побузьке")).toBeDefined();
+    expect(parsed.airForceMessages.find((m) => m.place.nameUk === "Седнів")).toBeDefined();
+  });
 });

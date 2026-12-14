@@ -576,9 +576,9 @@ export class PublicOsintFeedSource {
     const getMaxAgeMs = (t: SitrepAirThreat, isSec6 = false): number => {
       if (t.trackType === "bomb") return 8 * 60_000;
       if (t.trackType === "munition") return 10 * 60_000;
-      // §6 historical dispatches stay tight (12 min), while authoritative §4 `(N tracked)` rows in active alarmed
-      // oblasts remain valid up to 38 min so long rural legs (e.g. Balta -> Bershad/Trostianets) never drop mid-flight!
-      if (isSec6) return 12 * 60_000;
+      // §6 Air Force dispatches stay active up to 22 min while the oblast's official air-raid siren remains active
+      // (superseded immediately on all-clear or newer corridor sightings); §4 `(N tracked)` rows stay active up to 38 min.
+      if (isSec6) return 22 * 60_000;
       return 38 * 60_000;
     };
 

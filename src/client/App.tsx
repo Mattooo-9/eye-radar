@@ -717,7 +717,11 @@ export const App = () => {
           filters={filters}
           visionMode={visionMode}
           solarMode={solarMode}
-          selectedTarget={selectedTarget}
+          selectedTarget={
+            selectedTarget
+              ? displayedPackets.find((p) => p[0] === selectedTarget[0]) ?? selectedTarget
+              : null
+          }
           selectedImpact={selectedImpact}
           selectedLocation={selectedLocation}
           isPickingLocation={isPickingLocation}

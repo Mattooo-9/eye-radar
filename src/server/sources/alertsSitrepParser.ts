@@ -79,7 +79,18 @@ const ENGLISH_TRANSLIT_ALIASES: Array<{ re: RegExp; key: string }> = [
   { re: /\bchechelnyk\b/i, key: "chechelnyk" },
   { re: /\bananiv\b|\bananyiv\b/i, key: "ananiv" },
   { re: /\bteplodar\b/i, key: "teplodar" },
-  { re: /\bkrasyatychi\b|\bkrasiatychi\b/i, key: "krasiatychi" }
+  { re: /\bkrasyatychi\b|\bkrasiatychi\b/i, key: "krasiatychi" },
+  { re: /\bshyriaieve\b|\bshyryayeve\b/i, key: "shyriaieve" },
+  { re: /\bpobuzke\b|\bpobuzhke\b/i, key: "pobuzke" },
+  { re: /\bsedniv\b|\bsednev\b/i, key: "sedniv" },
+  { re: /\bkorsun-shevchenkivskyi\b|\bkorsun\b/i, key: "korsun_shevchenkivskyi" },
+  { re: /\bpetropavlivka\b/i, key: "petropavlivka_dp" },
+  { re: /\bverkhnodniprovsk\b/i, key: "verkhnodniprovsk" },
+  { re: /\bkrynychky\b/i, key: "krynychky" },
+  { re: /\btomakivka\b/i, key: "tomakivka" },
+  { re: /\bbereznehuvate\b/i, key: "bereznehuvate" },
+  { re: /\bnosivka\b/i, key: "nosivka" },
+  { re: /\bhradyzk\b|\bgradyzk\b/i, key: "hradyzk" }
 ];
 
 function inferOblastHint(rawText: string): string | undefined {
@@ -630,10 +641,34 @@ export function parseAlertsInUaSitrep(markdown: string, now = Date.now()): Parse
       placeText.trim().split(/\s+/).length <= 8 &&
       !/\b(?:heading|toward|towards|past|passed|approaching|from|over)\b/i.test(placeText);
 
-    const place = isBareWaypointPair
+    const primaryPlace = isBareWaypointPair
       ? orderedPlaces[orderedPlaces.length - 1]
       : (origin ?? findSitrepPlace(placeText, oblastHintSec6));
-    if (!place || place.isRegion || !isControlledUkraineLocation(place.lat, place.lon)) continue;
+    if (!primaryPlace || primaryPlace.isRegion || !isControlledUkraineLocation(primaryPlace.lat, primaryPlace.lon)) continue;
+
+    // Multi-city plural Air Force dispatches ("Реактивні БпЛА над Дніпром та Запоріжжям", "drones over Dnipro and Zaporizhzhia"):
+    // when plural threats are reported over 2+ distinct cities joined by та/і/and (NOT origin->destination), emit each city!
+    const targetPlaces: GeoPoint[] = [primaryPlace];
+    if (
+      !isBareWaypointPair &&
+      !origin &&
+      !destination &&
+      /(?:над|over)\s+.+?(?:\s+(?:та|і|and)\s+|,\s*)/iu.test(placeText) &&
+      /(?:реактивні|бпла|дрони|ракети|drones|uavs|missiles)/iu.test(body)
+    ) {
+      const clauses = placeText.split(/\s+(?:та|і|and)\s+|,\s*/iu).map((s) => s.trim()).filter(Boolean);
+      for (const cl of clauses) {
+        const extra = findSitrepPlace(cl, oblastHintSec6);
+        if (
+          extra &&
+          !extra.isRegion &&
+          isControlledUkraineLocation(extra.lat, extra.lon) &&
+          !targetPlaces.some((p) => p.nameUk === extra.nameUk)
+        ) {
+          targetPlaces.push(extra);
+        }
+      }
+    }
 
     let { trackType, modelUk } = classifySitrepWeapon(body);
     if (isBareWaypointPair && modelUk === "Повітряна ціль (ПС ЗСУ)") {
@@ -643,40 +678,49 @@ export function parseAlertsInUaSitrep(markdown: string, now = Date.now()): Parse
         : "Ударний БпЛА";
       trackType = "uav";
     }
-    const heading = isBareWaypointPair
-      ? Math.round(
-          calculateBearing(
-            orderedPlaces[orderedPlaces.length - 2].lat,
-            orderedPlaces[orderedPlaces.length - 2].lon,
-            place.lat,
-            place.lon
-          )
-        ) % 360
-      : parseEnglishAirForceDirection(placeText, place);
+
+    for (const place of targetPlaces) {
+      const heading = isBareWaypointPair
+        ? Math.round(
+            calculateBearing(
+              orderedPlaces[orderedPlaces.length - 2].lat,
+              orderedPlaces[orderedPlaces.length - 2].lon,
+              place.lat,
+              place.lon
+            )
+          ) % 360
+        : parseEnglishAirForceDirection(placeText, place);
 
       const isInboundSec6 =
         !isBareWaypointPair &&
         !origin &&
+        targetPlaces.length === 1 &&
         !RECON_OR_LOITER_RE.test(placeText) &&
         INBOUND_APPROACH_RE.test(placeText);
 
-    airForceMessages.push({
-      id: `sitrep-af-${slugOf(place)}-${Math.floor(basePublishedAt / 60000)}-${idx}`,
-      publishedAt,
-      trackType,
-      modelUk,
-      place,
-      destinationPlace:
-        !isBareWaypointPair && !destinationIsOblast && destination && !destination.isRegion && destination.nameUk !== place.nameUk
-          ? destination
-          : undefined,
-      heading,
-      isTrackedTarget: true,
-      isInboundApproach: isInboundSec6,
-      rawText: `${timeStr} · ${sourceRaw}: ${body}`,
-      sourceLabel: sourceRaw || "Повітряні сили ЗСУ",
-      section: "air_force_dispatch"
-    });
+      airForceMessages.push({
+        id: `sitrep-af-${slugOf(place)}-${Math.floor(basePublishedAt / 60000)}-${idx}`,
+        publishedAt,
+        trackType,
+        modelUk,
+        place,
+        destinationPlace:
+          !isBareWaypointPair &&
+          targetPlaces.length === 1 &&
+          !destinationIsOblast &&
+          destination &&
+          !destination.isRegion &&
+          destination.nameUk !== place.nameUk
+            ? destination
+            : undefined,
+        heading,
+        isTrackedTarget: true,
+        isInboundApproach: isInboundSec6,
+        rawText: `${timeStr} · ${sourceRaw}: ${body}`,
+        sourceLabel: sourceRaw || "Повітряні сили ЗСУ",
+        section: "air_force_dispatch"
+      });
+    }
   }
 
   // 2. Section 4: THREAT ACTIVITY (live active-threat table)
@@ -724,8 +768,9 @@ export function parseAlertsInUaSitrep(markdown: string, now = Date.now()): Parse
       const hasTrackedInRow = /\(\d+\s+tracked\)/i.test(clean);
       const isDirectApproach =
         /\bapproaching\s+[A-Z][a-z'’-]+/i.test(noteText) ||
-        /\b[A-Z][a-z'’-]+\s*:\s*[^|]*?(?:heading|moving|flying)\s+toward(?:s)?\s+the\s+city\b/i.test(noteText) ||
-        /[А-ЯІЇЄҐ][а-яіїєґ'’-]+\s*:\s*[^|]*?(?:[ву]\s+напрямку\s+міста|курсом\s+на\s+місто)/iu.test(noteText);
+        /\b(?:heading|moving|flying|on\s+a\s+course)\s+toward(?:s)?\s+(?:the\s+city|[A-Z][a-z'’-]+)/i.test(noteText) ||
+        /[А-ЯІЇЄҐ][а-яіїєґ'’-]+\s*:\s*[^|]*?(?:[ву]\s+напрямку\s+міста|курсом\s+на\s+місто|на\s+місто)/iu.test(noteText) ||
+        /(?:курсом\s+на|[ву]\s+напрямку|(?:бпла|дрон[иів]?|ракет[аи]?)\s+на)\s+[А-ЯІЇЄҐ][а-яіїєґ'’-]+/iu.test(noteText);
       if (!hasTrackedInRow || !isDirectApproach) {
         continue;
       }

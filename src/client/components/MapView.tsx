@@ -2336,7 +2336,7 @@ export const MapView = memo(({
 
       // 2. Hit-test the exact live/replay rendered airborne targets (syncs with trackStore & active filters)
       const hitCandidates =
-        (timelineOffsetRef.current || 0) === 0 && trackStore.getTrackCount() > 0
+        (timelineOffsetRef.current || 0) === 0 && trackStore.hasSyncedOnce()
           ? trackStore.getAllTracks()
           : packetsRef.current;
       const activeFilters = filtersRef.current;
@@ -2417,10 +2417,15 @@ export const MapView = memo(({
       const clickX = e.point.x;
       const clickY = e.point.y;
       let isHover = false;
-      for (const p of packetsRef.current) {
-        const [, , lat, lon] = p;
-        const pt = map.project([lon, lat]);
-        if (Math.hypot(pt.x - clickX, pt.y - clickY) < 22) {
+      const hoverCandidates =
+        (timelineOffsetRef.current || 0) === 0 && trackStore.hasSyncedOnce()
+          ? trackStore.getAllTracks()
+          : packetsRef.current;
+      for (const p of hoverCandidates) {
+        const [id, , lat, lon] = p;
+        const interp = targetInterpRef.current[id];
+        const pt = map.project([interp ? interp.lon : lon, interp ? interp.lat : lat]);
+        if (Math.hypot(pt.x - clickX, pt.y - clickY) < 24) {
           isHover = true;
           break;
         }
@@ -3227,18 +3232,22 @@ export const MapView = memo(({
           perimeterItems.length > 0 ? "offscreen_viewport" : "none"
         );
 
-        // Pass 2: Subtle fading motion wake trail behind moving targets (enabled on all devices with compact slice on LOW tier)
+        // Pass 2: Subtle fading motion wake trail behind directed moving targets (attached smoothly to live glyph center)
         for (const item of renderItems) {
+          if (!item.hasKnownHeading) continue;
           if (isLowTier && item.type === "aircraft" && !item.isSelected) continue;
           const trailPts = trackStore.getTrailPoints(item.id);
           if (trailPts.length >= 2) {
             const recentPts = trailPts.slice(isLowTier ? -5 : -10);
             ctx.save();
             ctx.lineWidth = item.isSelected ? 2.0 : 1.4;
+            const totalSegs = recentPts.length;
             for (let i = 1; i < recentPts.length; i++) {
               const p0 = map.project([recentPts[i - 1][1], recentPts[i - 1][0]]);
-              const p1 = map.project([recentPts[i][1], recentPts[i][0]]);
-              const segAlpha = (i / recentPts.length) * (item.isSelected ? 0.72 : 0.42);
+              const p1 = i === recentPts.length - 1
+                ? { x: item.targetX, y: item.targetY }
+                : map.project([recentPts[i][1], recentPts[i][0]]);
+              const segAlpha = (i / totalSegs) * (item.isSelected ? 0.72 : 0.44);
               ctx.strokeStyle = item.color;
               ctx.globalAlpha = segAlpha;
               ctx.beginPath();
@@ -3657,8 +3666,10 @@ export const MapView = memo(({
         // continue the rAF loop at adaptive tier rate.
         // Otherwise (stationary map and stationary/no targets), pause the rAF loop completely! (0% CPU/GPU idle load)
         const isMapMoving = map.isMoving() || map.isZooming() || map.isRotating();
-        // Keep smooth continuous rAF motion active whenever ANY visible air target (sensor OR corridor-propagated OSINT) has speed > 1 m/s!
-        const hasMovingVisibleTargets = renderItems.length > 0 && renderItems.some((i) => i.kinematicSpeedMs > 1.0);
+        // Keep smooth continuous rAF motion active whenever ANY visible air target is moving, selected, or animated
+        const hasMovingVisibleTargets =
+          renderItems.length > 0 &&
+          renderItems.some((i) => i.kinematicSpeedMs > 1.0 || i.isSelected || i.type === "helicopter");
         const hasActiveSensorEvents = showUncertaintyRef.current === true && trackStore.getSensorUncertaintyCount() > 0;
 
         if (isMapMoving || hasMovingVisibleTargets || hasActiveSensorEvents || settleFramesLeft > 0) {

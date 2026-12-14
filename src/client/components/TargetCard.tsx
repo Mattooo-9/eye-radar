@@ -91,30 +91,40 @@ export const TargetCard = ({
   useEffect(() => {
     let cancelled = false;
     setLiveDiag(null);
+    if (id.startsWith("firms-")) {
+      return () => {
+        cancelled = true;
+      };
+    }
     const diagPath = `/api/tracks/${encodeURIComponent(id)}/diagnostic`;
-    fetchWithTimeout(diagPath, 4000)
-      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
-      .catch(() =>
-        fetchWithTimeout(`https://eye-radar.onrender.com${diagPath}`, 5000).then((r) => (r.ok ? r.json() : null))
-      )
-      .then((diag) => {
-        if (cancelled || !diag) return;
-        const latest = Array.isArray(diag.provenanceChain) ? diag.provenanceChain[0] : null;
-        setLiveDiag({
-          provenanceStr: latest?.provenanceStr,
-          source: latest?.source,
-          sourceFamily: latest?.sourceFamily,
-          observedAt: latest?.observedAt,
-          lifecycle: diag.lifecycle,
-          measuredSpeed: typeof diag.measuredSpeed === "number" ? diag.measuredSpeed : undefined,
-          measuredAltitude: typeof diag.measuredAltitude === "number" ? diag.measuredAltitude : undefined,
-          measuredHeading: typeof diag.measuredHeading === "number" ? diag.measuredHeading : undefined,
-          evidence: Array.isArray(diag.evidence) ? diag.evidence.map(String) : undefined
-        });
-      })
-      .catch(() => {});
+    const loadDiag = () => {
+      fetchWithTimeout(diagPath, 4000)
+        .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
+        .catch(() =>
+          fetchWithTimeout(`https://eye-radar.onrender.com${diagPath}`, 5000).then((r) => (r.ok ? r.json() : null))
+        )
+        .then((diag) => {
+          if (cancelled || !diag) return;
+          const latest = Array.isArray(diag.provenanceChain) ? diag.provenanceChain[0] : null;
+          setLiveDiag({
+            provenanceStr: latest?.provenanceStr,
+            source: latest?.source,
+            sourceFamily: latest?.sourceFamily,
+            observedAt: latest?.observedAt,
+            lifecycle: diag.lifecycle,
+            measuredSpeed: typeof diag.measuredSpeed === "number" ? diag.measuredSpeed : undefined,
+            measuredAltitude: typeof diag.measuredAltitude === "number" ? diag.measuredAltitude : undefined,
+            measuredHeading: typeof diag.measuredHeading === "number" ? diag.measuredHeading : undefined,
+            evidence: Array.isArray(diag.evidence) ? diag.evidence.map(String) : undefined
+          });
+        })
+        .catch(() => {});
+    };
+    loadDiag();
+    const timer = window.setInterval(loadDiag, 10_000);
     return () => {
       cancelled = true;
+      window.clearInterval(timer);
     };
   }, [id]);
 
