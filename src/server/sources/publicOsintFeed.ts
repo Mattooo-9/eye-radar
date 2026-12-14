@@ -30,6 +30,7 @@ import {
   isCitizenAirDefenseOrMilitaryReport,
   isProtectedDefenseInfrastructureText
 } from "../domain/opsecGuard.js";
+import { interpolateWindVectorIDW } from "./openMeteoWind.js";
 import {
   computeCorridorKinematics,
   correlateCorridorSequence,
@@ -553,17 +554,7 @@ export class PublicOsintFeedSource {
   }
 
   private getWindAt(lat: number, lon: number): { speedKmh: number; directionDeg: number } | null {
-    if (this.liveWindSamples.length === 0) return null;
-    let best = this.liveWindSamples[0];
-    let minM = Infinity;
-    for (const s of this.liveWindSamples) {
-      const d = haversineMeters(lat, lon, s.lat, s.lon);
-      if (d < minM) {
-        minM = d;
-        best = s;
-      }
-    }
-    return { speedKmh: best.speedKmh, directionDeg: best.directionDeg };
+    return interpolateWindVectorIDW(lat, lon, this.liveWindSamples);
   }
 
   hasFreshSitrep(now = Date.now()): boolean {
@@ -1326,6 +1317,13 @@ export class PublicOsintFeedSource {
           ? corridorHeading
           : lockedInwardHeading;
       const isJet = /реактив|jet/i.test(st.modelUk) || /реактив|jet/i.test(st.rawText);
+      const isBallistic =
+        st.trackType === "munition" &&
+        /баліст|іскандер|кинджал|циркон|ballistic|iskander|kinzhal|zircon|kn-23/iu.test(
+          `${st.modelUk} ${st.rawText}`
+        );
+      const windAtTarget = this.getWindAt(st.place.lat, st.place.lon);
+      const hasCorridorSpeed = typeof corridor.derivedSpeedMsById.get(st.id) === "number";
       const kinematics = computeCorridorKinematics({
         anchorLat: st.place.lat,
         anchorLon: st.place.lon,
@@ -1334,8 +1332,12 @@ export class PublicOsintFeedSource {
         headingDeg: orientHeading,
         trackType: st.trackType,
         isJet,
+        isBallistic,
         isInboundApproach: Boolean(st.isInboundApproach),
         empiricalSpeedMs: corridor.derivedSpeedMsById.get(st.id),
+        windVector: windAtTarget,
+        isSubregionFallback: Boolean(st.isSubregionFallback),
+        hasCorridorVerification: hasCorridorSpeed || typeof corridorHeading === "number",
         destLat: st.destinationPlace?.lat,
         destLon: st.destinationPlace?.lon
       });
@@ -1383,7 +1385,7 @@ export class PublicOsintFeedSource {
           object_type: st.trackType,
           model: `${st.modelUk} · ${routeLabel}`,
           callsign: st.sourceLabel,
-          measurement_accuracy: st.isSubregionFallback ? 12_000 : 3800,
+          measurement_accuracy: kinematics.uncertaintyMeters,
           source_quality: st.isSubregionFallback ? 0.84 : 0.94,
           confidence: st.isSubregionFallback ? 0.78 : (trailHistory && trailHistory.length >= 2 ? 0.92 : 0.88),
           isSynthetic: false,

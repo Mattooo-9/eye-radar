@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   buildSignedStarsPayload,
+  getTelegramBotStarTransactions,
   handlePreCheckoutQuery,
   handleSuccessfulPayment,
   resetStarsMemoryCacheForTests,
@@ -15,7 +16,9 @@ describe("Telegram Stars Payment Service (XTR)", () => {
   });
 
   it("signs and verifies Stars invoice payloads with constant-time HMAC and rejects tampering", () => {
-    expect(STARS_PRESET_AMOUNTS).toEqual([25, 50, 100, 250]);
+    expect(STARS_PRESET_AMOUNTS).toEqual([25, 50, 100, 250, 500]);
+    const customPayload = buildSignedStarsPayload(15, 777111);
+    expect(verifySignedStarsPayload(customPayload, 15).amountStars).toBe(15);
     const payload = buildSignedStarsPayload(100, 555777);
     expect(Buffer.byteLength(payload, "utf8")).toBeLessThanOrEqual(128);
 
@@ -147,8 +150,38 @@ describe("Telegram Stars Payment Service (XTR)", () => {
       expect(calls[0].body.chat_id).toBe(778899);
       expect(calls[0].body.currency).toBe("XTR");
       expect(calls[0].body.provider_token).toBe("");
-      expect(calls[0].body.prices).toEqual([{ label: "Добровільна підтримка EYE RADAR", amount: 100 }]);
+      expect(calls[0].body.prices).toEqual([{ label: "Добровільна підтримка розробників", amount: 100 }]);
       expect(verifySignedStarsPayload(calls[0].body.payload, 100).valid).toBe(true);
+    } finally {
+      globalThis.fetch = origFetch;
+      if (origToken === undefined) delete process.env.BOT_TOKEN;
+      else process.env.BOT_TOKEN = origToken;
+    }
+  });
+
+  it("queries getTelegramBotStarTransactions safely for admin Stars audit", async () => {
+    const origFetch = globalThis.fetch;
+    const origToken = process.env.BOT_TOKEN;
+    process.env.BOT_TOKEN = "123456:TEST_BOT_TOKEN";
+
+    globalThis.fetch = vi.fn(async (url: any) => {
+      expect(String(url)).toContain("/getStarTransactions");
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          result: {
+            transactions: [{ amount: 50 }, { amount: 100 }, { amount: -25 }]
+          }
+        }),
+        { status: 200 }
+      );
+    }) as any;
+
+    try {
+      const txSummary = await getTelegramBotStarTransactions(20);
+      expect(txSummary.ok).toBe(true);
+      expect(txSummary.transactionsCount).toBe(3);
+      expect(txSummary.netStars).toBe(125);
     } finally {
       globalThis.fetch = origFetch;
       if (origToken === undefined) delete process.env.BOT_TOKEN;

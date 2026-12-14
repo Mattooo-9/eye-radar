@@ -643,7 +643,7 @@ export const TacticalMenuModal: React.FC<TacticalMenuModalProps> = ({
                       onOpenSupport();
                     }}
                   >
-                    ⭐ Підтримати розробника
+                    ⭐ Підтримати розробників
                   </button>
                 </div>
               )}

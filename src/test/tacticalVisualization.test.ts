@@ -6,6 +6,11 @@ import {
   type TacticalIconKey
 } from "../client/lib/tacticalSvgIcons.js";
 import { mergeAlertRegion, parseAlertsInUaSitrepOblasts } from "../server/sources/alertsInUa.js";
+import { interpolateWindVectorIDW } from "../server/sources/openMeteoWind.js";
+import {
+  computeCorridorKinematics,
+  correlateCorridorSequence
+} from "../server/core/dataQualityEngine.js";
 import type { AlertRegion } from "../server/domain/types.js";
 
 describe("Unified Tactical SVG Pictograms & Regional Alert Classification", () => {
@@ -118,5 +123,74 @@ describe("Unified Tactical SVG Pictograms & Regional Alert Classification", () =
     expect(fused.get("київська область")?.alertLevel).toBe("yellow");
     expect(fused.get("севастополь")?.alertLevel).toBeUndefined();
     expect(fused.get("севастополь")?.threatKind).toBe("air_raid");
+  });
+
+  it("computes IDW flight-level wind blending, wind-compensated kinematics, time-growing sigma and 1-to-1 corridor matching", () => {
+    // 1. Spatial IDW interpolation between two opposite/adjacent stations
+    const blended = interpolateWindVectorIDW(49.5, 33.0, [
+      { lat: 50.45, lon: 30.52, speedKmh: 36, directionDeg: 270 },
+      { lat: 48.46, lon: 35.05, speedKmh: 18, directionDeg: 270 }
+    ]);
+    expect(blended).not.toBeNull();
+    expect(blended!.speedKmh).toBeGreaterThan(20);
+    expect(blended!.speedKmh).toBeLessThan(35);
+    expect(blended!.directionDeg).toBe(270);
+
+    // 2. Tailwind (blowing East 270->090) pushes Eastbound UAV faster than headwind + grows uncertainty over time
+    const t0 = 1_795_520_000_000;
+    const tailwind = computeCorridorKinematics({
+      anchorLat: 49.5,
+      anchorLon: 32.0,
+      publishedAt: t0,
+      now: t0 + 10_000,
+      headingDeg: 90,
+      trackType: "uav",
+      isJet: false,
+      windVector: { speedKmh: 36, directionDeg: 270 } // wind from 270 (West) blows toward 90 (East) = tailwind!
+    });
+    const headwind = computeCorridorKinematics({
+      anchorLat: 49.5,
+      anchorLon: 32.0,
+      publishedAt: t0,
+      now: t0 + 10_000,
+      headingDeg: 270,
+      trackType: "uav",
+      isJet: false,
+      windVector: { speedKmh: 36, directionDeg: 270 } // heading 270 into West wind = headwind!
+    });
+    expect(tailwind.liveSpeedMs).toBeGreaterThan(headwind.liveSpeedMs);
+
+    const later = computeCorridorKinematics({
+      anchorLat: 49.5,
+      anchorLon: 32.0,
+      publishedAt: t0,
+      now: t0 + 300_000,
+      headingDeg: 90,
+      trackType: "uav",
+      isJet: false,
+      hasCorridorVerification: true
+    });
+    expect(later.uncertaintyMeters).toBeGreaterThan(2_800);
+
+    // 3. Confirmed ballistic munition envelope
+    const ballistic = computeCorridorKinematics({
+      anchorLat: 48.5,
+      anchorLon: 35.0,
+      publishedAt: t0,
+      now: t0 + 5_000,
+      headingDeg: 315,
+      trackType: "munition",
+      isJet: false,
+      isBallistic: true
+    });
+    expect(ballistic.liveSpeedMs).toBeGreaterThan(300);
+
+    // 4. 1-to-1 corridor matching prevents two upstream UAVs collapsing onto a single downstream sighting
+    const matched = correlateCorridorSequence([
+      { id: "uav_a1", publishedAt: t0, lat: 49.0, lon: 36.0, trackType: "uav", isJet: false, heading: 270 },
+      { id: "uav_b1", publishedAt: t0 + 10_000, lat: 49.05, lon: 35.8, trackType: "uav", isJet: false, heading: 270 },
+      { id: "uav_downstream", publishedAt: t0 + 900_000, lat: 49.0, lon: 35.4, trackType: "uav", isJet: false }
+    ]);
+    expect(matched.supersededIds.size).toBe(1);
   });
 });

@@ -10,6 +10,7 @@ import { sendBotMessage, messageDeletionService, SIX_HOURS_MS, THIRTY_MINUTES_MS
 import {
   createStarsInvoiceLink,
   getDonationsSummary,
+  getTelegramBotStarTransactions,
   STARS_PRESET_AMOUNTS
 } from "./bot/starsPaymentService.js";
 export { sendBotMessage, messageDeletionService, SIX_HOURS_MS, THIRTY_MINUTES_MS, TEST_TTL_MS };
@@ -1397,7 +1398,29 @@ const server = createServer(async (req, res) => {
       currency: "XTR",
       presets: STARS_PRESET_AMOUNTS,
       botUsername: "AppEye_bot",
-      totalTransactions: summary.totalTransactions
+      directToBotOwner: true,
+      totalTransactions: summary.totalTransactions,
+      totalStars: summary.totalStars
+    });
+    return;
+  }
+
+  if (req.method === "GET" && url.pathname === "/api/admin/stars/summary") {
+    if (!isAuthorizedAdminOrIngest(req)) {
+      json(res, 401, { ok: false, error: "Unauthorized: admin API key required" });
+      return;
+    }
+    const [dbSummary, botTransactions] = await Promise.all([
+      getDonationsSummary(),
+      getTelegramBotStarTransactions(20)
+    ]);
+    json(res, 200, {
+      ok: true,
+      currency: "XTR",
+      botUsername: "AppEye_bot",
+      directToBotOwner: true,
+      ledger: dbSummary,
+      telegramBotTransactions: botTransactions
     });
     return;
   }

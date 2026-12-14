@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { fetchWithTimeout } from "../lib/compatFetch";
 
 interface SupportDeveloperModalProps {
@@ -7,7 +7,7 @@ interface SupportDeveloperModalProps {
   userId?: string;
 }
 
-const STARS_PRESETS = [25, 50, 100, 250] as const;
+const STARS_PRESETS = [25, 50, 100, 250, 500] as const;
 
 export const SupportDeveloperModal: React.FC<SupportDeveloperModalProps> = ({
   isOpen,
@@ -15,20 +15,71 @@ export const SupportDeveloperModal: React.FC<SupportDeveloperModalProps> = ({
   userId
 }) => {
   const [selectedAmount, setSelectedAmount] = useState<number>(50);
+  const [customInput, setCustomInput] = useState<string>("");
   const [submitting, setSubmitting] = useState(false);
   const [statusMessage, setStatusMessage] = useState<{ kind: "ok" | "info" | "err"; text: string } | null>(null);
   const [fallbackInvoiceUrl, setFallbackInvoiceUrl] = useState<string | null>(null);
+  const [communityStats, setCommunityStats] = useState<{
+    totalTransactions: number;
+    totalStars: number;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    let cancelled = false;
+    const loadInfo = async () => {
+      try {
+        let res = await fetchWithTimeout("/api/payments/stars/info", 5_000).catch(() => null);
+        if (!res || !res.ok) {
+          res = await fetchWithTimeout("https://eye-radar.onrender.com/api/payments/stars/info", 6_000).catch(
+            () => null
+          );
+        }
+        if (!res || !res.ok || cancelled) return;
+        const data = (await res.json().catch(() => null)) as {
+          ok?: boolean;
+          totalTransactions?: number;
+          totalStars?: number;
+        } | null;
+        if (!cancelled && data?.ok) {
+          setCommunityStats({
+            totalTransactions: Number(data.totalTransactions ?? 0),
+            totalStars: Number(data.totalStars ?? 0)
+          });
+        }
+      } catch {}
+    };
+    void loadInfo();
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen]);
 
   if (!isOpen) return null;
 
+  const parsedCustom = customInput.trim() ? Number.parseInt(customInput.trim(), 10) : NaN;
+  const effectiveAmount =
+    customInput.trim().length > 0 ? parsedCustom : selectedAmount;
+  const isAmountValid =
+    Number.isFinite(effectiveAmount) && effectiveAmount >= 1 && effectiveAmount <= 2500;
+
   const handlePayWithStars = async () => {
+    if (!isAmountValid) {
+      setStatusMessage({
+        kind: "err",
+        text: "Вкажіть цілу кількість зірок від 1 до 2500 ⭐."
+      });
+      return;
+    }
+
+    const amountToSend = Math.trunc(effectiveAmount);
     setSubmitting(true);
     setStatusMessage(null);
     setFallbackInvoiceUrl(null);
 
     const parsedUid = userId ? Number.parseInt(userId, 10) : NaN;
     const payload = {
-      amountStars: selectedAmount,
+      amountStars: amountToSend,
       ...(Number.isFinite(parsedUid) && parsedUid > 0 ? { userId: parsedUid } : {})
     };
 
@@ -71,8 +122,12 @@ export const SupportDeveloperModal: React.FC<SupportDeveloperModalProps> = ({
           if (invoiceStatus === "paid") {
             setStatusMessage({
               kind: "ok",
-              text: `Дякуємо! Підтримку у ${selectedAmount} Telegram Stars успішно зараховано.`
+              text: `Дякуємо! Підтримку у ${amountToSend} Telegram Stars успішно зараховано.`
             });
+            setCommunityStats((prev) => ({
+              totalTransactions: (prev?.totalTransactions ?? 0) + 1,
+              totalStars: (prev?.totalStars ?? 0) + amountToSend
+            }));
           } else if (invoiceStatus === "cancelled") {
             setStatusMessage({
               kind: "info",
@@ -110,7 +165,7 @@ export const SupportDeveloperModal: React.FC<SupportDeveloperModalProps> = ({
         <div className="support-modal-header">
           <div className="support-modal-title">
             <span aria-hidden="true">⭐</span>
-            <strong>ПІДТРИМАТИ РОЗРОБНИКА</strong>
+            <strong>ПІДТРИМАТИ РОЗРОБНИКІВ</strong>
           </div>
           <button type="button" className="tactical-menu-close" onClick={onClose} aria-label="Закрити">
             ✕
@@ -122,17 +177,44 @@ export const SupportDeveloperModal: React.FC<SupportDeveloperModalProps> = ({
           сервери моніторингу, карти та безперервне оповіщення. Усі функції EYE RADAR завжди безкоштовні.
         </p>
 
+        <div className="support-transparency-pill">
+          {communityStats && communityStats.totalTransactions > 0
+            ? `Спільнота вже підтримала: ${communityStats.totalTransactions} внесків (${communityStats.totalStars} ⭐) · 100% на баланс @AppEye_bot`
+            : "100% зірок надходить напряму на офіційний баланс @AppEye_bot для підтримки проєкту."}
+        </div>
+
         <div className="support-stars-grid">
           {STARS_PRESETS.map((amount) => (
             <button
               key={amount}
               type="button"
-              className={`support-star-chip ${selectedAmount === amount ? "selected" : ""}`}
-              onClick={() => setSelectedAmount(amount)}
+              className={`support-star-chip ${customInput.trim() === "" && selectedAmount === amount ? "selected" : ""}`}
+              onClick={() => {
+                setSelectedAmount(amount);
+                setCustomInput("");
+              }}
             >
               ⭐ {amount}
             </button>
           ))}
+        </div>
+
+        <div className="support-custom-row">
+          <label htmlFor="support-custom-stars" className="support-custom-label">
+            Своя сума (1–2500 ⭐):
+          </label>
+          <input
+            id="support-custom-stars"
+            type="number"
+            min={1}
+            max={2500}
+            step={1}
+            inputMode="numeric"
+            className="support-custom-input"
+            placeholder="Напр. 15"
+            value={customInput}
+            onChange={(e) => setCustomInput(e.target.value)}
+          />
         </div>
 
         {statusMessage && (
@@ -161,12 +243,12 @@ export const SupportDeveloperModal: React.FC<SupportDeveloperModalProps> = ({
           <button
             type="button"
             className="tactical-primary-btn"
-            disabled={submitting}
+            disabled={submitting || !isAmountValid}
             onClick={() => void handlePayWithStars()}
           >
             {submitting
               ? "⏳ Підготовка рахунку Telegram Stars..."
-              : `⭐ Підтримати на ${selectedAmount} Stars`}
+              : `⭐ Підтримати на ${isAmountValid ? Math.trunc(effectiveAmount) : "—"} Stars`}
           </button>
         </div>
       </div>

@@ -136,7 +136,7 @@ export class EyeRadarBotManager {
       { command: "setlocation", description: "Встановити місто чи координати для сповіщень" },
       { command: "radius", description: "Встановити радіус тривоги (наприклад: /radius 30)" },
       { command: "status", description: "Діагностика та статус системи eye-radar" },
-      { command: "support", description: "Підтримати розробника (Telegram Stars)" },
+      { command: "support", description: "Підтримати розробників (Telegram Stars)" },
       { command: "clean", description: "Очистити попередні повідомлення бота" },
       { command: "testdelete", description: "Тест автовидалення повідомлення (5 сек)" },
       { command: "report", description: "Повідомити про звук або спостереження БПЛА" }
@@ -588,9 +588,9 @@ export class EyeRadarBotManager {
       const chatId = ctx.chat.id;
       await sendBotMessage(
         chatId,
-        "⭐ *Підтримати розробника EYE RADAR*\n\n" +
-          "Добровільний внесок через *Telegram Stars* допомагає оплачувати сервери моніторингу та карти. Усі функції сервісу безкоштовні.\n\n" +
-          "_Оберіть суму нижче або скористайтесь меню Налаштування → Шари в Mini App (повідомлення видалиться через 30 хв):_",
+        "⭐ *Підтримати розробників EYE RADAR*\n\n" +
+          "100% добровільного внеску через *Telegram Stars* надходить напряму на баланс @AppEye_bot для оплати серверів моніторингу й розвитку карт. Усі функції сервісу завжди безкоштовні.\n\n" +
+          "_Оберіть суму нижче або скористайтесь Налаштування → Шари в Mini App (повідомлення видалиться через 30 хв):_",
         {
           parse_mode: "Markdown",
           ttlMs: THIRTY_MINUTES_MS,
@@ -598,7 +598,11 @@ export class EyeRadarBotManager {
           dedupKey: "cmd:support",
           reply_markup: {
             inline_keyboard: [
-              STARS_PRESET_AMOUNTS.map((amt) => ({
+              STARS_PRESET_AMOUNTS.slice(0, 3).map((amt) => ({
+                text: `⭐ ${amt}`,
+                callback_data: `stars_pay:${amt}`
+              })),
+              STARS_PRESET_AMOUNTS.slice(3).map((amt) => ({
                 text: `⭐ ${amt}`,
                 callback_data: `stars_pay:${amt}`
               }))

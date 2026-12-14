@@ -464,8 +464,8 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
           else if (text.startsWith("/support")) {
             await sendBotMessage(
               chatId,
-              "⭐ *Підтримати розробника EYE RADAR*\n\n" +
-                "Добровільний внесок через *Telegram Stars* допомагає оплачувати сервери моніторингу та карти. Усі функції сервісу безкоштовні.\n\n" +
+              "⭐ *Підтримати розробників EYE RADAR*\n\n" +
+                "100% добровільного внеску через *Telegram Stars* надходить напряму на баланс @AppEye_bot для оплати серверів моніторингу та карт. Усі функції сервісу завжди безкоштовні.\n\n" +
                 "_Оберіть суму нижче (повідомлення буде автоматично видалено через 30 хвилин):_",
               {
                 parse_mode: "Markdown",
@@ -474,7 +474,11 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
                 dedupKey: "cmd:support",
                 reply_markup: {
                   inline_keyboard: [
-                    STARS_PRESET_AMOUNTS.map((amt) => ({
+                    STARS_PRESET_AMOUNTS.slice(0, 3).map((amt) => ({
+                      text: `⭐ ${amt}`,
+                      callback_data: `stars_pay:${amt}`
+                    })),
+                    STARS_PRESET_AMOUNTS.slice(3).map((amt) => ({
                       text: `⭐ ${amt}`,
                       callback_data: `stars_pay:${amt}`
                     }))

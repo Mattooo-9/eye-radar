@@ -5,7 +5,7 @@ import { createLogger } from "../observability/logger.js";
 
 const log = createLogger("stars-payments");
 
-export const STARS_PRESET_AMOUNTS = [25, 50, 100, 250] as const;
+export const STARS_PRESET_AMOUNTS = [25, 50, 100, 250, 500] as const;
 export const MIN_STARS = 1;
 export const MAX_STARS = 2500;
 
@@ -130,12 +130,12 @@ export async function createStarsInvoiceLink(params: {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        title: "Підтримка розробника EYE RADAR",
-        description: "Добровільна підтримка серверів, карт та розвитку цивільного сервісу оповіщень EYE RADAR.",
+        title: "Підтримати розробників EYE RADAR",
+        description: "100% добровільного внеску надходить напряму на баланс @AppEye_bot для оплати серверів моніторингу та розвитку цивільного оповіщення.",
         payload,
         provider_token: "",
         currency: "XTR",
-        prices: [{ label: "Підтримка EYE RADAR", amount }]
+        prices: [{ label: "Підтримка розробників EYE RADAR", amount }]
       }),
       signal: AbortSignal.timeout(6000)
     });
@@ -323,12 +323,12 @@ export async function sendStarsInvoiceToChat(
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         chat_id: chatId,
-        title: "Підтримка розвитку EYE RADAR",
-        description: `Добровільний внесок ${amount} ⭐ на сервери моніторингу та цивільне оповіщення. Усі функції EYE RADAR безкоштовні.`,
+        title: "Підтримати розробників EYE RADAR",
+        description: `Добровільний внесок ${amount} ⭐: 100% надходить напряму на баланс @AppEye_bot на сервери та розвиток сервісу.`,
         payload,
         provider_token: "",
         currency: "XTR",
-        prices: [{ label: "Добровільна підтримка EYE RADAR", amount }]
+        prices: [{ label: "Добровільна підтримка розробників", amount }]
       }),
       signal: AbortSignal.timeout(6000)
     });
@@ -354,6 +354,52 @@ export async function sendStarsInvoiceToChat(
   } catch (err) {
     log.warn({ error: err instanceof Error ? err.message : String(err) }, "Stars sendInvoice network error");
     return { ok: false, error: "Помилка з'єднання з Telegram при надсиланні рахунку." };
+  }
+}
+
+export async function getTelegramBotStarTransactions(limit = 20): Promise<{
+  ok: boolean;
+  transactionsCount?: number;
+  netStars?: number;
+  error?: string;
+}> {
+  const token = getBotToken();
+  if (!token) {
+    return { ok: false, error: "BOT_TOKEN not configured" };
+  }
+  const safeLimit = Math.max(1, Math.min(100, Math.trunc(limit)));
+  try {
+    const res = await fetch(`https://api.telegram.org/bot${token}/getStarTransactions?limit=${safeLimit}`, {
+      signal: AbortSignal.timeout(6000)
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      result?: {
+        transactions?: Array<{
+          amount?: number;
+          source?: { type?: string };
+          receiver?: { type?: string };
+        }>;
+      };
+      description?: string;
+    };
+    if (!res.ok || !data.ok) {
+      return { ok: false, error: data.description || `HTTP ${res.status}` };
+    }
+    const txs = Array.isArray(data.result?.transactions) ? data.result.transactions : [];
+    let netStars = 0;
+    for (const tx of txs) {
+      if (typeof tx?.amount === "number" && Number.isFinite(tx.amount)) {
+        netStars += tx.amount;
+      }
+    }
+    return {
+      ok: true,
+      transactionsCount: txs.length,
+      netStars
+    };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }
 }
 

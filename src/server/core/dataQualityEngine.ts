@@ -598,13 +598,22 @@ function bearingDeg(lat1: number, lon1: number, lat2: number, lon2: number): num
   return ((Math.atan2(y, x) * 180) / Math.PI + 360) % 360;
 }
 
+interface CorridorCandidateEdge {
+  prev: CorridorPointCandidate;
+  curr: CorridorPointCandidate;
+  brg: number;
+  distM: number;
+  speedMs: number;
+  cost: number;
+}
+
 /**
  * Mathematically links consecutive real Air Force sightings P1(t1) -> P2(t2) of the same aerial threat class
- * along a physically valid speed & bearing corridor (both regional hops and urban 1-min waypoint hops):
+ * using global minimum-cost 1-to-1 kinematic assignment (preventing two upstream objects colliding on one
+ * downstream sighting) and exponential multi-leg speed smoothing along verified corridors:
  * - Propeller UAV: 85 .. 310 km/h
  * - Jet-powered UAV: 190 .. 750 km/h
- * - Cruise missile: 450 .. 1450 km/h
- * Suppresses the upstream stale ghost P1 once superseded by P2 and records empirical velocity + [P1..Pk] trail!
+ * - Cruise/Ballistic missile: 450 .. 1450 km/h
  */
 export function correlateCorridorSequence(candidates: CorridorPointCandidate[]): CorridorCorrelationOutcome {
   const supersededIds = new Set<string>();
@@ -613,11 +622,10 @@ export function correlateCorridorSequence(candidates: CorridorPointCandidate[]):
   const trailById = new Map<string, Array<[number, number, number]>>();
 
   const sorted = [...candidates].sort((a, b) => a.publishedAt - b.publishedAt);
+  const edges: CorridorCandidateEdge[] = [];
+
   for (let i = 0; i < sorted.length; i++) {
     const prev = sorted[i];
-    if (supersededIds.has(prev.id)) continue;
-
-    let bestNext: { item: CorridorPointCandidate; brg: number; distM: number; speedMs: number } | null = null;
     for (let j = i + 1; j < sorted.length; j++) {
       const curr = sorted[j];
       if (curr.trackType !== prev.trackType || curr.isJet !== prev.isJet) continue;
@@ -628,7 +636,7 @@ export function correlateCorridorSequence(candidates: CorridorPointCandidate[]):
       const distM = haversineMeters(prev.lat, prev.lon, curr.lat, curr.lon);
       if (distM < 2_200 || distM > 220_000) continue;
 
-      const speedKmh = (distM / 1000) / dtHours;
+      const speedKmh = distM / 1000 / dtHours;
       const [minKmh, maxKmh] =
         prev.trackType === "munition"
           ? [450, 1450]
@@ -638,8 +646,6 @@ export function correlateCorridorSequence(candidates: CorridorPointCandidate[]):
       if (speedKmh < minKmh || speedKmh > maxKmh) continue;
 
       const brg = Math.round(bearingDeg(prev.lat, prev.lon, curr.lat, curr.lon)) % 360;
-      // Allow up to 100° turn on short maneuvering regional hops (<= 60 km, e.g. Kamianske 180° -> Karnaukhivka/Dnipro 105°),
-      // and 60° on long-range inter-oblast legs.
       const maxTurnPrev = distM <= 60_000 ? 100 : 60;
       if (typeof prev.heading === "number" && angularDiffDeg(prev.heading, brg) > maxTurnPrev) {
         continue;
@@ -648,23 +654,44 @@ export function correlateCorridorSequence(candidates: CorridorPointCandidate[]):
         continue;
       }
 
+      const nominalKmh = prev.trackType === "munition" ? 820 : prev.isJet ? 330 : 165;
+      const anglePenalty = typeof prev.heading === "number" ? angularDiffDeg(prev.heading, brg) / 35 : 0;
+      const speedPenalty = Math.abs(speedKmh - nominalKmh) / nominalKmh;
+      const cost = anglePenalty + speedPenalty + 0.5 * (distM / 80_000);
       const speedMs = Math.round((speedKmh / 3.6) * 10) / 10;
-      if (!bestNext || distM < bestNext.distM) {
-        bestNext = { item: curr, brg, distM, speedMs };
-      }
-    }
 
-    if (bestNext) {
-      supersededIds.add(prev.id);
-      const prevTrail = trailById.get(prev.id) ?? [[prev.lat, prev.lon, prev.publishedAt]];
-      trailById.set(bestNext.item.id, [
-        ...prevTrail,
-        [bestNext.item.lat, bestNext.item.lon, bestNext.item.publishedAt]
-      ]);
-      derivedSpeedMsById.set(bestNext.item.id, bestNext.speedMs);
-      if (typeof bestNext.item.heading !== "number") {
-        derivedHeadingById.set(bestNext.item.id, bestNext.brg);
-      }
+      edges.push({ prev, curr, brg, distM, speedMs, cost });
+    }
+  }
+
+  edges.sort((a, b) => a.cost - b.cost || a.distM - b.distM);
+  const usedUpstream = new Set<string>();
+  const claimedDownstream = new Set<string>();
+  const selectedEdges: CorridorCandidateEdge[] = [];
+
+  for (const edge of edges) {
+    if (usedUpstream.has(edge.prev.id) || claimedDownstream.has(edge.curr.id)) continue;
+    usedUpstream.add(edge.prev.id);
+    claimedDownstream.add(edge.curr.id);
+    selectedEdges.push(edge);
+  }
+
+  selectedEdges.sort((a, b) => a.prev.publishedAt - b.prev.publishedAt || a.curr.publishedAt - b.curr.publishedAt);
+  for (const edge of selectedEdges) {
+    supersededIds.add(edge.prev.id);
+    const prevTrail = trailById.get(edge.prev.id) ?? [[edge.prev.lat, edge.prev.lon, edge.prev.publishedAt]];
+    trailById.set(edge.curr.id, [
+      ...prevTrail,
+      [edge.curr.lat, edge.curr.lon, edge.curr.publishedAt]
+    ]);
+    const prevDerivedSpeed = derivedSpeedMsById.get(edge.prev.id);
+    const smoothedSpeedMs =
+      typeof prevDerivedSpeed === "number" && prevDerivedSpeed > 0
+        ? Math.round((0.65 * edge.speedMs + 0.35 * prevDerivedSpeed) * 10) / 10
+        : edge.speedMs;
+    derivedSpeedMsById.set(edge.curr.id, smoothedSpeedMs);
+    if (typeof edge.curr.heading !== "number") {
+      derivedHeadingById.set(edge.curr.id, edge.brg);
     }
   }
 
@@ -672,10 +699,10 @@ export function correlateCorridorSequence(candidates: CorridorPointCandidate[]):
 }
 
 /**
- * Computes bounded real-time corridor kinematic propagation from an Air Force sighting anchor:
- * - For inbound approach dispatches ("heading toward <City>", "approaching <City>"), positions the aircraft/UAV
- *   upstream of <City> at t=publishedAt along the reciprocal course so it visibly flies INTO <City> in real time!
- * - Smoothly damps velocity with a continuous flight floor so active airborne targets NEVER freeze at 0 km/h!
+ * Computes wind-compensated corridor kinematic propagation and physically growing spatial uncertainty:
+ * - For inbound approach dispatches ("heading toward <City>", "approaching <City>"), anchors upstream so the object flies INTO <City>.
+ * - Projects live 120m UAV flight-level meteorological wind onto course when empirical P1->P2 speed is unavailable.
+ * - Computes honest time-expanding spatial uncertainty radius sigma(t) instead of a fixed constant.
  */
 export function computeCorridorKinematics(params: {
   anchorLat: number;
@@ -685,11 +712,15 @@ export function computeCorridorKinematics(params: {
   headingDeg?: number;
   trackType: TrackType;
   isJet: boolean;
+  isBallistic?: boolean;
   isInboundApproach?: boolean;
   empiricalSpeedMs?: number;
+  windVector?: { speedKmh: number; directionDeg: number } | null;
+  isSubregionFallback?: boolean;
+  hasCorridorVerification?: boolean;
   destLat?: number;
   destLon?: number;
-}): { lat: number; lon: number; liveSpeedMs: number } {
+}): { lat: number; lon: number; liveSpeedMs: number; uncertaintyMeters: number } {
   const {
     anchorLat,
     anchorLon,
@@ -698,19 +729,35 @@ export function computeCorridorKinematics(params: {
     headingDeg,
     trackType,
     isJet,
+    isBallistic = false,
     isInboundApproach = false,
     empiricalSpeedMs,
+    windVector,
+    isSubregionFallback = false,
+    hasCorridorVerification = false,
     destLat,
     destLon
   } = params;
+
+  const sigma0 = isSubregionFallback ? 12_000 : hasCorridorVerification ? 2_800 : 3_600;
   if (typeof headingDeg !== "number" || !Number.isFinite(headingDeg) || headingDeg < 0) {
-    return { lat: anchorLat, lon: anchorLon, liveSpeedMs: 0 };
+    return { lat: anchorLat, lon: anchorLon, liveSpeedMs: 0, uncertaintyMeters: sigma0 };
   }
 
-  const maxEmpiricalCapMs = trackType === "munition" ? 260 : trackType === "bomb" ? 200 : isJet ? 112 : 68;
+  const maxEmpiricalCapMs = isBallistic
+    ? 520
+    : trackType === "munition"
+    ? 260
+    : trackType === "bomb"
+    ? 200
+    : isJet
+    ? 112
+    : 68;
   const baseCruiseMs =
     typeof empiricalSpeedMs === "number" && empiricalSpeedMs > 15
       ? Math.min(maxEmpiricalCapMs, empiricalSpeedMs)
+      : isBallistic
+      ? 460
       : trackType === "munition"
       ? 215
       : trackType === "bomb"
@@ -720,6 +767,23 @@ export function computeCorridorKinematics(params: {
       : 46;
 
   const hRad = (headingDeg * Math.PI) / 180;
+  let effectiveCruiseMs = baseCruiseMs;
+  if (
+    windVector &&
+    Number.isFinite(windVector.speedKmh) &&
+    Number.isFinite(windVector.directionDeg) &&
+    !(typeof empiricalSpeedMs === "number" && empiricalSpeedMs > 15) &&
+    (trackType === "uav" || trackType === "bomb")
+  ) {
+    const windToRad = (((windVector.directionDeg + 180) % 360) * Math.PI) / 180;
+    const wAlongMs = (windVector.speedKmh / 3.6) * Math.cos(windToRad - hRad);
+    const minCruiseMs = trackType === "bomb" ? 115 : isJet ? 55 : 28;
+    effectiveCruiseMs = Math.max(
+      minCruiseMs,
+      Math.min(maxEmpiricalCapMs, baseCruiseMs + 0.75 * wAlongMs)
+    );
+  }
+
   const latCos = Math.cos((anchorLat * Math.PI) / 180) || 1;
 
   // When message states "heading toward / approaching <Place>" (not "passed <Place>"), start upstream of <Place>
@@ -728,14 +792,30 @@ export function computeCorridorKinematics(params: {
   let effectiveDestLat = destLat;
   let effectiveDestLon = destLon;
   if (isInboundApproach && effectiveDestLat === undefined && effectiveDestLon === undefined) {
-    const leadDistM = trackType === "munition" ? 26_000 : trackType === "bomb" ? 14_000 : isJet ? 18_000 : 12_500;
+    const leadDistM = isBallistic
+      ? 42_000
+      : trackType === "munition"
+      ? 26_000
+      : trackType === "bomb"
+      ? 14_000
+      : isJet
+      ? 18_000
+      : 12_500;
     startLat = anchorLat - (leadDistM * Math.cos(hRad)) / 111_139;
     startLon = anchorLon - (leadDistM * Math.sin(hRad)) / (111_139 * latCos);
     effectiveDestLat = anchorLat;
     effectiveDestLon = anchorLon;
   }
 
-  const maxExcursionM = trackType === "munition" ? 58_000 : trackType === "bomb" ? 28_000 : isJet ? 36_000 : 28_000;
+  const maxExcursionM = isBallistic
+    ? 95_000
+    : trackType === "munition"
+    ? 58_000
+    : trackType === "bomb"
+    ? 28_000
+    : isJet
+    ? 36_000
+    : 28_000;
   let capDistM = maxExcursionM;
   if (typeof effectiveDestLat === "number" && typeof effectiveDestLon === "number") {
     const dToDest = haversineMeters(startLat, startLon, effectiveDestLat, effectiveDestLon);
@@ -745,10 +825,7 @@ export function computeCorridorKinematics(params: {
     }
   }
 
-  // Choose time-constant tauSec = max(220, capDistM / baseCruiseMs) so d(t) = capDistM * (1 - exp(-t / tauSec))
-  // asymptotically approaches capDistM smoothly without hitting a wall, AND liveSpeedMs equals the EXACT
-  // analytical derivative d(advanceM)/dt so 1 Hz trackManager.tick() matches 10s poll updates with ZERO rubber-banding!
-  const tauSec = Math.max(220, capDistM / baseCruiseMs);
+  const tauSec = Math.max(220, capDistM / effectiveCruiseMs);
   const elapsedSec = Math.max(0, (now - publishedAt) / 1000);
   const advanceM = capDistM * (1 - Math.exp(-elapsedSec / tauSec));
   const rawInstMs = (capDistM / tauSec) * Math.exp(-elapsedSec / tauSec);
@@ -758,9 +835,15 @@ export function computeCorridorKinematics(params: {
   const nextLat = startLat + (advanceM * Math.cos(hRad)) / 111_139;
   const nextLon = startLon + (advanceM * Math.sin(hRad)) / (111_139 * startLatCos);
 
+  const alpha = hasCorridorVerification ? 0.2 : 0.28;
+  const uncertaintyMeters = Math.round(
+    Math.min(28_000, Math.hypot(sigma0, alpha * effectiveCruiseMs * Math.min(elapsedSec, 900)))
+  );
+
   return {
     lat: Math.round(nextLat * 1_000_000) / 1_000_000,
     lon: Math.round(nextLon * 1_000_000) / 1_000_000,
-    liveSpeedMs: instantaneousMs
+    liveSpeedMs: instantaneousMs,
+    uncertaintyMeters
   };
 }
