@@ -1,8 +1,6 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { Suspense, lazy, useEffect, useMemo, useState } from "react";
 import ErrorBoundary from "./components/ErrorBoundary";
 import type { Map } from "maplibre-gl";
-import { AiBriefingModal } from "./components/AiBriefingModal";
-import { CitizenReportModal } from "./components/CitizenReportModal";
 import { LOCATIONS } from "./components/CitySelector";
 import { LiveTimelineBar, type PerformanceTier } from "./components/LiveTimelineBar";
 import { MapView, type SolarMode, type VisionMode } from "./components/MapView";
@@ -15,7 +13,6 @@ import {
   type TacticalFilters
 } from "./types";
 import { TacticalTopBar } from "./components/TacticalTopBar";
-import { TacticalMenuModal } from "./components/TacticalMenuModal";
 import { ImpactCard } from "./components/ImpactCard";
 import { TargetCard } from "./components/TargetCard";
 import { LocationCard } from "./components/LocationCard";
@@ -24,7 +21,20 @@ import { type ImpactEvent, type TrackPacket, useWsRadar } from "./hooks/useWsRad
 import { haversineMeters } from "./lib/geo";
 import { soundEngine } from "./lib/sound";
 import { useTrustedLocation } from "./location/useTrustedLocation";
-import { LocationSetupModal, type ConfirmedLocation } from "./components/LocationSetupModal";
+import type { ConfirmedLocation } from "./components/LocationSetupModal";
+
+const TacticalMenuModal = lazy(() =>
+  import("./components/TacticalMenuModal").then((m) => ({ default: m.TacticalMenuModal }))
+);
+const AiBriefingModal = lazy(() =>
+  import("./components/AiBriefingModal").then((m) => ({ default: m.AiBriefingModal }))
+);
+const CitizenReportModal = lazy(() =>
+  import("./components/CitizenReportModal").then((m) => ({ default: m.CitizenReportModal }))
+);
+const LocationSetupModal = lazy(() =>
+  import("./components/LocationSetupModal").then((m) => ({ default: m.LocationSetupModal }))
+);
 import { isControlledUkraineLocationClient } from "./lib/ukraineBorders";
 import { detectHardwareTier } from "./lib/hardwareBenchmark.js";
 import { trackStore, isCivilAviation } from "./lib/trackStore.js";
@@ -810,62 +820,66 @@ export const App = () => {
         </button>
       )}
 
-      {/* 3. The Unified Tactical Options Drawer / Dropdown */}
-      <TacticalMenuModal
-        isOpen={tacticalMenuOpen}
-        onClose={() => setTacticalMenuOpen(false)}
-        map={mapInstance}
-        visionMode={visionMode}
-        onSelectVision={(mode) => setVisionMode(mode)}
-        solarMode={solarMode}
-        onSelectSolarMode={(mode) => setSolarMode(mode)}
-        showWeather={showWeather}
-        onToggleWeather={() => setShowWeather((prev) => !prev)}
-        showSatellites={showSatellites}
-        onToggleSatellites={() => setShowSatellites((prev) => !prev)}
-        showFrontline={showFrontline}
-        onToggleFrontline={() => setShowFrontline((prev) => !prev)}
-        showFirms={showFirms}
-        onToggleFirms={() => setShowFirms((prev) => !prev)}
-        showAviation={showAviation}
-        onToggleAviation={() => setShowAviation((prev) => !prev)}
-        showAlerts={showAlerts}
-        onToggleAlerts={() => setShowAlerts((prev) => !prev)}
-        showUncertainty={showUncertainty}
-        onToggleUncertainty={() => setShowUncertainty((prev) => !prev)}
-        soundEnabled={filters.sound !== false}
-        onToggleSound={() => handleToggleFilter("sound")}
-        filters={filters}
-        onToggleFilter={handleToggleFilter}
-        threatOnly={threatOnly}
-        onToggleThreatOnly={() => setThreatOnly((prev) => !prev)}
-        uavCount={targetCounts.uav}
-        munitionCount={targetCounts.munition}
-        bombCount={targetCounts.bomb}
-        fpvCount={targetCounts.fpv}
-        aircraftCount={targetCounts.aircraft}
-        heloCount={targetCounts.helo}
-        totalTrackCount={filteredPackets.length}
-        onFitAllTargets={handleFitAllTargets}
-        location={location}
-        confirmedLocation={confirmedLocation}
-        isManual={isManual}
-        isPickingLocation={isPickingLocation}
-        onTogglePickLocation={() => setIsPickingLocation((prev) => !prev)}
-        onResetGps={resetToGps}
-        onOpenChangeLocation={() => setLocationSetupOpen(true)}
-        onFlyToUser={handleFlyToUser}
-        onSelectCity={handleSelectCity}
-        impacts={impacts}
-        onFlyToCoord={(lat, lon) => {
-          mapInstance?.flyTo({ center: [lon, lat], zoom: 12.5, duration: 1200 });
-        }}
-        onOpenBriefing={() => setBriefingOpen(true)}
-        onOpenReport={() => setReportOpen(true)}
-        activeAlerts={activeAlerts}
-        alertStatus={alertState.status}
-        alertsUpdatedAt={alertState.lastConfirmedAt}
-      />
+      {/* 3. The Unified Tactical Options Drawer / Dropdown (lazy-loaded to keep initial boot lean) */}
+      {tacticalMenuOpen && (
+        <Suspense fallback={null}>
+          <TacticalMenuModal
+            isOpen={tacticalMenuOpen}
+            onClose={() => setTacticalMenuOpen(false)}
+            map={mapInstance}
+            visionMode={visionMode}
+            onSelectVision={(mode) => setVisionMode(mode)}
+            solarMode={solarMode}
+            onSelectSolarMode={(mode) => setSolarMode(mode)}
+            showWeather={showWeather}
+            onToggleWeather={() => setShowWeather((prev) => !prev)}
+            showSatellites={showSatellites}
+            onToggleSatellites={() => setShowSatellites((prev) => !prev)}
+            showFrontline={showFrontline}
+            onToggleFrontline={() => setShowFrontline((prev) => !prev)}
+            showFirms={showFirms}
+            onToggleFirms={() => setShowFirms((prev) => !prev)}
+            showAviation={showAviation}
+            onToggleAviation={() => setShowAviation((prev) => !prev)}
+            showAlerts={showAlerts}
+            onToggleAlerts={() => setShowAlerts((prev) => !prev)}
+            showUncertainty={showUncertainty}
+            onToggleUncertainty={() => setShowUncertainty((prev) => !prev)}
+            soundEnabled={filters.sound !== false}
+            onToggleSound={() => handleToggleFilter("sound")}
+            filters={filters}
+            onToggleFilter={handleToggleFilter}
+            threatOnly={threatOnly}
+            onToggleThreatOnly={() => setThreatOnly((prev) => !prev)}
+            uavCount={targetCounts.uav}
+            munitionCount={targetCounts.munition}
+            bombCount={targetCounts.bomb}
+            fpvCount={targetCounts.fpv}
+            aircraftCount={targetCounts.aircraft}
+            heloCount={targetCounts.helo}
+            totalTrackCount={filteredPackets.length}
+            onFitAllTargets={handleFitAllTargets}
+            location={location}
+            confirmedLocation={confirmedLocation}
+            isManual={isManual}
+            isPickingLocation={isPickingLocation}
+            onTogglePickLocation={() => setIsPickingLocation((prev) => !prev)}
+            onResetGps={resetToGps}
+            onOpenChangeLocation={() => setLocationSetupOpen(true)}
+            onFlyToUser={handleFlyToUser}
+            onSelectCity={handleSelectCity}
+            impacts={impacts}
+            onFlyToCoord={(lat, lon) => {
+              mapInstance?.flyTo({ center: [lon, lat], zoom: 12.5, duration: 1200 });
+            }}
+            onOpenBriefing={() => setBriefingOpen(true)}
+            onOpenReport={() => setReportOpen(true)}
+            activeAlerts={activeAlerts}
+            alertStatus={alertState.status}
+            alertsUpdatedAt={alertState.lastConfirmedAt}
+          />
+        </Suspense>
+      )}
 
       {/* 4. Active Target Flyout Card (dynamically updated with live telemetry) */}
       {(() => {
@@ -1061,33 +1075,45 @@ export const App = () => {
         </div>
       )}
 
-      {/* Modals */}
-      <AiBriefingModal
-        isOpen={briefingOpen}
-        cityName={selectedCityName}
-        userLat={confirmedLocation ? confirmedLocation.lat : location?.lat}
-        userLon={confirmedLocation ? confirmedLocation.lon : location?.lon}
-        onClose={() => setBriefingOpen(false)}
-      />
+      {/* Modals (lazy-loaded on demand for fast budget-phone startup) */}
+      {briefingOpen && (
+        <Suspense fallback={null}>
+          <AiBriefingModal
+            isOpen={briefingOpen}
+            cityName={selectedCityName}
+            userLat={confirmedLocation ? confirmedLocation.lat : location?.lat}
+            userLon={confirmedLocation ? confirmedLocation.lon : location?.lon}
+            onClose={() => setBriefingOpen(false)}
+          />
+        </Suspense>
+      )}
 
-      <CitizenReportModal
-        isOpen={reportOpen}
-        location={location}
-        trustScore={trustScore}
-        onClose={() => setReportOpen(false)}
-      />
+      {reportOpen && (
+        <Suspense fallback={null}>
+          <CitizenReportModal
+            isOpen={reportOpen}
+            location={location}
+            trustScore={trustScore}
+            onClose={() => setReportOpen(false)}
+          />
+        </Suspense>
+      )}
 
-      <LocationSetupModal
-        isOpen={locationSetupOpen}
-        onClose={() => setLocationSetupOpen(false)}
-        currentLocation={confirmedLocation}
-        onConfirmLocation={handleConfirmLocation}
-        onStartPickOnMap={() => {
-          setIsPickingLocation(true);
-          setLocationSetupOpen(false);
-        }}
-        isFirstLaunch={!isConfirmed}
-      />
+      {locationSetupOpen && (
+        <Suspense fallback={null}>
+          <LocationSetupModal
+            isOpen={locationSetupOpen}
+            onClose={() => setLocationSetupOpen(false)}
+            currentLocation={confirmedLocation}
+            onConfirmLocation={handleConfirmLocation}
+            onStartPickOnMap={() => {
+              setIsPickingLocation(true);
+              setLocationSetupOpen(false);
+            }}
+            isFirstLaunch={!isConfirmed}
+          />
+        </Suspense>
+      )}
     </main>
   );
 };

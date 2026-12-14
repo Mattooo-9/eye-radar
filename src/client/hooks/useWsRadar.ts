@@ -339,22 +339,35 @@ export const useWsRadar = (
       }
     };
 
-    const connect = async () => {
+    let activeWsUrl = determineWsUrl();
+    let configSynced = false;
+
+    const connect = (overrideUrl?: string) => {
       if (unmounted) return;
       setConnectionState("connecting");
 
-      let wsUrl = determineWsUrl();
-      try {
-        const response = await fetchWithTimeout("/api/config", 4000);
-        if (response.ok) {
-          const config = (await response.json()) as ConfigResponse;
-          if (config.mapStyleUrl) setMapStyleUrl(config.mapStyleUrl);
-          if (config.pmtilesUrl) setPmtilesUrl(config.pmtilesUrl);
-          wsUrl = determineWsUrl(config.wsUrl);
-        }
-      } catch {}
+      const wsUrl = overrideUrl || activeWsUrl;
 
-      if (unmounted) return;
+      // Load /api/config in parallel without delaying initial WebSocket handshake by 400-800ms!
+      if (!configSynced) {
+        configSynced = true;
+        void fetchWithTimeout("/api/config", 4000)
+          .then((response) => (response.ok ? (response.json() as Promise<ConfigResponse>) : null))
+          .then((config) => {
+            if (unmounted || !config) return;
+            if (config.mapStyleUrl) setMapStyleUrl(config.mapStyleUrl);
+            if (config.pmtilesUrl) setPmtilesUrl(config.pmtilesUrl);
+            const resolved = determineWsUrl(config.wsUrl);
+            if (resolved !== activeWsUrl) {
+              activeWsUrl = resolved;
+              try {
+                socketRef.current?.close();
+              } catch {}
+              connect(resolved);
+            }
+          })
+          .catch(() => {});
+      }
 
       try {
         const socket = new WebSocket(wsUrl);

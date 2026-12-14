@@ -151,14 +151,17 @@ export function getTargetDisplayMeta(
   }
 
   if (type === "munition") {
+    const isBallistic = /баліст|іскандер|кинджал|циркон|ballistic|iskander|kinzhal|zircon/i.test(cleanModel);
     return {
-      modelName: cleanModel || "Ракетна ціль (тип не уточнено)",
-      categoryLabel: "Ракетна загроза",
+      modelName: cleanModel || (isBallistic ? "Балістична ракета" : "Крилата ракета (тип не уточнено)"),
+      categoryLabel: isBallistic ? "Балістична / аеробалістична ракета" : "Крилата / керована ракета",
       dataCategory,
       dataCategoryBadge,
       threatLevel: "CRITICAL",
-      color: "#f97316",
-      safetyNote: "Підвищена небезпека. Перебувайте в укритті до офіційного відбою тривоги."
+      color: isBallistic ? "#ff3b1f" : "#f97316",
+      safetyNote: isBallistic
+        ? "Надвисока швидкість підльоту. Негайно перейдіть у капітальне укриття!"
+        : "Підвищена небезпека. Перебувайте в укритті до офіційного відбою тривоги."
     };
   }
 
@@ -175,14 +178,22 @@ export function getTargetDisplayMeta(
   }
 
   if (type === "uav") {
+    const isJet = /реактив|jet|238|герань-3/i.test(cleanModel);
+    const isRecon = /розвід|recon|orlan|zala|supercam|орлан|суперкам/i.test(cleanModel);
     return {
       modelName: cleanModel || "БпЛА (тип не уточнено)",
-      categoryLabel: "Безпілотний літальний апарат",
+      categoryLabel: isJet
+        ? "Реактивний ударний БпЛА"
+        : isRecon
+        ? "Розвідувальний БпЛА"
+        : "Ударний БпЛА",
       dataCategory,
       dataCategoryBadge,
-      threatLevel: "HIGH",
-      color: "#ef4444",
-      safetyNote: "Слідкуйте за офіційними сповіщеннями та тримайтесь подалі від вікон."
+      threatLevel: isRecon ? "MEDIUM" : "HIGH",
+      color: isJet ? "#f43f5e" : isRecon ? "#f59e0b" : "#ef4444",
+      safetyNote: isRecon
+        ? "Можлива дорозвідка цілей перед ударом. Слідкуйте за офіційними сповіщеннями."
+        : "Слідкуйте за офіційними сповіщеннями та тримайтесь подалі від вікон."
     };
   }
 

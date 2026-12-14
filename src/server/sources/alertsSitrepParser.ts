@@ -216,9 +216,10 @@ export function parseKyivTimeToUtcMs(hhmm: string, now = Date.now()): number {
 }
 
 const UK_END = "(?![а-яіїєґ'’])";
-// Negative lookahead prevents "from the north of Chernihiv region" or "to the north of Kyiv region"
-// (which name geographic subregions!) from being misread as pure 180°/0° compass vectors!
+// Negative lookahead prevents "from the north of Chernihiv region" or "з півночі Київщини"
+// (which name geographic subregions!) from being misread as pure 180°/0°/270°/90° compass vectors!
 const NO_OF = "(?!\\s+of\\b)";
+const UK_NO_REG = "(?!\\s+[а-яіїєґ'’-]+(?:щин|ччин|област|р-н|район))";
 
 const DIRECTION_RULES: Array<{ heading: number; re: RegExp }> = [
   {
@@ -252,28 +253,28 @@ const DIRECTION_RULES: Array<{ heading: number; re: RegExp }> = [
   {
     heading: 270,
     re: new RegExp(
-      `from the east\\b${NO_OF}|toward(?:s)? the west\\b${NO_OF}|to the west\\b${NO_OF}|westward|\\bwestern\\s+(?:direction|course)|heading\\s+(?:toward(?:s)?\\s+(?:the\\s+)?)?west\\b${NO_OF}|course\\s+west\\b${NO_OF}|у\\s+західному\\s+напрямку|на\\s+захід${UK_END}|зі\\s+сходу${UK_END}|з\\s+сходу${UK_END}`,
+      `from the east\\b${NO_OF}|toward(?:s)? the west\\b${NO_OF}|to the west\\b${NO_OF}|westward|\\bwestern\\s+(?:direction|course)|heading\\s+(?:toward(?:s)?\\s+(?:the\\s+)?)?west\\b${NO_OF}|course\\s+west\\b${NO_OF}|у\\s+західному\\s+напрямку|курс\\s+(?:на\\s+)?захід${UK_END}|на\\s+захід${UK_END}${UK_NO_REG}|зі\\s+сходу${UK_END}${UK_NO_REG}|з\\s+сходу${UK_END}${UK_NO_REG}`,
       "i"
     )
   },
   {
     heading: 90,
     re: new RegExp(
-      `from the west\\b${NO_OF}|toward(?:s)? the east\\b${NO_OF}|to the east\\b${NO_OF}|eastward|\\beastern\\s+(?:direction|course)|heading\\s+(?:toward(?:s)?\\s+(?:the\\s+)?)?east\\b${NO_OF}|course\\s+east\\b${NO_OF}|у\\s+східному\\s+напрямку|на\\s+схід${UK_END}|із\\s+заходу${UK_END}|з\\s+заходу${UK_END}`,
+      `from the west\\b${NO_OF}|toward(?:s)? the east\\b${NO_OF}|to the east\\b${NO_OF}|eastward|\\beastern\\s+(?:direction|course)|heading\\s+(?:toward(?:s)?\\s+(?:the\\s+)?)?east\\b${NO_OF}|course\\s+east\\b${NO_OF}|у\\s+східному\\s+напрямку|курс\\s+(?:на\\s+)?схід${UK_END}|на\\s+схід${UK_END}${UK_NO_REG}|із\\s+заходу${UK_END}${UK_NO_REG}|з\\s+заходу${UK_END}${UK_NO_REG}`,
       "i"
     )
   },
   {
     heading: 180,
     re: new RegExp(
-      `from the north\\b${NO_OF}|toward(?:s)? the south\\b${NO_OF}|to the south\\b${NO_OF}|southward|\\bsouthern\\s+(?:direction|course)|heading\\s+(?:toward(?:s)?\\s+(?:the\\s+)?)?south\\b${NO_OF}|course\\s+south\\b${NO_OF}|у\\s+південному\\s+напрямку|на\\s+південь${UK_END}|з\\s+півночі${UK_END}|із\\s+півночі${UK_END}`,
+      `from the north\\b${NO_OF}|toward(?:s)? the south\\b${NO_OF}|to the south\\b${NO_OF}|southward|\\bsouthern\\s+(?:direction|course)|heading\\s+(?:toward(?:s)?\\s+(?:the\\s+)?)?south\\b${NO_OF}|course\\s+south\\b${NO_OF}|у\\s+південному\\s+напрямку|курс\\s+(?:на\\s+)?південн?(?:ий|ь)${UK_END}|на\\s+південь${UK_END}${UK_NO_REG}|з\\s+півночі${UK_END}${UK_NO_REG}|із\\s+півночі${UK_END}${UK_NO_REG}`,
       "i"
     )
   },
   {
     heading: 0,
     re: new RegExp(
-      `from the south\\b${NO_OF}|from the (?:waters of the )?black sea|from the black sea waters|from the sea\\b|toward(?:s)? the north\\b${NO_OF}|to the north\\b${NO_OF}|northward|\\bnorthern\\s+(?:direction|course)|heading\\s+(?:toward(?:s)?\\s+(?:the\\s+)?)?north\\b${NO_OF}|course\\s+north\\b${NO_OF}|у\\s+північному\\s+напрямку|на\\s+північ${UK_END}|з\\s+півдня${UK_END}|із\\s+півдня${UK_END}|з\\s+акваторії\\s+чорного\\s+моря|з\\s+моря${UK_END}`,
+      `from the south\\b${NO_OF}|from the (?:waters of the )?black sea|from the black sea waters|from the sea\\b|toward(?:s)? the north\\b${NO_OF}|to the north\\b${NO_OF}|northward|\\bnorthern\\s+(?:direction|course)|heading\\s+(?:toward(?:s)?\\s+(?:the\\s+)?)?north\\b${NO_OF}|course\\s+north\\b${NO_OF}|у\\s+північному\\s+напрямку|курс\\s+(?:на\\s+)?північ(?:ний)?${UK_END}|на\\s+північ${UK_END}${UK_NO_REG}|з\\s+півдня${UK_END}${UK_NO_REG}|із\\s+півдня${UK_END}${UK_NO_REG}|з\\s+акваторії\\s+чорного\\s+моря|з\\s+моря${UK_END}`,
       "i"
     )
   }
@@ -332,10 +333,13 @@ function extractOriginAndDestination(text: string, oblastHint?: string): {
   const hint = oblastHint ?? inferOblastHint(text);
 
   const originMatch = text.match(
-    /\b(?:over|past|passed|near|at|in\s+the\s+area\s+of)\s+(?:the\s+city\s+of\s+|n\.p\.\s*|m\.\s*|smt\s*)?([A-Z][A-Za-z'’-]+(?:\s+[A-Z][A-Za-z'’-]+)?)/i
+    /(?:\b(?:over|past|passed|near|at|in\s+the\s+area\s+of)\s+(?:the\s+city\s+of\s+|n\.p\.\s*|m\.\s*|smt\s*)?([A-Z][A-Za-z'’-]+(?:\s+[A-Z][A-Za-z'’-]+)?)|(?:повз|над|біля|поблизу)\s+(?:м\.\s*|смт\s*)?([А-ЯІЇЄҐ][А-ЯІЇЄҐа-яіїєґ'’-]+(?:\s+[А-ЯІЇЄҐ][А-ЯІЇЄҐа-яіїєґ'’-]+)?))/u
   );
   if (originMatch) {
-    const cleanOrigin = originMatch[1].replace(/\s+(?:in|heading|moving|toward|towards|course|from)\b.*$/i, "").trim();
+    const rawOriginToken = (originMatch[1] || originMatch[2] || "").trim();
+    const cleanOrigin = rawOriginToken
+      .replace(/\s+(?:in|heading|moving|toward|towards|course|from|курсом|в|у|на|та|і)\b.*$/iu, "")
+      .trim();
     const p = findSitrepPlace(cleanOrigin, hint);
     if (p && !p.isRegion) origin = p;
   }
@@ -382,10 +386,10 @@ function resolveSubregionCoords(clause: string): { lat: number; lon: number } | 
   if (!base) return null;
   let dLat = 0;
   let dLon = 0;
-  if (/\bnorth(?:-?east|-?west)?\s+of\b|\bnorthern\b|північ/i.test(clause)) dLat += 0.55;
-  if (/\bsouth(?:-?east|-?west)?\s+of\b|\bsouthern\b|півден/i.test(clause)) dLat -= 0.55;
-  if (/\beast\s+of\b|\beastern\b|східн/i.test(clause)) dLon += 0.70;
-  if (/\bwest\s+of\b|\bwestern\b|західн/i.test(clause)) dLon -= 0.70;
+  if (/\bnorth(?:-?east|-?west)?\s+of\b|\bnorthern\b|північ|півноч/i.test(clause)) dLat += 0.55;
+  if (/\bsouth(?:-?east|-?west)?\s+of\b|\bsouthern\b|півден|півдн/i.test(clause)) dLat -= 0.55;
+  if (/\beast\s+of\b|\beastern\b|схід|сход/i.test(clause)) dLon += 0.70;
+  if (/\bwest\s+of\b|\bwestern\b|захід|заход/i.test(clause)) dLon -= 0.70;
   return { lat: base.lat + dLat, lon: base.lon + dLon };
 }
 
@@ -432,11 +436,15 @@ export function parseEnglishAirForceDirection(
     if (rule.re.test(text)) return rule.heading;
   }
 
-  // Subregion-to-subregion / cross-border corridor ("from the north of Chernihiv region to the north of Kyiv region",
-  // "from Bryansk region, Russia, to the north of Chernihiv region")
+  // Subregion-to-subregion / cross-border corridor — English AND Ukrainian:
+  // e.g. "from the north of Chernihiv region to the north of Kyiv region",
+  //      "Реактивний БпЛА з півночі Київщини курсом на Житомирщину"
   const corridorMatches = [
     ...text.matchAll(
       /\bfrom\s+([^.;|➡️]+?)\s+(?:➡️\s*)?(?:heading\s+)?(?:toward(?:s)?|to)\s+([^.;|➡️]+)/gi
+    ),
+    ...text.matchAll(
+      /(?:^|\s)(?:із|зі|з)\s+([^.;|➡️]+?)\s+(?:➡️\s*)?(?:курсом\s+на|[ву]\s+напрямку|на)\s+([^.;|➡️]+)/giu
     )
   ];
   if (corridorMatches.length > 0) {
@@ -651,7 +659,6 @@ export function parseAlertsInUaSitrep(markdown: string, now = Date.now()): Parse
     const targetPlaces: GeoPoint[] = [primaryPlace];
     if (
       !isBareWaypointPair &&
-      !origin &&
       !destination &&
       /(?:над|over)\s+.+?(?:\s+(?:та|і|and)\s+|,\s*)/iu.test(placeText) &&
       /(?:реактивні|бпла|дрони|ракети|drones|uavs|missiles)/iu.test(body)

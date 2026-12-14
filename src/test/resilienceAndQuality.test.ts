@@ -843,5 +843,23 @@ describe("Syndication De-Inflation, 5-Axis Warning Authenticity, Corridor Contin
     // 4. Rural towns Pobuzke and Sedniv resolve without falling back or dropping
     expect(parsed.airForceMessages.find((m) => m.place.nameUk === "Побузьке")).toBeDefined();
     expect(parsed.airForceMessages.find((m) => m.place.nameUk === "Седнів")).toBeDefined();
+
+    // 5. Ukrainian subregion corridor ("з півночі Київщини курсом на Житомирщину") computes WSW bearing (~240..265°),
+    // NEVER false 180° South from matching "з півночі" out of context!
+    const ukCorridorMd = [
+      "## 4. THREAT ACTIVITY",
+      "- **05:55 — attack drones (1 tracked)** over smt Ivankiv (смт Іванків) — 🏍 Реактивний БпЛА з півночі Київщини курсом на Житомирщину",
+      "## 6. LAST THREAT MESSAGES",
+      "- **05:17** — Повітряні сили ЗСУ: Черкащина: реактивні БпЛА повз Буки курсом на захід"
+    ].join("\n");
+    const parsedUk = parseAlertsInUaSitrep(ukCorridorMd, new Date("2026-12-14T06:00:00+02:00").getTime());
+    const ivankiv = parsedUk.activeThreats.find((t) => t.place.nameUk === "Іванків");
+    expect(ivankiv).toBeDefined();
+    expect(ivankiv?.heading).toBeGreaterThanOrEqual(230);
+    expect(ivankiv?.heading).toBeLessThanOrEqual(270);
+
+    const buky = parsedUk.airForceMessages.find((m) => m.place.nameUk === "Буки");
+    expect(buky).toBeDefined();
+    expect(buky?.heading).toBe(270);
   });
 });

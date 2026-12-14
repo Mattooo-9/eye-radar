@@ -473,25 +473,26 @@ export const UKRAINE_CITIES: Record<string, GeoPoint> = {
   yampil_vn: { name: "Yampil", nameUk: "Ямпіль", lat: 48.245, lon: 28.282, oblast: "Vinnytsia", aliases: ["ямпіль", "ямполя"] },
   tomashpil: { name: "Tomashpil", nameUk: "Томашпіль", lat: 48.545, lon: 28.515, oblast: "Vinnytsia", aliases: ["томашпіль", "томашполя"] },
   murovani_kurylivtsi: { name: "Murovani Kurylivtsi", nameUk: "Муровані Курилівці", lat: 48.724, lon: 27.515, oblast: "Vinnytsia", aliases: ["муровані курилівці", "мурованих курилівців"] },
+  buky: { name: "Buky", nameUk: "Буки", lat: 49.092, lon: 30.405, oblast: "Cherkasy", aliases: ["буки", "буків"] },
 
   // Operational region centroids (matched only when no specific city/town fits)
-  kyivshchyna: { name: "Kyiv Region", nameUk: "Київщина", lat: 50.45, lon: 30.52, oblast: "Kyiv", isRegion: true, aliases: ["київщина", "київщину", "київщині", "київська область", "киевская область"] },
-  zhytomyrshchyna: { name: "Zhytomyr Region", nameUk: "Житомирщина", lat: 50.50, lon: 28.60, oblast: "Zhytomyr", isRegion: true, aliases: ["житомирщина", "житомирщину", "житомирщині", "житомирська область"] },
-  chernihivshchyna: { name: "Chernihiv Region", nameUk: "Чернігівщина", lat: 51.50, lon: 31.80, oblast: "Chernihiv", isRegion: true, aliases: ["чернігівщина", "чернігівщину", "чернігівщині", "чернігівська область"] },
-  sumshchyna: { name: "Sumy Region", nameUk: "Сумщина", lat: 50.90, lon: 34.50, oblast: "Sumy", isRegion: true, isFrontline: true, aliases: ["сумщина", "сумщину", "сумщині", "сумська область"] },
-  poltavshchyna: { name: "Poltava Region", nameUk: "Полтавщина", lat: 49.60, lon: 34.00, oblast: "Poltava", isRegion: true, aliases: ["полтавщина", "полтавщину", "полтавщині", "полтавська область"] },
-  cherkashchyna: { name: "Cherkasy Region", nameUk: "Черкащина", lat: 49.40, lon: 31.50, oblast: "Cherkasy", isRegion: true, aliases: ["черкащина", "черкащину", "черкащині", "черкаська область"] },
-  rivnenshchyna: { name: "Rivne Region", nameUk: "Рівненщина", lat: 50.80, lon: 26.50, oblast: "Rivne", isRegion: true, aliases: ["рівненщина", "рівненщину", "рівненська область"] },
-  volyn_reg: { name: "Volyn Region", nameUk: "Волинь", lat: 51.00, lon: 25.00, oblast: "Volyn", isRegion: true, aliases: ["волинь", "волинська область"] },
-  khmelnychchyna: { name: "Khmelnytskyi Region", nameUk: "Хмельниччина", lat: 49.50, lon: 27.00, oblast: "Khmelnytskyi", isRegion: true, aliases: ["хмельниччина", "хмельниччину", "хмельницька область"] },
-  vinnychchyna: { name: "Vinnytsia Region", nameUk: "Вінниччина", lat: 49.10, lon: 28.50, oblast: "Vinnytsia", isRegion: true, aliases: ["вінниччина", "вінниччину", "вінницька область"] },
-  dnipropetrovshchyna: { name: "Dnipro Region", nameUk: "Дніпропетровщина", lat: 48.50, lon: 35.00, oblast: "Dnipropetrovsk", isRegion: true, aliases: ["дніпропетровщина", "дніпропетровщину", "дніпропетровська область"] },
-  kharkivshchyna: { name: "Kharkiv Region", nameUk: "Харківщина", lat: 49.80, lon: 36.50, oblast: "Kharkiv", isRegion: true, isFrontline: true, aliases: ["харківщина", "харківщину", "харківська область", "харьковская область"] },
-  odeshchyna: { name: "Odesa Region", nameUk: "Одещина", lat: 46.80, lon: 30.30, oblast: "Odesa", isRegion: true, aliases: ["одещина", "одещину", "одеська область"] },
-  mykolaivshchyna: { name: "Mykolaiv Region", nameUk: "Миколаївщина", lat: 47.20, lon: 32.00, oblast: "Mykolaiv", isRegion: true, aliases: ["миколаївщина", "миколаївщину", "миколаївська область"] },
-  kirovohradshchyna: { name: "Kirovohrad Region", nameUk: "Кіровоградщина", lat: 48.50, lon: 32.00, oblast: "Kirovohrad", isRegion: true, aliases: ["кіровоградщина", "кіровоградщину", "кіровоградська область"] },
-  zaporizhzhia_reg: { name: "Zaporizhzhia Region", nameUk: "Запорізька область", lat: 47.70, lon: 35.40, oblast: "Zaporizhzhia", isRegion: true, isFrontline: true, aliases: ["запорізька область", "запорожская область"] },
-  donetsk_reg: { name: "Donetsk Region", nameUk: "Донеччина", lat: 48.40, lon: 37.30, oblast: "Donetsk", isRegion: true, isFrontline: true, aliases: ["донеччина", "донецька область", "донецкая область"] }
+  kyivshchyna: { name: "Kyiv Region", nameUk: "Київщина", lat: 50.45, lon: 30.52, oblast: "Kyiv", isRegion: true, aliases: ["київщина", "київщини", "київщину", "київщині", "київська область", "киевская область"] },
+  zhytomyrshchyna: { name: "Zhytomyr Region", nameUk: "Житомирщина", lat: 50.50, lon: 28.60, oblast: "Zhytomyr", isRegion: true, aliases: ["житомирщина", "житомирщини", "житомирщину", "житомирщині", "житомирська область"] },
+  chernihivshchyna: { name: "Chernihiv Region", nameUk: "Чернігівщина", lat: 51.50, lon: 31.80, oblast: "Chernihiv", isRegion: true, aliases: ["чернігівщина", "чернігівщини", "чернігівщину", "чернігівщині", "чернігівська область"] },
+  sumshchyna: { name: "Sumy Region", nameUk: "Сумщина", lat: 50.90, lon: 34.50, oblast: "Sumy", isRegion: true, isFrontline: true, aliases: ["сумщина", "сумщини", "сумщину", "сумщині", "сумська область"] },
+  poltavshchyna: { name: "Poltava Region", nameUk: "Полтавщина", lat: 49.60, lon: 34.00, oblast: "Poltava", isRegion: true, aliases: ["полтавщина", "полтавщини", "полтавщину", "полтавщині", "полтавська область"] },
+  cherkashchyna: { name: "Cherkasy Region", nameUk: "Черкащина", lat: 49.40, lon: 31.50, oblast: "Cherkasy", isRegion: true, aliases: ["черкащина", "черкащини", "черкащину", "черкащині", "черкаська область"] },
+  rivnenshchyna: { name: "Rivne Region", nameUk: "Рівненщина", lat: 50.80, lon: 26.50, oblast: "Rivne", isRegion: true, aliases: ["рівненщина", "рівненщини", "рівненщину", "рівненська область"] },
+  volyn_reg: { name: "Volyn Region", nameUk: "Волинь", lat: 51.00, lon: 25.00, oblast: "Volyn", isRegion: true, aliases: ["волинь", "волині", "волинська область"] },
+  khmelnychchyna: { name: "Khmelnytskyi Region", nameUk: "Хмельниччина", lat: 49.50, lon: 27.00, oblast: "Khmelnytskyi", isRegion: true, aliases: ["хмельниччина", "хмельниччини", "хмельниччину", "хмельницька область"] },
+  vinnychchyna: { name: "Vinnytsia Region", nameUk: "Вінниччина", lat: 49.10, lon: 28.50, oblast: "Vinnytsia", isRegion: true, aliases: ["вінниччина", "вінниччини", "вінниччину", "вінницька область"] },
+  dnipropetrovshchyna: { name: "Dnipro Region", nameUk: "Дніпропетровщина", lat: 48.50, lon: 35.00, oblast: "Dnipropetrovsk", isRegion: true, aliases: ["дніпропетровщина", "дніпропетровщини", "дніпропетровщину", "дніпропетровська область"] },
+  kharkivshchyna: { name: "Kharkiv Region", nameUk: "Харківщина", lat: 49.80, lon: 36.50, oblast: "Kharkiv", isRegion: true, isFrontline: true, aliases: ["харківщина", "харківщини", "харківщину", "харківська область", "харьковская область"] },
+  odeshchyna: { name: "Odesa Region", nameUk: "Одещина", lat: 46.80, lon: 30.30, oblast: "Odesa", isRegion: true, aliases: ["одещина", "одещини", "одещину", "одеська область"] },
+  mykolaivshchyna: { name: "Mykolaiv Region", nameUk: "Миколаївщина", lat: 47.20, lon: 32.00, oblast: "Mykolaiv", isRegion: true, aliases: ["миколаївщина", "миколаївщини", "миколаївщину", "миколаївська область"] },
+  kirovohradshchyna: { name: "Kirovohrad Region", nameUk: "Кіровоградщина", lat: 48.50, lon: 32.00, oblast: "Kirovohrad", isRegion: true, aliases: ["кіровоградщина", "кіровоградщини", "кіровоградщину", "кіровоградська область"] },
+  zaporizhzhia_reg: { name: "Zaporizhzhia Region", nameUk: "Запорізька область", lat: 47.70, lon: 35.40, oblast: "Zaporizhzhia", isRegion: true, isFrontline: true, aliases: ["запорізька область", "запоріжчини", "запорожская область"] },
+  donetsk_reg: { name: "Donetsk Region", nameUk: "Донеччина", lat: 48.40, lon: 37.30, oblast: "Donetsk", isRegion: true, isFrontline: true, aliases: ["донеччина", "донеччини", "донецька область", "донецкая область"] }
 };
 
 export const isInsideUkraineGeo = (lat: number, lon: number): boolean => {

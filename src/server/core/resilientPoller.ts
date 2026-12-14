@@ -64,6 +64,25 @@ function sleep(ms: number): Promise<void> {
 
 export class ResilientPollerManager {
   private readonly entries = new Map<string, InternalPollerEntry>();
+  private watchdogTimer: NodeJS.Timeout | null = null;
+
+  constructor() {
+    // Autonomous self-healing watchdog: if any poller's inFlight lock ever stalls beyond hardTimeoutMs + 15s,
+    // forcibly unlock and reschedule it without disturbing any other isolated poller.
+    this.watchdogTimer = setInterval(() => {
+      const now = Date.now();
+      for (const entry of this.entries.values()) {
+        if (entry.stopped) continue;
+        const maxAllowedMs = entry.opts.hardTimeoutMs * (1 + entry.opts.maxRetries) + 20_000;
+        if (entry.inFlight && entry.lastRunAt > 0 && now - entry.lastRunAt > maxAllowedMs) {
+          entry.inFlight = false;
+          entry.lastError = `Self-healed stalled poller after ${Math.round((now - entry.lastRunAt) / 1000)}s`;
+          this.scheduleNext(entry, 1_500);
+        }
+      }
+    }, 15_000);
+    this.watchdogTimer.unref();
+  }
 
   start(options: ResilientPollerOptions): void {
     // Stop existing poller with same name if re-registered
