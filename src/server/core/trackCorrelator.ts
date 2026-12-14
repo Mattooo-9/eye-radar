@@ -97,7 +97,14 @@ export class TrackCorrelator {
       // 5. Kinematic forward extrapolation: where was this track expected to be?
       let referenceLat = track.lat;
       let referenceLon = track.lon;
-      if (track.speed > 2 && typeof track.heading === "number" && timeDiffSec > 0.4 && timeDiffSec < 30) {
+      if (
+        track.speed > 2 &&
+        typeof track.heading === "number" &&
+        Number.isFinite(track.heading) &&
+        track.heading >= 0 &&
+        timeDiffSec > 0.4 &&
+        timeDiffSec < 30
+      ) {
         const extrapolated = destinationPoint(track.lat, track.lon, track.heading, track.speed * timeDiffSec);
         referenceLat = extrapolated.lat;
         referenceLon = extrapolated.lon;
@@ -137,7 +144,11 @@ export class TrackCorrelator {
 
       if (
         typeof observation.heading === "number" &&
+        Number.isFinite(observation.heading) &&
+        observation.heading >= 0 &&
         typeof effectiveTrackHeading === "number" &&
+        Number.isFinite(effectiveTrackHeading) &&
+        effectiveTrackHeading >= 0 &&
         (track.speed || 0) > 10
       ) {
         const headingDiff = Math.abs(observation.heading - effectiveTrackHeading);

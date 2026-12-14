@@ -289,13 +289,37 @@ export const App = () => {
   }, [packets, connectionState]);
 
   useEffect(() => {
+    const tgApp = window.Telegram?.WebApp as any;
+    const syncTelegramSafeAreas = () => {
+      if (typeof document === "undefined") return;
+      const rootStyle = document.documentElement.style;
+      const safe = tgApp?.safeAreaInset;
+      const content = tgApp?.contentSafeAreaInset;
+      const applyVar = (name: string, val: unknown) => {
+        if (typeof val === "number" && Number.isFinite(val)) {
+          rootStyle.setProperty(name, `${Math.max(0, Math.round(val))}px`);
+        }
+      };
+      if (safe) {
+        applyVar("--tg-safe-area-inset-top", safe.top);
+        applyVar("--tg-safe-area-inset-bottom", safe.bottom);
+        applyVar("--tg-safe-area-inset-left", safe.left);
+        applyVar("--tg-safe-area-inset-right", safe.right);
+      }
+      if (content) {
+        applyVar("--tg-content-safe-area-inset-top", content.top);
+        applyVar("--tg-content-safe-area-inset-bottom", content.bottom);
+        applyVar("--tg-content-safe-area-inset-left", content.left);
+        applyVar("--tg-content-safe-area-inset-right", content.right);
+      }
+    };
+
     try {
-      window.Telegram?.WebApp?.ready();
-      window.Telegram?.WebApp?.expand();
-      window.Telegram?.WebApp?.setHeaderColor?.("#0b1220");
-      window.Telegram?.WebApp?.setBackgroundColor?.("#070b14");
+      tgApp?.ready?.();
+      tgApp?.expand?.();
+      tgApp?.setHeaderColor?.("#0b1220");
+      tgApp?.setBackgroundColor?.("#070b14");
       // Fullscreen on supported Telegram Bot API 8.0+ clients only
-      const tgApp = window.Telegram?.WebApp as any;
       if (tgApp?.isVersionAtLeast?.("8.0")) {
         tgApp?.requestFullscreen?.();
       }
@@ -303,7 +327,19 @@ export const App = () => {
       if (tgApp?.isVersionAtLeast?.("7.7")) {
         tgApp?.disableVerticalSwipes?.();
       }
+      syncTelegramSafeAreas();
+      tgApp?.onEvent?.("safeAreaChanged", syncTelegramSafeAreas);
+      tgApp?.onEvent?.("contentSafeAreaChanged", syncTelegramSafeAreas);
+      tgApp?.onEvent?.("fullscreenChanged", syncTelegramSafeAreas);
     } catch {}
+
+    return () => {
+      try {
+        tgApp?.offEvent?.("safeAreaChanged", syncTelegramSafeAreas);
+        tgApp?.offEvent?.("contentSafeAreaChanged", syncTelegramSafeAreas);
+        tgApp?.offEvent?.("fullscreenChanged", syncTelegramSafeAreas);
+      } catch {}
+    };
   }, []);
 
   // Fetch official air raid alerts; loss of source connection NEVER wipes last confirmed state (unknown != all-clear!)

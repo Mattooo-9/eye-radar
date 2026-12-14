@@ -93,6 +93,7 @@ export const useWsRadar = (
   const lastWsFrameAtRef = useRef<number>(0);
   const lastTrackSyncAtRef = useRef<number>(0);
   const lastHttpReconcileAtRef = useRef<number>(0);
+  const lastResumeSyncAtRef = useRef<number>(0);
   // Throttle setPackets to avoid React re-rendering on every single WS delta (max ~5x/s)
   const lastSetPacketsTime = useRef<number>(0);
   const lastSessionSaveRef = useRef<number>(0);
@@ -512,6 +513,11 @@ export const useWsRadar = (
 
     const handleResumeSync = () => {
       if (unmounted) return;
+      const nowResume = Date.now();
+      if (nowResume - lastResumeSyncAtRef.current < 1_500) {
+        return;
+      }
+      lastResumeSyncAtRef.current = nowResume;
       const ws = socketRef.current;
       const wsFresh = ws && ws.readyState === WebSocket.OPEN && Date.now() - lastWsFrameAtRef.current < 12_000;
       if (wsFresh) {
@@ -579,9 +585,9 @@ export const useWsRadar = (
       void pollFallback(false);
     }, 6_000);
 
-    // Periodic telemetry reporting to server
+    // Periodic telemetry reporting to server (skip while backgrounded to save mobile battery/data)
     const telemetryInterval = setInterval(() => {
-      if (unmounted) return;
+      if (unmounted || (typeof document !== "undefined" && document.hidden)) return;
       try {
         const metrics = trackStore.getClientMetrics();
         fetch("/api/diagnostics/client", {

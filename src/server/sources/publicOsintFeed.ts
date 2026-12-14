@@ -13,6 +13,7 @@ import {
   getNearestFrontlinePoint,
   isControlledUkraineLocation,
   isInsideUkraineGeo,
+  registerDynamicCity,
   type GeoPoint
 } from "./ukraineGeo.js";
 import { intelligenceStore, type PersistedOsintBulletin } from "../db/intelligenceStore.js";
@@ -24,7 +25,7 @@ import {
   type CorroboratingBulletin,
   type ThermalCorroborationPoint
 } from "../core/realDataClassifier.js";
-import { parseAlertsInUaSitrep, type SitrepAirThreat } from "./alertsSitrepParser.js";
+import { parseAlertsInUaSitrep, type SitrepAirThreat, type UnresolvedSitrepPlace } from "./alertsSitrepParser.js";
 import {
   isCitizenAirDefenseOrMilitaryReport,
   isProtectedDefenseInfrastructureText
@@ -357,6 +358,9 @@ export class PublicOsintFeedSource {
   private cachedSitrepAirForceMessages: SitrepAirThreat[] = [];
   private lockedApproachHeadings = new Map<string, { heading: number; lockedAt: number }>();
   private feedDiagnostics = new Map<string, PublicFeedDiagnostic>();
+  private dynamicGeoLookupInFlight = false;
+  private lastDynamicGeoLookupAt = 0;
+  private dynamicGeoMissCache = new Map<string, number>();
 
   constructor() {
     this.feedDiagnostics.set("gov:ukrainealarm_v3", {
@@ -567,6 +571,84 @@ export class PublicOsintFeedSource {
     return Boolean(diag && diag.lastSuccessAt > 0 && now - diag.lastSuccessAt < 60_000);
   }
 
+  private scheduleDynamicPlaceLookup(places: UnresolvedSitrepPlace[], now: number): void {
+    if (process.env.NODE_ENV === "test" || this.dynamicGeoLookupInFlight) return;
+    if (now - this.lastDynamicGeoLookupAt < 2_000) return;
+
+    const candidate = places.find((p) => {
+      const qKey = (p.nameUk || p.nameEn || "").trim().toLowerCase();
+      if (qKey.length < 3) return false;
+      const missedAt = this.dynamicGeoMissCache.get(qKey);
+      return !missedAt || now - missedAt >= 30 * 60_000;
+    });
+    if (!candidate) return;
+
+    const queryName = (candidate.nameUk || candidate.nameEn).trim();
+    const qKey = queryName.toLowerCase();
+    this.dynamicGeoLookupInFlight = true;
+    this.lastDynamicGeoLookupAt = now;
+
+    void (async () => {
+      try {
+        const lang = candidate.nameUk ? "uk" : "en";
+        const url = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(queryName)}&count=5&language=${lang}&format=json&countryCode=UA`;
+        const res = await fetch(url, {
+          headers: { "User-Agent": "EyeRadar/5.0 (Civil Airspace Awareness)" },
+          signal: AbortSignal.timeout(4000)
+        });
+        if (!res.ok) {
+          this.dynamicGeoMissCache.set(qKey, Date.now());
+          return;
+        }
+        const data = (await res.json()) as {
+          results?: Array<{
+            name?: string;
+            latitude?: number;
+            longitude?: number;
+            country_code?: string;
+            admin1?: string;
+            population?: number;
+          }>;
+        };
+        const uaResults = (data.results ?? []).filter(
+          (r) =>
+            r.country_code === "UA" &&
+            typeof r.latitude === "number" &&
+            typeof r.longitude === "number" &&
+            isControlledUkraineLocation(r.latitude, r.longitude)
+        );
+        if (uaResults.length === 0) {
+          this.dynamicGeoMissCache.set(qKey, Date.now());
+          return;
+        }
+        const oblastHintStem = candidate.oblastHint?.toLowerCase().slice(0, 4);
+        const hintMatched = oblastHintStem
+          ? uaResults.filter((r) => (r.admin1 || "").toLowerCase().includes(oblastHintStem))
+          : [];
+        const pool = hintMatched.length > 0 ? hintMatched : uaResults;
+        pool.sort((a, b) => (b.population ?? 0) - (a.population ?? 0));
+        const best = pool[0];
+        const oblastClean = candidate.oblastHint
+          ? candidate.oblastHint.charAt(0).toUpperCase() + candidate.oblastHint.slice(1)
+          : undefined;
+        const ok = registerDynamicCity(`dyn_${qKey}`, {
+          name: candidate.nameEn || best.name || queryName,
+          nameUk: candidate.nameUk || best.name || queryName,
+          lat: Number(best.latitude!.toFixed(4)),
+          lon: Number(best.longitude!.toFixed(4)),
+          oblast: oblastClean
+        });
+        if (!ok) {
+          this.dynamicGeoMissCache.set(qKey, Date.now());
+        }
+      } catch {
+        this.dynamicGeoMissCache.set(qKey, Date.now());
+      } finally {
+        this.dynamicGeoLookupInFlight = false;
+      }
+    })();
+  }
+
   /**
    * Live alerts.in.ua §4 THREAT ACTIVITY + fresh (<= 10 min) §6 minute-by-minute Air Force waypoint dispatches,
    * gated by realistic weapon-class flight lifetimes (KAB <= 8 min, Missile <= 10 min, Jet UAV <= 15 min, Prop UAV <= 22 min)
@@ -693,6 +775,9 @@ export class PublicOsintFeedSource {
         if (sitrepRes.ok) {
           const md = await sitrepRes.text();
           const parsed = parseAlertsInUaSitrep(md, now);
+          if (parsed.unresolvedPlaces && parsed.unresolvedPlaces.length > 0) {
+            this.scheduleDynamicPlaceLookup(parsed.unresolvedPlaces, now);
+          }
           this.cachedSitrepActiveThreats = parsed.activeThreats.filter(
             (t) => now - t.publishedAt <= 40 * 60 * 1000
           );
@@ -1298,9 +1383,9 @@ export class PublicOsintFeedSource {
           object_type: st.trackType,
           model: `${st.modelUk} · ${routeLabel}`,
           callsign: st.sourceLabel,
-          measurement_accuracy: 3800,
-          source_quality: 0.94,
-          confidence: trailHistory && trailHistory.length >= 2 ? 0.92 : 0.88,
+          measurement_accuracy: st.isSubregionFallback ? 12_000 : 3800,
+          source_quality: st.isSubregionFallback ? 0.84 : 0.94,
+          confidence: st.isSubregionFallback ? 0.78 : (trailHistory && trailHistory.length >= 2 ? 0.92 : 0.88),
           isSynthetic: false,
           trailHistory,
           evidence: [

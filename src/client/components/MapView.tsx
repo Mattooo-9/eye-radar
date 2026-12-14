@@ -2419,7 +2419,7 @@ export const MapView = memo(({
             closestFirms.uncertaintyRadius || 375,
             "low" as any,
             undefined,
-            "Теплова аномалія NASA FIRMS (VIIRS)",
+            closestFirms.label || "Теплова аномалія NASA FIRMS (VIIRS)",
             "NASA FIRMS VIIRS"
           ];
           onSelectTargetRef.current?.(firmsPacket);

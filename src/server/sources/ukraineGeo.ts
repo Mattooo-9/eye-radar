@@ -475,24 +475,67 @@ export const UKRAINE_CITIES: Record<string, GeoPoint> = {
   murovani_kurylivtsi: { name: "Murovani Kurylivtsi", nameUk: "Муровані Курилівці", lat: 48.724, lon: 27.515, oblast: "Vinnytsia", aliases: ["муровані курилівці", "мурованих курилівців"] },
   buky: { name: "Buky", nameUk: "Буки", lat: 49.092, lon: 30.405, oblast: "Cherkasy", aliases: ["буки", "буків"] },
 
+  // Polissia, Volyn, Zhytomyr, Cherkasy, Vinnytsia & Bukovyna air-corridor settlements (OSM / GeoNames verified)
+  slovechne: { name: "Slovechne", nameUk: "Словечне", lat: 51.3779, lon: 28.3582, oblast: "Zhytomyr", aliases: ["словечне", "словечного", "словечному", "словечанськ"] },
+  tsvitkove: { name: "Tsvitkove", nameUk: "Цвіткове", lat: 49.1549, lon: 31.5319, oblast: "Cherkasy", aliases: ["цвіткове", "цвіткового", "цвітковому", "цветково"] },
+  dubrovytsia: { name: "Dubrovytsia", nameUk: "Дубровиця", lat: 51.5708, lon: 26.5637, oblast: "Rivne", aliases: ["дубровиця", "дубровицю", "дубровиці"] },
+  zarichne: { name: "Zarichne", nameUk: "Зарічне", lat: 51.8139, lon: 26.1308, oblast: "Rivne", aliases: ["зарічне", "зарічного", "зарічному"] },
+  volodymyrets: { name: "Volodymyrets", nameUk: "Володимирець", lat: 51.4191, lon: 26.1435, oblast: "Rivne", aliases: ["володимирець", "володимирця"] },
+  rafalivka: { name: "Rafalivka", nameUk: "Рафалівка", lat: 51.3118, lon: 25.9932, oblast: "Rivne", aliases: ["рафалівка", "рафалівку", "рафалівці"] },
+  klesiv: { name: "Klesiv", nameUk: "Клесів", lat: 51.3146, lon: 26.8949, oblast: "Rivne", aliases: ["клесів", "клесова"] },
+  manevychi: { name: "Manevychi", nameUk: "Маневичі", lat: 51.2938, lon: 25.5306, oblast: "Volyn", aliases: ["маневичі", "маневичів", "маневичах"] },
+  liubeshiv: { name: "Liubeshiv", nameUk: "Любешів", lat: 51.7631, lon: 25.4992, oblast: "Volyn", aliases: ["любешів", "любешова"] },
+  ratne: { name: "Ratne", nameUk: "Ратне", lat: 51.6692, lon: 24.5264, oblast: "Volyn", aliases: ["ратне", "ратного", "ратному"] },
+  shatsk: { name: "Shatsk", nameUk: "Шацьк", lat: 51.4993, lon: 23.9359, oblast: "Volyn", aliases: ["шацьк", "шацька"] },
+  liuboml: { name: "Liuboml", nameUk: "Любомль", lat: 51.2254, lon: 24.0323, oblast: "Volyn", aliases: ["любомль", "любомля"] },
+  poliske: { name: "Poliske", nameUk: "Поліське", lat: 51.2405, lon: 29.3890, oblast: "Kyiv", aliases: ["поліське", "поліського"] },
+  luhyny: { name: "Luhyny", nameUk: "Лугини", lat: 51.0790, lon: 28.3988, oblast: "Zhytomyr", aliases: ["лугини", "лугин"] },
+  yemilchyne: { name: "Yemilchyne", nameUk: "Ємільчине", lat: 50.8719, lon: 27.8020, oblast: "Zhytomyr", aliases: ["ємільчине", "ємільчиного"] },
+  khoroshiv: { name: "Khoroshiv", nameUk: "Хорошів", lat: 50.5948, lon: 28.4449, oblast: "Zhytomyr", aliases: ["хорошів", "хорошева"] },
+  pulyny: { name: "Pulyny", nameUk: "Пулини", lat: 50.4661, lon: 28.2608, oblast: "Zhytomyr", aliases: ["пулини", "пулин"] },
+  cherniakhiv: { name: "Cherniakhiv", nameUk: "Черняхів", lat: 50.4541, lon: 28.6672, oblast: "Zhytomyr", aliases: ["черняхів", "черняхова"] },
+  romaniv: { name: "Romaniv", nameUk: "Романів", lat: 50.1473, lon: 27.9314, oblast: "Zhytomyr", aliases: ["романів", "романова"] },
+  liubar: { name: "Liubar", nameUk: "Любар", lat: 49.9232, lon: 27.7511, oblast: "Zhytomyr", aliases: ["любар", "любара"] },
+  ruzhyn: { name: "Ruzhyn", nameUk: "Ружин", lat: 49.7218, lon: 29.2187, oblast: "Zhytomyr", aliases: ["ружин", "ружина"] },
+  baranivka: { name: "Baranivka", nameUk: "Баранівка", lat: 50.2969, lon: 27.6622, oblast: "Zhytomyr", aliases: ["баранівка", "баранівку", "баранівці"] },
+  bahacheve: { name: "Bahacheve", nameUk: "Багачеве", lat: 49.0119, lon: 31.0714, oblast: "Cherkasy", aliases: ["багачеве", "багачевого", "ватутіне", "ватутіного"] },
+  khotyn: { name: "Khotyn", nameUk: "Хотин", lat: 48.5055, lon: 26.4898, oblast: "Chernivtsi", aliases: ["хотин", "хотина"] },
+  sokyriany: { name: "Sokyriany", nameUk: "Сокиряни", lat: 48.4491, lon: 27.4114, oblast: "Chernivtsi", aliases: ["сокиряни", "сокирян"] },
+  kelmentsi: { name: "Kelmentsi", nameUk: "Кельменці", lat: 48.4664, lon: 26.8328, oblast: "Chernivtsi", aliases: ["кельменці", "кельменців"] },
+  novodnistrovsk: { name: "Novodnistrovsk", nameUk: "Новодністровськ", lat: 48.5832, lon: 27.4366, oblast: "Chernivtsi", aliases: ["новодністровськ", "новодністровська"] },
+  novoselytsia: { name: "Novoselytsia", nameUk: "Новоселиця", lat: 48.2181, lon: 26.2677, oblast: "Chernivtsi", aliases: ["новоселиця", "новоселицю", "новоселиці"] },
+  storozhynets: { name: "Storozhynets", nameUk: "Сторожинець", lat: 48.1594, lon: 25.7214, oblast: "Chernivtsi", aliases: ["сторожинець", "сторожинця"] },
+  kitsman: { name: "Kitsman", nameUk: "Кіцмань", lat: 48.4387, lon: 25.7611, oblast: "Chernivtsi", aliases: ["кіцмань", "кіцманя"] },
+  zastavna: { name: "Zastavna", nameUk: "Заставна", lat: 48.5214, lon: 25.8426, oblast: "Chernivtsi", aliases: ["заставна", "заставну", "заставній"] },
+  vyzhnytsia: { name: "Vyzhnytsia", nameUk: "Вижниця", lat: 48.2448, lon: 25.1811, oblast: "Chernivtsi", aliases: ["вижниця", "вижницю", "вижниці"] },
+  putyla: { name: "Putyla", nameUk: "Путила", lat: 47.9934, lon: 25.0876, oblast: "Chernivtsi", aliases: ["путила", "путилу", "путилі"] },
+  hlyboka: { name: "Hlyboka", nameUk: "Глибока", lat: 48.0876, lon: 25.9284, oblast: "Chernivtsi", aliases: ["глибока", "глибоку", "глибокій"] },
+  hnivan: { name: "Hnivan", nameUk: "Гнівань", lat: 49.0939, lon: 28.3378, oblast: "Vinnytsia", aliases: ["гнівань", "гнівані"] },
+  tyvriv: { name: "Tyvriv", nameUk: "Тиврів", lat: 49.0121, lon: 28.5004, oblast: "Vinnytsia", aliases: ["тиврів", "тиврова"] },
+
   // Operational region centroids (matched only when no specific city/town fits)
   kyivshchyna: { name: "Kyiv Region", nameUk: "Київщина", lat: 50.45, lon: 30.52, oblast: "Kyiv", isRegion: true, aliases: ["київщина", "київщини", "київщину", "київщині", "київська область", "киевская область"] },
   zhytomyrshchyna: { name: "Zhytomyr Region", nameUk: "Житомирщина", lat: 50.50, lon: 28.60, oblast: "Zhytomyr", isRegion: true, aliases: ["житомирщина", "житомирщини", "житомирщину", "житомирщині", "житомирська область"] },
   chernihivshchyna: { name: "Chernihiv Region", nameUk: "Чернігівщина", lat: 51.50, lon: 31.80, oblast: "Chernihiv", isRegion: true, aliases: ["чернігівщина", "чернігівщини", "чернігівщину", "чернігівщині", "чернігівська область"] },
   sumshchyna: { name: "Sumy Region", nameUk: "Сумщина", lat: 50.90, lon: 34.50, oblast: "Sumy", isRegion: true, isFrontline: true, aliases: ["сумщина", "сумщини", "сумщину", "сумщині", "сумська область"] },
   poltavshchyna: { name: "Poltava Region", nameUk: "Полтавщина", lat: 49.60, lon: 34.00, oblast: "Poltava", isRegion: true, aliases: ["полтавщина", "полтавщини", "полтавщину", "полтавщині", "полтавська область"] },
-  cherkashchyna: { name: "Cherkasy Region", nameUk: "Черкащина", lat: 49.40, lon: 31.50, oblast: "Cherkasy", isRegion: true, aliases: ["черкащина", "черкащини", "черкащину", "черкащині", "черкаська область"] },
-  rivnenshchyna: { name: "Rivne Region", nameUk: "Рівненщина", lat: 50.80, lon: 26.50, oblast: "Rivne", isRegion: true, aliases: ["рівненщина", "рівненщини", "рівненщину", "рівненська область"] },
+  cherkashchyna: { name: "Cherkasy Region", nameUk: "Черкащина", lat: 49.40, lon: 31.50, oblast: "Cherkasy", isRegion: true, aliases: ["черкащина", "черкащини", "черкащину", "черкащині", "черкашині", "черкашини", "черкашину", "черкаська область"] },
+  rivnenshchyna: { name: "Rivne Region", nameUk: "Рівненщина", lat: 50.80, lon: 26.50, oblast: "Rivne", isRegion: true, aliases: ["рівненщина", "рівненщини", "рівненщину", "рівненщині", "рівненська область"] },
   volyn_reg: { name: "Volyn Region", nameUk: "Волинь", lat: 51.00, lon: 25.00, oblast: "Volyn", isRegion: true, aliases: ["волинь", "волині", "волинська область"] },
-  khmelnychchyna: { name: "Khmelnytskyi Region", nameUk: "Хмельниччина", lat: 49.50, lon: 27.00, oblast: "Khmelnytskyi", isRegion: true, aliases: ["хмельниччина", "хмельниччини", "хмельниччину", "хмельницька область"] },
-  vinnychchyna: { name: "Vinnytsia Region", nameUk: "Вінниччина", lat: 49.10, lon: 28.50, oblast: "Vinnytsia", isRegion: true, aliases: ["вінниччина", "вінниччини", "вінниччину", "вінницька область"] },
-  dnipropetrovshchyna: { name: "Dnipro Region", nameUk: "Дніпропетровщина", lat: 48.50, lon: 35.00, oblast: "Dnipropetrovsk", isRegion: true, aliases: ["дніпропетровщина", "дніпропетровщини", "дніпропетровщину", "дніпропетровська область"] },
-  kharkivshchyna: { name: "Kharkiv Region", nameUk: "Харківщина", lat: 49.80, lon: 36.50, oblast: "Kharkiv", isRegion: true, isFrontline: true, aliases: ["харківщина", "харківщини", "харківщину", "харківська область", "харьковская область"] },
-  odeshchyna: { name: "Odesa Region", nameUk: "Одещина", lat: 46.80, lon: 30.30, oblast: "Odesa", isRegion: true, aliases: ["одещина", "одещини", "одещину", "одеська область"] },
-  mykolaivshchyna: { name: "Mykolaiv Region", nameUk: "Миколаївщина", lat: 47.20, lon: 32.00, oblast: "Mykolaiv", isRegion: true, aliases: ["миколаївщина", "миколаївщини", "миколаївщину", "миколаївська область"] },
-  kirovohradshchyna: { name: "Kirovohrad Region", nameUk: "Кіровоградщина", lat: 48.50, lon: 32.00, oblast: "Kirovohrad", isRegion: true, aliases: ["кіровоградщина", "кіровоградщини", "кіровоградщину", "кіровоградська область"] },
-  zaporizhzhia_reg: { name: "Zaporizhzhia Region", nameUk: "Запорізька область", lat: 47.70, lon: 35.40, oblast: "Zaporizhzhia", isRegion: true, isFrontline: true, aliases: ["запорізька область", "запоріжчини", "запорожская область"] },
-  donetsk_reg: { name: "Donetsk Region", nameUk: "Донеччина", lat: 48.40, lon: 37.30, oblast: "Donetsk", isRegion: true, isFrontline: true, aliases: ["донеччина", "донеччини", "донецька область", "донецкая область"] }
+  khmelnychchyna: { name: "Khmelnytskyi Region", nameUk: "Хмельниччина", lat: 49.50, lon: 27.00, oblast: "Khmelnytskyi", isRegion: true, aliases: ["хмельниччина", "хмельниччини", "хмельниччину", "хмельниччині", "хмельницька область"] },
+  vinnychchyna: { name: "Vinnytsia Region", nameUk: "Вінниччина", lat: 49.10, lon: 28.50, oblast: "Vinnytsia", isRegion: true, aliases: ["вінниччина", "вінниччини", "вінниччину", "вінниччині", "вінницька область"] },
+  dnipropetrovshchyna: { name: "Dnipro Region", nameUk: "Дніпропетровщина", lat: 48.50, lon: 35.00, oblast: "Dnipropetrovsk", isRegion: true, aliases: ["дніпропетровщина", "дніпропетровщини", "дніпропетровщину", "дніпропетровщині", "дніпропетровська область"] },
+  kharkivshchyna: { name: "Kharkiv Region", nameUk: "Харківщина", lat: 49.80, lon: 36.50, oblast: "Kharkiv", isRegion: true, isFrontline: true, aliases: ["харківщина", "харківщини", "харківщину", "харківщині", "харківська область", "харьковская область"] },
+  odeshchyna: { name: "Odesa Region", nameUk: "Одещина", lat: 46.80, lon: 30.30, oblast: "Odesa", isRegion: true, aliases: ["одещина", "одещини", "одещину", "одещині", "одеська область"] },
+  mykolaivshchyna: { name: "Mykolaiv Region", nameUk: "Миколаївщина", lat: 47.20, lon: 32.00, oblast: "Mykolaiv", isRegion: true, aliases: ["миколаївщина", "миколаївщини", "миколаївщину", "миколаївщині", "миколаївська область"] },
+  kirovohradshchyna: { name: "Kirovohrad Region", nameUk: "Кіровоградщина", lat: 48.50, lon: 32.00, oblast: "Kirovohrad", isRegion: true, aliases: ["кіровоградщина", "кіровоградщини", "кіровоградщину", "кіровоградщині", "кіровоградська область"] },
+  zaporizhzhia_reg: { name: "Zaporizhzhia Region", nameUk: "Запорізька область", lat: 47.70, lon: 35.40, oblast: "Zaporizhzhia", isRegion: true, isFrontline: true, aliases: ["запорізька область", "запоріжчини", "запоріжчині", "запорожская область"] },
+  donetsk_reg: { name: "Donetsk Region", nameUk: "Донеччина", lat: 48.40, lon: 37.30, oblast: "Donetsk", isRegion: true, isFrontline: true, aliases: ["донеччина", "донеччини", "донеччині", "донецька область", "донецкая область"] },
+  lvivshchyna: { name: "Lviv Region", nameUk: "Львівщина", lat: 49.84, lon: 24.03, oblast: "Lviv", isRegion: true, aliases: ["львівщина", "львівщини", "львівщину", "львівщині", "львівська область"] },
+  ternopilshchyna: { name: "Ternopil Region", nameUk: "Тернопільщина", lat: 49.55, lon: 25.59, oblast: "Ternopil", isRegion: true, aliases: ["тернопільщина", "тернопільщини", "тернопільщину", "тернопільщині", "тернопільська область"] },
+  bukovyna: { name: "Chernivtsi Region", nameUk: "Буковина", lat: 48.29, lon: 25.94, oblast: "Chernivtsi", isRegion: true, aliases: ["буковина", "буковини", "буковині", "буковину", "чернівецька область"] },
+  prykarpattia: { name: "Ivano-Frankivsk Region", nameUk: "Прикарпаття", lat: 48.92, lon: 24.71, oblast: "Ivano-Frankivsk", isRegion: true, aliases: ["прикарпаття", "прикарпатті", "прикарпаттю", "івано-франківська область"] },
+  khersonshchyna: { name: "Kherson Region", nameUk: "Херсонщина", lat: 46.75, lon: 32.80, oblast: "Kherson", isRegion: true, isFrontline: true, aliases: ["херсонщина", "херсонщини", "херсонщину", "херсонщині", "херсонська область"] }
 };
 
 export const isInsideUkraineGeo = (lat: number, lon: number): boolean => {
@@ -755,12 +798,52 @@ interface MatchedMention {
 }
 
 const ALL_CITY_ENTRIES = Object.entries(UKRAINE_CITIES);
+const MAX_DYNAMIC_CITIES = 400;
+const DYNAMIC_CITIES = new Map<string, GeoPoint>();
+
+/**
+ * Registers a dynamically resolved Ukrainian settlement into the in-memory gazetteer
+ * after verifying it lies strictly inside Ukrainian-controlled territory.
+ */
+export function registerDynamicCity(key: string, point: GeoPoint): boolean {
+  if (!key || !point?.name || !point?.nameUk) return false;
+  if (!isControlledUkraineLocation(point.lat, point.lon)) return false;
+  const normKey = key.toLowerCase().replace(/[^a-z0-9_-]+/g, "_");
+  if (!DYNAMIC_CITIES.has(normKey) && DYNAMIC_CITIES.size >= MAX_DYNAMIC_CITIES) {
+    const oldestKey = DYNAMIC_CITIES.keys().next().value;
+    if (oldestKey) DYNAMIC_CITIES.delete(oldestKey);
+  }
+  DYNAMIC_CITIES.set(normKey, point);
+  return true;
+}
+
+/**
+ * Searches dynamically registered settlements by exact English word boundary.
+ */
+export function findDynamicEnglishPlace(text: string): GeoPoint | null {
+  if (DYNAMIC_CITIES.size === 0 || !text) return null;
+  let best: { point: GeoPoint; idx: number; len: number } | null = null;
+  for (const point of DYNAMIC_CITIES.values()) {
+    if (!point.name || point.name.length < 3 || point.isRegion) continue;
+    const esc = point.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const m = new RegExp(`\\b${esc}\\b`, "i").exec(text);
+    if (m && (!best || m.index < best.idx || (m.index === best.idx && point.name.length > best.len))) {
+      best = { point, idx: m.index, len: point.name.length };
+    }
+  }
+  return best ? best.point : null;
+}
 
 function findAllMentionsInNormalized(normalized: string): MatchedMention[] {
   const padded = ` ${normalized} `;
   const found: MatchedMention[] = [];
 
-  for (const [key, point] of ALL_CITY_ENTRIES) {
+  const combinedEntries: Array<[string, GeoPoint]> =
+    DYNAMIC_CITIES.size > 0
+      ? [...ALL_CITY_ENTRIES, ...Array.from(DYNAMIC_CITIES.entries())]
+      : ALL_CITY_ENTRIES;
+
+  for (const [key, point] of combinedEntries) {
     const terms = new Set<string>();
     const nameLower = normalizeUkText(point.nameUk);
     terms.add(nameLower);

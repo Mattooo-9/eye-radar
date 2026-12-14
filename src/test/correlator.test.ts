@@ -60,4 +60,61 @@ describe("TrackCorrelator", () => {
     const match = correlator.findBestMatch(distantObs, [existingTrack]);
     expect(match.matchedTrackId).toBeNull();
   });
+
+  it("never extrapolates along -1° or rejects heading correlation when heading === -1 (unknown course)", () => {
+    const unorientedTrack: TrackState = {
+      id: "osint-recon-01",
+      type: "uav",
+      lat: 48.50,
+      lon: 35.00,
+      heading: -1,
+      speed: 50,
+      timestamp: 10_000,
+      confidence: 0.8,
+      uncertaintyRadius: 1200,
+      sources: new Set(["osint"])
+    };
+
+    // High-speed track with heading === -1 must NOT drift north along -1° or fail directional gate
+    const closeObs: Observation = {
+      id: "sdr-match-01",
+      type: "uav",
+      lat: 48.505, // ~555m away
+      lon: 35.00,
+      heading: 180,
+      timestamp: 25_000, // 15s later: if extrapolated 750m North at -1°, separation would fail tighter checks
+      source: "sdr",
+      confidence: 0.85,
+      uncertaintyRadius: 500
+    };
+    expect(correlator.findBestMatch(closeObs, [unorientedTrack]).matchedTrackId).toBe("osint-recon-01");
+
+    const orientedTrack: TrackState = {
+      id: "trk-oriented",
+      type: "uav",
+      lat: 48.50,
+      lon: 35.00,
+      heading: 90,
+      measuredHeading: 90,
+      speed: 50,
+      timestamp: 10_000,
+      confidence: 0.85,
+      uncertaintyRadius: 800,
+      sources: new Set(["sdr"])
+    };
+
+    const obsUnknownHeading: Observation = {
+      id: "obs-no-hdg",
+      type: "uav",
+      lat: 48.50,
+      lon: 35.01,
+      heading: -1,
+      timestamp: 10_500,
+      source: "osint",
+      confidence: 0.75,
+      uncertaintyRadius: 1500
+    };
+    // heading === -1 vs track.heading === 90 must NOT be treated as 91° opposing crossing track!
+    expect(correlator.findBestMatch(obsUnknownHeading, [orientedTrack]).matchedTrackId).toBe("trk-oriented");
+  });
 });

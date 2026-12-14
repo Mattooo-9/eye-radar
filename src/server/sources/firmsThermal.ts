@@ -104,12 +104,13 @@ export class FirmsThermalSource {
         const confStr = parts[8]?.toLowerCase() || "";
         const frp = parseFloat(parts[11]) || 0;
 
-        // Real thermal anomalies inside Ukraine's border polygon (VIIRS I4 >= 315K)
+        // Real thermal anomalies inside Ukraine's border polygon (VIIRS I4 >= 295K in winter/night when corroborated by FRP >= 1.5 MW or high conf)
         if (
           Number.isFinite(lat) &&
           Number.isFinite(lon) &&
           Number.isFinite(bright) &&
-          bright >= 315 &&
+          bright >= 295 &&
+          (bright >= 315 || frp >= 1.5 || confStr === "high" || confStr === "h") &&
           isInsideUkraineGeo(lat, lon)
         ) {
           let observedAt = now;
@@ -148,7 +149,8 @@ export class FirmsThermalSource {
               source_family: "thermal",
               source_id: "nasa-firms",
               observed_at: observedAt,
-              model: `🔥 Теплова аномалія ${payload.satellite} (${bright.toFixed(0)}K)`
+              model: `🔥 Теплова аномалія ${payload.satellite} (${bright.toFixed(0)}K${frp > 0 ? ` · ${frp.toFixed(1)} МВт` : ""})`,
+              details: `Яскравість VIIRS: ${bright.toFixed(1)} K · Потужність (FRP): ${frp.toFixed(1)} МВт · Супутник: ${payload.satellite}`
             }
           });
         }

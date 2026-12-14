@@ -862,4 +862,81 @@ describe("Syndication De-Inflation, 5-Axis Warning Authenticity, Corridor Contin
     expect(buky).toBeDefined();
     expect(buky?.heading).toBe(270);
   });
+
+  it("propagates outbound subregion corridors (Ivankiv -> Slovechne) without freezing, keeps direct city approaches inbound, and retains unindexed villages via subregion fallback", () => {
+    const now = new Date("2026-12-14T06:20:00+02:00").getTime();
+    const md = [
+      "## 4. THREAT ACTIVITY",
+      "- **05:55 — attack drones (1 tracked)** over smt Ivankiv (смт Іванків) — 🏍 Реактивний БпЛА з півночі Київщини курсом на Житомирщину",
+      "- **06:17 — attack drones (1 tracked)** over s. Slovechne (с. Словечне) — 🏍 Реактивний БпЛА з півночі Житомирщини на Рівненщину",
+      "- **06:18 — attack drones (1 tracked)** over s. MoshnyTest (с. МошниТест) — 🏍 Реактивний БпЛА з півночі Житомирщини на Рівненщину",
+      "## 6. LAST THREAT MESSAGES",
+      "- **05:50** — Повітряні сили ЗСУ: Дніпро: реактивний БпЛА на місто",
+      "- **05:37** — Повітряні сили ЗСУ: Житомирщина: реактивний БпЛА на Бердичів"
+    ].join("\n");
+
+    const parsed = parseAlertsInUaSitrep(md, now);
+
+    // 1. Ivankiv outbound corridor must set isInboundApproach=false & move WSW in real time
+    const ivankiv = parsed.activeThreats.find((t) => t.place.nameUk === "Іванків");
+    expect(ivankiv).toBeDefined();
+    expect(ivankiv?.isInboundApproach).toBe(false);
+    expect(ivankiv?.heading).toBeGreaterThanOrEqual(240);
+    expect(ivankiv?.heading).toBeLessThanOrEqual(260);
+    const ivankivKin = computeCorridorKinematics({
+      anchorLat: ivankiv!.place.lat,
+      anchorLon: ivankiv!.place.lon,
+      publishedAt: ivankiv!.publishedAt,
+      now: ivankiv!.publishedAt + 5 * 60_000,
+      headingDeg: ivankiv!.heading,
+      trackType: "uav",
+      isJet: true,
+      isInboundApproach: ivankiv!.isInboundApproach
+    });
+    expect(ivankivKin.lon).toBeLessThan(ivankiv!.place.lon - 0.1);
+    expect(ivankivKin.liveSpeedMs).toBeGreaterThan(20);
+
+    // 2. Slovechne resolves exact coordinates, outbound flag, and links with Ivankiv to supersede upstream ghost
+    const slovechne = parsed.activeThreats.find((t) => t.place.nameUk === "Словечне");
+    expect(slovechne).toBeDefined();
+    expect(slovechne?.place.lat).toBeCloseTo(51.3779, 3);
+    expect(slovechne?.place.lon).toBeCloseTo(28.3582, 3);
+    expect(slovechne?.isInboundApproach).toBe(false);
+    expect(slovechne?.isSubregionFallback).toBe(false);
+
+    const corridor = correlateCorridorSequence([
+      {
+        id: ivankiv!.id,
+        publishedAt: ivankiv!.publishedAt,
+        lat: ivankiv!.place.lat,
+        lon: ivankiv!.place.lon,
+        trackType: ivankiv!.trackType,
+        isJet: true,
+        heading: ivankiv!.heading
+      },
+      {
+        id: slovechne!.id,
+        publishedAt: slovechne!.publishedAt,
+        lat: slovechne!.place.lat,
+        lon: slovechne!.place.lon,
+        trackType: slovechne!.trackType,
+        isJet: true,
+        heading: slovechne!.heading
+      }
+    ]);
+    expect(corridor.supersededIds.has(ivankiv!.id)).toBe(true);
+    expect(corridor.trailById.get(slovechne!.id)?.length).toBe(2);
+
+    // 3. Direct city approaches stay inbound (isInboundApproach=true)
+    const dnipro = parsed.airForceMessages.find((m) => m.place.nameUk === "Дніпро");
+    expect(dnipro?.isInboundApproach).toBe(true);
+    const berdychiv = parsed.airForceMessages.find((m) => m.place.nameUk === "Бердичів");
+    expect(berdychiv?.isInboundApproach).toBe(true);
+
+    // 4. Unindexed (1 tracked) village triggers non-dropping subregion fallback and records unresolvedPlaces
+    const unknownVillage = parsed.activeThreats.find((t) => t.place.nameUk === "МошниТест");
+    expect(unknownVillage).toBeDefined();
+    expect(unknownVillage?.isSubregionFallback).toBe(true);
+    expect(parsed.unresolvedPlaces?.some((p) => p.nameEn === "MoshnyTest")).toBe(true);
+  });
 });

@@ -13,6 +13,7 @@ import type { TrackType } from "../domain/types.js";
 import {
   calculateBearing,
   findCityInText,
+  findDynamicEnglishPlace,
   isControlledUkraineLocation,
   UKRAINE_CITIES,
   type GeoPoint
@@ -90,7 +91,43 @@ const ENGLISH_TRANSLIT_ALIASES: Array<{ re: RegExp; key: string }> = [
   { re: /\btomakivka\b/i, key: "tomakivka" },
   { re: /\bbereznehuvate\b/i, key: "bereznehuvate" },
   { re: /\bnosivka\b/i, key: "nosivka" },
-  { re: /\bhradyzk\b|\bgradyzk\b/i, key: "hradyzk" }
+  { re: /\bhradyzk\b|\bgradyzk\b/i, key: "hradyzk" },
+  { re: /\bslovechne\b/i, key: "slovechne" },
+  { re: /\btsvitkove\b/i, key: "tsvitkove" },
+  { re: /\bdubrovytsia\b|\bdubrovytsya\b/i, key: "dubrovytsia" },
+  { re: /\bzarichne\b/i, key: "zarichne" },
+  { re: /\bvolodymyrets\b/i, key: "volodymyrets" },
+  { re: /\brafalivka\b/i, key: "rafalivka" },
+  { re: /\bklesiv\b/i, key: "klesiv" },
+  { re: /\bmanevychi\b/i, key: "manevychi" },
+  { re: /\bliubeshiv\b|\blyubeshiv\b/i, key: "liubeshiv" },
+  { re: /\bratne\b/i, key: "ratne" },
+  { re: /\bshatsk\b/i, key: "shatsk" },
+  { re: /\bliuboml\b|\blyuboml\b/i, key: "liuboml" },
+  { re: /\bpoliske\b/i, key: "poliske" },
+  { re: /\bluhyny\b/i, key: "luhyny" },
+  { re: /\byemilchyne\b/i, key: "yemilchyne" },
+  { re: /\bkhoroshiv\b/i, key: "khoroshiv" },
+  { re: /\bpulyny\b/i, key: "pulyny" },
+  { re: /\bcherniakhiv\b|\bchernyakhiv\b/i, key: "cherniakhiv" },
+  { re: /\bromaniv\b/i, key: "romaniv" },
+  { re: /\bliubar\b|\blyubar\b/i, key: "liubar" },
+  { re: /\bruzhyn\b/i, key: "ruzhyn" },
+  { re: /\bbaranivka\b/i, key: "baranivka" },
+  { re: /\bbahacheve\b|\bvatutine\b/i, key: "bahacheve" },
+  { re: /\bkhotyn\b/i, key: "khotyn" },
+  { re: /\bsokyriany\b|\bsokyryany\b/i, key: "sokyriany" },
+  { re: /\bkelmentsi\b/i, key: "kelmentsi" },
+  { re: /\bnovodnistrovsk\b/i, key: "novodnistrovsk" },
+  { re: /\bnovoselytsia\b|\bnovoselytsya\b/i, key: "novoselytsia" },
+  { re: /\bstorozhynets\b/i, key: "storozhynets" },
+  { re: /\bkitsman\b/i, key: "kitsman" },
+  { re: /\bzastavna\b/i, key: "zastavna" },
+  { re: /\bvyzhnytsia\b|\bvyzhnytsya\b/i, key: "vyzhnytsia" },
+  { re: /\bputyla\b/i, key: "putyla" },
+  { re: /\bhlyboka\b/i, key: "hlyboka" },
+  { re: /\bhnivan\b/i, key: "hnivan" },
+  { re: /\btyvriv\b/i, key: "tyvriv" }
 ];
 
 function inferOblastHint(rawText: string): string | undefined {
@@ -138,7 +175,9 @@ function findSitrepPlace(text: string, oblastHint?: string): GeoPoint | null {
     }
   }
   if (ukMatch) return ukMatch;
-  return bestRegion;
+  const dynamicEn = findDynamicEnglishPlace(text);
+  if (dynamicEn && !dynamicEn.isRegion) return dynamicEn;
+  return bestRegion ?? dynamicEn;
 }
 
 /**
@@ -163,6 +202,7 @@ export interface SitrepAirThreat {
   heading?: number;
   isTrackedTarget: boolean;
   isInboundApproach?: boolean;
+  isSubregionFallback?: boolean;
   rawText: string;
   sourceLabel: string;
   section: "threat_activity" | "air_force_dispatch";
@@ -175,10 +215,17 @@ export interface SitrepIncident {
   rawText: string;
 }
 
+export interface UnresolvedSitrepPlace {
+  nameEn: string;
+  nameUk?: string;
+  oblastHint?: string;
+}
+
 export interface ParsedAlertsSitrep {
   activeThreats: SitrepAirThreat[];
   airForceMessages: SitrepAirThreat[];
   incidents: SitrepIncident[];
+  unresolvedPlaces?: UnresolvedSitrepPlace[];
 }
 
 export function parseKyivTimeToUtcMs(hhmm: string, now = Date.now()): number {
@@ -345,7 +392,7 @@ function extractOriginAndDestination(text: string, oblastHint?: string): {
   }
 
   const destMatch = text.match(
-    /(?:heading\s+toward(?:s)?|moving\s+toward(?:s)?|course\s+toward(?:s)?|toward(?:s)?|курсом\s+на|у\s+напрямку|в\s+напрямку)\s+([^.,;—–|➡️()]+)/i
+    /(?:heading\s+toward(?:s)?|moving\s+toward(?:s)?|course\s+toward(?:s)?|toward(?:s)?|курсом\s+на|у\s+напрямку|в\s+напрямку|(?:бпла|дрон[иів]?|ракет[аи]?|каб[иів]?|ціл[ьі])\s+на)\s+([^.,;—–|➡️()]+)/iu
   );
   if (destMatch) {
     const rawDest = destMatch[1].trim();
@@ -541,6 +588,28 @@ function slugOf(place: GeoPoint): string {
 }
 
 const GENERIC_MODELS = new Set(["Ударний БпЛА", "Повітряна ціль (ПС ЗСУ)"]);
+function isApproachingPlaceDirectly(
+  cleanText: string,
+  place: GeoPoint,
+  parsedOrigin: GeoPoint | undefined,
+  parsedDest: GeoPoint | undefined,
+  isSeaApproach: boolean
+): boolean {
+  if (isSeaApproach) return true;
+  if (parsedOrigin || RECON_OR_LOITER_RE.test(cleanText)) return false;
+  if (parsedDest && !parsedDest.isRegion && parsedDest.nameUk === place.nameUk) {
+    return true;
+  }
+  if (
+    /\b(?:approaching\s+(?:the\s+city|m\.)|toward(?:s)?\s+the\s+city)\b|(?:на|курсом\s+на|[ву]\s+напрямку)\s+міст[оа]|(?:бпла|дрон[иів]?|ракет[аи]?|каб[иів]?|ціл[ьі])\s+на\s+місто/iu.test(
+      cleanText
+    )
+  ) {
+    return true;
+  }
+  return isPlaceMentionedOnlyAsDestination(cleanText, place);
+}
+
 const INBOUND_APPROACH_RE =
   /(?:\b(?:heading\s+toward(?:s)?|approaching|toward(?:s)?\s+the\s+city|to\s+[A-Z][a-z'’-]+)|курсом\s+на|наближа|[ву]\s+напрямку|напрямок\s*[—–-]|вектор\s*[—–-]|(?:бпла|дрон[иів]?|ракет[аи]?|каб[иів]?|ціл[ьі])\s+на\s+[А-ЯІЇЄҐ])/iu;
 const RECON_OR_LOITER_RE =
@@ -579,9 +648,11 @@ export function parseAlertsInUaSitrep(markdown: string, now = Date.now()): Parse
   const activeThreats: SitrepAirThreat[] = [];
   const airForceMessages: SitrepAirThreat[] = [];
   const incidents: SitrepIncident[] = [];
+  const unresolvedPlaces: UnresolvedSitrepPlace[] = [];
+  const seenUnresolved = new Set<string>();
 
   if (!markdown || markdown.length < 100) {
-    return { activeThreats, airForceMessages, incidents };
+    return { activeThreats, airForceMessages, incidents, unresolvedPlaces };
   }
 
   // 1. Section 6: LAST THREAT MESSAGES (parsed first for §4 enrichment, minute-by-minute urban waypoint chains & lift suppression)
@@ -698,12 +769,18 @@ export function parseAlertsInUaSitrep(markdown: string, now = Date.now()): Parse
           ) % 360
         : parseEnglishAirForceDirection(placeText, place);
 
+      const cleanSec6PlaceText = stripRegionPrefix(rawPlaceBody);
       const isInboundSec6 =
         !isBareWaypointPair &&
-        !origin &&
         targetPlaces.length === 1 &&
-        !RECON_OR_LOITER_RE.test(placeText) &&
-        INBOUND_APPROACH_RE.test(placeText);
+        INBOUND_APPROACH_RE.test(cleanSec6PlaceText) &&
+        isApproachingPlaceDirectly(
+          cleanSec6PlaceText,
+          place,
+          origin,
+          destinationIsOblast ? undefined : destination,
+          false
+        );
 
       airForceMessages.push({
         id: `sitrep-af-${slugOf(place)}-${Math.floor(basePublishedAt / 60000)}-${idx}`,
@@ -839,6 +916,43 @@ export function parseAlertsInUaSitrep(markdown: string, now = Date.now()): Parse
         }
       }
     }
+    let isSubregionFallback = false;
+    const hasTrackedInRow = /\(\d+\s+tracked\)/i.test(clean);
+    if (!place && hasTrackedInRow && overClause && !isOverOblastSummary) {
+      const nameEn = overPrimaryName.replace(/^(?:m\.|s\.|smt|c\.)\s+/i, "").trim();
+      const ukMatchParen = overClause.match(/\((?:м\.|с\.|смт)\s*([^)]+)\)/i);
+      const nameUk = ukMatchParen ? ukMatchParen[1].trim() : undefined;
+      if (nameEn.length >= 3 || (nameUk && nameUk.length >= 3)) {
+        const dedupKey = `${nameEn.toLowerCase()}|${(nameUk || "").toLowerCase()}`;
+        if (!seenUnresolved.has(dedupKey)) {
+          seenUnresolved.add(dedupKey);
+          unresolvedPlaces.push({ nameEn, nameUk, oblastHint: oblastHintSec4 });
+        }
+      }
+
+      // Non-dropping subregion fallback so live tracked targets over unindexed villages stay visible
+      const noteClean = stripRegionPrefix(noteText);
+      const originSubMatch = noteClean.match(
+        /(?:^|\s)(?:from\s+|(?:із|зі|з|на|у|в)\s+)([^.;|➡️]+?)(?=\s+(?:toward(?:s)?|heading|курсом|на\s+|[ву]\s+напрямку)|[.;|➡️]|$)/iu
+      );
+      const subClause = originSubMatch?.[1] || noteClean;
+      const baseRegion = findSitrepPlace(subClause, oblastHintSec4) ?? findSitrepPlace(noteClean, oblastHintSec4);
+      const subCoords = resolveSubregionCoords(subClause) ?? resolveSubregionCoords(noteClean);
+      if (
+        subCoords &&
+        isControlledUkraineLocation(subCoords.lat, subCoords.lon) &&
+        (nameEn.length >= 3 || (nameUk && nameUk.length >= 3) || baseRegion)
+      ) {
+        place = {
+          name: nameEn || baseRegion!.name,
+          nameUk: nameUk || baseRegion!.nameUk,
+          lat: subCoords.lat,
+          lon: subCoords.lon,
+          oblast: baseRegion?.oblast ?? (oblastHintSec4 ? oblastHintSec4.charAt(0).toUpperCase() + oblastHintSec4.slice(1) : undefined)
+        };
+        isSubregionFallback = true;
+      }
+    }
     if (!place || place.isRegion || !isControlledUkraineLocation(place.lat, place.lon)) continue;
 
     const subClauses = noteText
@@ -965,10 +1079,16 @@ export function parseAlertsInUaSitrep(markdown: string, now = Date.now()): Parse
 
     const isInboundApproach =
       isTrackedTarget &&
+      !isSubregionFallback &&
       (isSeaApproach ||
-        (!parsedOrigin &&
-          !RECON_OR_LOITER_RE.test(cleanTargetedNote) &&
-          INBOUND_APPROACH_RE.test(cleanTargetedNote)));
+        (INBOUND_APPROACH_RE.test(cleanTargetedNote) &&
+          isApproachingPlaceDirectly(
+            cleanTargetedNote,
+            place,
+            parsedOrigin,
+            destinationIsOblast ? undefined : parsedDest,
+            isSeaApproach
+          )));
 
     const threat: SitrepAirThreat = {
       id: `sitrep-active-${slugOf(place)}${trackType === "uav" ? "" : `-${trackType}`}`,
@@ -980,6 +1100,7 @@ export function parseAlertsInUaSitrep(markdown: string, now = Date.now()): Parse
       heading,
       isTrackedTarget,
       isInboundApproach,
+      isSubregionFallback,
       rawText: `${timeMatch[1]} — ${body}`,
       sourceLabel: "ПС ЗСУ / alerts.in.ua",
       section: "threat_activity"
@@ -1021,5 +1142,5 @@ export function parseAlertsInUaSitrep(markdown: string, now = Date.now()): Parse
     });
   }
 
-  return { activeThreats, airForceMessages, incidents };
+  return { activeThreats, airForceMessages, incidents, unresolvedPlaces };
 }

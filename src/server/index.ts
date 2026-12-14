@@ -1661,7 +1661,7 @@ startIsolatedPoller("adsb.fi", 22_000, 100, async () => {
 }, 20_000, { maxRetries: 1 });
 
 // 2. Redundant Military ADS-B Scanner (api.adsb.lol — isolated 55s loop with regional bucket fallback & 429 guard)
-startIsolatedPoller("adsb.lol", 55_000, 3_500, async () => {
+startIsolatedPoller("adsb.lol", 55_000, 800, async () => {
   const tAdsb = Date.now();
   try {
     const flightObs = await openskyLolSource.fetchFlightObservations();
