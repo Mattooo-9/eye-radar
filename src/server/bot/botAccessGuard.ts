@@ -6,9 +6,14 @@
 // - Enforces a 24h cooldown after an outside-Ukraine / occupied-territory registration attempt.
 // - Manages strict per-chat Telegram Mini App menu button visibility.
 
+import crypto from "node:crypto";
 import { isControlledUkraineLocation } from "../sources/ukraineGeo.js";
 
 export const BLOCK_COOLDOWN_MS = 24 * 60 * 60 * 1000;
+export const INBOUND_WINDOW_MS = 10_000;
+export const INBOUND_MAX_UPDATES = 8;
+export const INBOUND_MUTE_MS = 30_000;
+const MAX_TRACKED_CHATS = 5_000;
 
 export type LocationValidationReason =
   | "ok"
@@ -163,4 +168,185 @@ export async function setChatMenuButtonAccess(
       signal: AbortSignal.timeout(5000)
     });
   } catch {}
+}
+
+/**
+ * Derives the cryptographic X-Telegram-Bot-Api-Secret-Token for Telegram setWebhook.
+ * Strictly conforms to Telegram Bot API requirement: [A-Za-z0-9_-]{1,256}.
+ */
+export function getTelegramWebhookSecretToken(botToken: string): string {
+  const envSecret = (process.env.TELEGRAM_WEBHOOK_SECRET || "").trim();
+  if (envSecret) {
+    const sanitized = envSecret.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 256);
+    if (sanitized.length >= 8) {
+      return sanitized;
+    }
+  }
+  const cleanToken = botToken.trim();
+  if (!cleanToken) return "";
+  return crypto
+    .createHmac("sha256", cleanToken)
+    .update("eye-radar-tg-webhook-secret-v1")
+    .digest("base64url")
+    .slice(0, 48);
+}
+
+/**
+ * Constant-time verification of incoming Telegram webhook X-Telegram-Bot-Api-Secret-Token header.
+ */
+export function verifyTelegramWebhookSecretHeader(
+  headerValue: string | string[] | undefined,
+  botToken: string
+): boolean {
+  const expected = getTelegramWebhookSecretToken(botToken);
+  if (!expected) return false;
+  const provided = (Array.isArray(headerValue) ? headerValue[0] : headerValue || "").trim();
+  if (!provided) return false;
+  const bufA = Buffer.from(provided, "utf8");
+  const bufB = Buffer.from(expected, "utf8");
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+export type TelegramInitDataVerifyResult =
+  | { ok: true; userId?: number; authDate: number }
+  | { ok: false; reason: string };
+
+/**
+ * Cryptographically verifies Telegram Mini App `window.Telegram.WebApp.initData`
+ * per official Telegram documentation: HMAC-SHA256 using key = HMAC_SHA256("WebAppData", botToken).
+ */
+export function verifyTelegramWebAppInitData(
+  initData: string,
+  botToken: string,
+  maxAgeSeconds = 86_400,
+  nowSec = Math.floor(Date.now() / 1000)
+): TelegramInitDataVerifyResult {
+  const cleanToken = botToken.trim();
+  if (!cleanToken) {
+    return { ok: false, reason: "bot_token_missing" };
+  }
+  const raw = (initData || "").trim();
+  if (!raw || raw.length > 8192) {
+    return { ok: false, reason: "invalid_init_data_length" };
+  }
+
+  let params: URLSearchParams;
+  try {
+    params = new URLSearchParams(raw);
+  } catch {
+    return { ok: false, reason: "malformed_query_string" };
+  }
+
+  const providedHash = (params.get("hash") || "").trim().toLowerCase();
+  if (!/^[a-f0-9]{64}$/.test(providedHash)) {
+    return { ok: false, reason: "missing_or_invalid_hash" };
+  }
+
+  const authDate = Number.parseInt(params.get("auth_date") || "", 10);
+  if (!Number.isFinite(authDate) || authDate <= 0) {
+    return { ok: false, reason: "invalid_auth_date" };
+  }
+  if (nowSec - authDate > maxAgeSeconds) {
+    return { ok: false, reason: "expired_init_data" };
+  }
+  if (authDate > nowSec + 300) {
+    return { ok: false, reason: "future_auth_date" };
+  }
+
+  const pairs: string[] = [];
+  for (const [key, value] of params.entries()) {
+    if (key === "hash") continue;
+    pairs.push(`${key}=${value}`);
+  }
+  pairs.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  const dataCheckString = pairs.join("\n");
+
+  const secretKey = crypto.createHmac("sha256", "WebAppData").update(cleanToken).digest();
+  const computedHash = crypto
+    .createHmac("sha256", secretKey)
+    .update(dataCheckString)
+    .digest("hex");
+
+  const bufA = Buffer.from(providedHash, "utf8");
+  const bufB = Buffer.from(computedHash, "utf8");
+  if (bufA.length !== bufB.length || !crypto.timingSafeEqual(bufA, bufB)) {
+    return { ok: false, reason: "hash_mismatch" };
+  }
+
+  let userId: number | undefined;
+  const userJson = params.get("user");
+  if (userJson) {
+    try {
+      const parsed = JSON.parse(userJson) as { id?: unknown };
+      if (typeof parsed?.id === "number" && Number.isSafeInteger(parsed.id) && parsed.id > 0) {
+        userId = parsed.id;
+      }
+    } catch {
+      return { ok: false, reason: "malformed_user_json" };
+    }
+  }
+
+  return { ok: true, userId, authDate };
+}
+
+interface ChatRateEntry {
+  hits: number[];
+  mutedUntil: number;
+}
+
+const chatRateState = new Map<number, ChatRateEntry>();
+
+/**
+ * Per-chat inbound anti-flood throttle preventing command spam that could trigger Telegram Bot API bans.
+ */
+export function checkChatInboundRateLimit(
+  chatId: number,
+  now = Date.now()
+): { allowed: boolean; mutedUntil?: number } {
+  if (!Number.isFinite(chatId)) {
+    return { allowed: true };
+  }
+
+  let entry = chatRateState.get(chatId);
+  if (!entry) {
+    if (chatRateState.size >= MAX_TRACKED_CHATS) {
+      const oldestKey = chatRateState.keys().next().value;
+      if (oldestKey !== undefined) {
+        chatRateState.delete(oldestKey);
+      }
+    }
+    entry = { hits: [], mutedUntil: 0 };
+    chatRateState.set(chatId, entry);
+  }
+
+  if (now < entry.mutedUntil) {
+    return { allowed: false, mutedUntil: entry.mutedUntil };
+  }
+
+  entry.hits = entry.hits.filter((ts) => now - ts <= INBOUND_WINDOW_MS);
+  entry.hits.push(now);
+
+  if (entry.hits.length > INBOUND_MAX_UPDATES) {
+    entry.mutedUntil = now + INBOUND_MUTE_MS;
+    return { allowed: false, mutedUntil: entry.mutedUntil };
+  }
+
+  return { allowed: true };
+}
+
+export function cleanupChatInboundRateLimits(now = Date.now()): number {
+  let removed = 0;
+  for (const [chatId, entry] of chatRateState.entries()) {
+    entry.hits = entry.hits.filter((ts) => now - ts <= INBOUND_WINDOW_MS);
+    if (entry.hits.length === 0 && now >= entry.mutedUntil) {
+      chatRateState.delete(chatId);
+      removed += 1;
+    }
+  }
+  return removed;
+}
+
+export function resetChatInboundRateLimits(): void {
+  chatRateState.clear();
 }

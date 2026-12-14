@@ -2,7 +2,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import pg from "pg";
-import { getPool } from "../db/pool.js";
+import { getPool, query } from "../db/pool.js";
 import { RETENTION_POLICY } from "../core/lifecyclePolicy.js";
 import { createLogger } from "../observability/logger.js";
 
@@ -55,6 +55,78 @@ const isNonRetryableTelegramError = (msg: string): boolean => {
     lower.includes("user is deactivated")
   );
 };
+
+export const isPermanentChatBlockedError = (msg: string): boolean => {
+  const lower = msg.toLowerCase();
+  return (
+    lower.includes("bot was blocked") ||
+    lower.includes("user is deactivated") ||
+    lower.includes("chat not found") ||
+    lower.includes("bot can't initiate conversation") ||
+    lower.includes("group chat was deactivated") ||
+    lower.includes("chat_write_forbidden")
+  );
+};
+
+const OUTBOUND_PER_CHAT_MIN_GAP_MS = 1_000;
+const OUTBOUND_GLOBAL_WINDOW_MS = 1_000;
+const OUTBOUND_GLOBAL_MAX_PER_SEC = 25;
+const MAX_PACED_CHATS = 5_000;
+const lastOutboundPerChat = new Map<number, number>();
+let globalOutboundTimestamps: number[] = [];
+
+async function paceTelegramOutboundSend(chatId: number): Promise<void> {
+  if (process.env.NODE_ENV === "test") return;
+
+  const now = Date.now();
+  if (Number.isFinite(chatId)) {
+    const lastChatSend = lastOutboundPerChat.get(chatId) ?? 0;
+    const chatWait = OUTBOUND_PER_CHAT_MIN_GAP_MS - (now - lastChatSend);
+    if (chatWait > 0) {
+      await new Promise((resolve) => setTimeout(resolve, chatWait));
+    }
+  }
+
+  const afterChatWait = Date.now();
+  globalOutboundTimestamps = globalOutboundTimestamps.filter(
+    (ts) => afterChatWait - ts < OUTBOUND_GLOBAL_WINDOW_MS
+  );
+  if (globalOutboundTimestamps.length >= OUTBOUND_GLOBAL_MAX_PER_SEC) {
+    const oldest = globalOutboundTimestamps[0];
+    const globalWait = Math.max(0, OUTBOUND_GLOBAL_WINDOW_MS - (afterChatWait - oldest));
+    if (globalWait > 0) {
+      await new Promise((resolve) => setTimeout(resolve, globalWait));
+    }
+    const afterGlobalWait = Date.now();
+    globalOutboundTimestamps = globalOutboundTimestamps.filter(
+      (ts) => afterGlobalWait - ts < OUTBOUND_GLOBAL_WINDOW_MS
+    );
+  }
+
+  const stamp = Date.now();
+  globalOutboundTimestamps.push(stamp);
+  if (Number.isFinite(chatId)) {
+    if (lastOutboundPerChat.size >= MAX_PACED_CHATS && !lastOutboundPerChat.has(chatId)) {
+      const oldestKey = lastOutboundPerChat.keys().next().value;
+      if (oldestKey !== undefined) lastOutboundPerChat.delete(oldestKey);
+    }
+    lastOutboundPerChat.set(chatId, stamp);
+  }
+}
+
+export function cleanupOutboundPacing(now = Date.now()): number {
+  let removed = 0;
+  for (const [cid, ts] of lastOutboundPerChat.entries()) {
+    if (now - ts > 10 * 60_000) {
+      lastOutboundPerChat.delete(cid);
+      removed += 1;
+    }
+  }
+  globalOutboundTimestamps = globalOutboundTimestamps.filter(
+    (ts) => now - ts < OUTBOUND_GLOBAL_WINDOW_MS
+  );
+  return removed;
+}
 
 export class MessageDeletionService {
   private pool: pg.Pool | null = null;
@@ -637,6 +709,44 @@ export class MessageDeletionService {
     return purged;
   }
 
+  /**
+   * Automatically disables future deliveries and purges pending deletion jobs
+   * when a chat blocks the bot (HTTP 403 / bot was blocked / deactivated),
+   * preventing repeated failed sends that can trigger Telegram anti-spam bans.
+   */
+  async deactivateBlockedChat(chatId: number): Promise<void> {
+    if (!Number.isFinite(chatId)) return;
+    const now = Date.now();
+    let changedLocal = false;
+    for (const [key, job] of this.localQueue.entries()) {
+      if (job.chatId === chatId && job.status === "pending") {
+        job.status = "completed";
+        job.deletedAt = now;
+        job.lastError = "chat_blocked_auto_disabled";
+        this.localQueue.set(key, job);
+        changedLocal = true;
+      }
+    }
+    if (changedLocal) {
+      this.persistLocalStore();
+    }
+
+    if (await this.ensurePostgres()) {
+      try {
+        await query(
+          `UPDATE user_preferences SET enabled = FALSE, updated_at = $2 WHERE chat_id = $1 AND enabled = TRUE`,
+          [chatId, now]
+        );
+        await query(
+          `UPDATE bot_message_deletion_queue SET status = 'completed', deleted_at = $2, last_error = 'chat_blocked_auto_disabled' WHERE chat_id = $1 AND status = 'pending'`,
+          [chatId, now]
+        );
+      } catch {
+        log.warn("Failed to deactivate blocked chat in Postgres");
+      }
+    }
+  }
+
   getQueueSize(): number {
     let pending = 0;
     for (const job of this.localQueue.values()) {
@@ -689,7 +799,7 @@ export async function sendBotMessage(
   chatId: number | string,
   text: string,
   options?: SendBotMessageOptions
-): Promise<{ ok: boolean; messageId?: number; updatedInPlace?: boolean; error?: string }> {
+): Promise<{ ok: boolean; messageId?: number; updatedInPlace?: boolean; blocked?: boolean; error?: string }> {
   const token = getBotTokenFromEnv();
   if (!token) {
     return { ok: false, error: "BOT_TOKEN not configured" };
@@ -700,6 +810,40 @@ export async function sendBotMessage(
   const dedupKey = options?.dedupKey;
   const holdUntilClear = options?.holdUntilClear ?? category === "active_warning";
   const forceNewMessage = Boolean(options?.forceNewMessage);
+
+  const postTelegramWith429Retry = async (
+    method: "editMessageText" | "sendMessage",
+    bodyObj: Record<string, any>
+  ): Promise<{ res: Response; data: any }> => {
+    await paceTelegramOutboundSend(numericChatId);
+    let res = await fetch(`https://api.telegram.org/bot${token}/${method}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(bodyObj),
+      signal: AbortSignal.timeout(6000)
+    });
+    let data = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      result?: any;
+      description?: string;
+      parameters?: { retry_after?: number };
+    };
+    if (res.status === 429) {
+      const retryAfterSec = Math.min(
+        Math.max(0.1, Number(data?.parameters?.retry_after || 1)),
+        5
+      );
+      await new Promise((resolve) => setTimeout(resolve, Math.round(retryAfterSec * 1000)));
+      res = await fetch(`https://api.telegram.org/bot${token}/${method}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(bodyObj),
+        signal: AbortSignal.timeout(6000)
+      });
+      data = (await res.json().catch(() => ({}))) as any;
+    }
+    return { res, data };
+  };
 
   try {
     let supersededMessageId: number | null = null;
@@ -720,16 +864,10 @@ export async function sendBotMessage(
           if (options?.reply_markup) {
             editPayload.reply_markup = options.reply_markup;
           }
-          const editRes = await fetch(`https://api.telegram.org/bot${token}/editMessageText`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(editPayload),
-            signal: AbortSignal.timeout(6000)
-          });
-          const editData = (await editRes.json().catch(() => ({}))) as {
-            ok?: boolean;
-            description?: string;
-          };
+          const { res: editRes, data: editData } = await postTelegramWith429Retry(
+            "editMessageText",
+            editPayload
+          );
 
           if (editRes.ok && editData.ok) {
             await messageDeletionService.scheduleDeletion(numericChatId, existingMsgId, {
@@ -740,7 +878,8 @@ export async function sendBotMessage(
             });
             return { ok: true, messageId: existingMsgId, updatedInPlace: true };
           }
-          if (editData.description?.toLowerCase().includes("message is not modified")) {
+          const editErr = String(editData?.description || "");
+          if (editErr.toLowerCase().includes("message is not modified")) {
             await messageDeletionService.scheduleDeletion(numericChatId, existingMsgId, {
               ttlMs: options?.ttlMs,
               category,
@@ -748,6 +887,10 @@ export async function sendBotMessage(
               holdUntilClear
             });
             return { ok: true, messageId: existingMsgId, updatedInPlace: true };
+          }
+          if (editRes.status === 403 || isPermanentChatBlockedError(editErr)) {
+            await messageDeletionService.deactivateBlockedChat(numericChatId);
+            return { ok: false, blocked: true, error: editErr || `HTTP ${editRes.status}` };
           }
           // If message was deleted by user, mark old record completed and send a new message below
           await messageDeletionService.markCompleted(numericChatId, existingMsgId);
@@ -765,33 +908,21 @@ export async function sendBotMessage(
       payload.reply_markup = options.reply_markup;
     }
 
-    let res = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-      signal: AbortSignal.timeout(6000)
-    });
+    let { res, data } = await postTelegramWith429Retry("sendMessage", payload);
 
-    let data = (await res.json().catch(() => ({}))) as {
-      ok?: boolean;
-      result?: { message_id: number };
-      description?: string;
-    };
-
-    if (!res.ok && data.description?.toLowerCase().includes("can't parse entities")) {
+    if (!res.ok && data?.description?.toLowerCase().includes("can't parse entities")) {
       delete payload.parse_mode;
-      res = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-        signal: AbortSignal.timeout(6000)
-      });
-      data = (await res.json().catch(() => ({}))) as any;
+      ({ res, data } = await postTelegramWith429Retry("sendMessage", payload));
     }
 
-    if (!res.ok || !data.ok || !data.result?.message_id) {
-      const errText = data.description || `HTTP ${res.status}`;
-      log.warn({ chatId, error: errText }, "Telegram sendMessage API error");
+    if (!res.ok || !data?.ok || !data?.result?.message_id) {
+      const errText = data?.description || `HTTP ${res.status}`;
+      if (res.status === 403 || isPermanentChatBlockedError(errText)) {
+        await messageDeletionService.deactivateBlockedChat(numericChatId);
+        log.warn({ error: errText }, "Telegram chat blocked/unavailable; auto-disabled");
+        return { ok: false, blocked: true, error: errText };
+      }
+      log.warn({ error: errText }, "Telegram sendMessage API error");
       return { ok: false, error: errText };
     }
 
@@ -813,7 +944,7 @@ export async function sendBotMessage(
     return { ok: true, messageId, updatedInPlace: false };
   } catch (err: any) {
     const errMsg = err?.message || String(err);
-    log.warn({ chatId, error: errMsg }, "Telegram sendBotMessage exception");
+    log.warn({ error: errMsg }, "Telegram sendBotMessage exception");
     return { ok: false, error: errMsg };
   }
 }

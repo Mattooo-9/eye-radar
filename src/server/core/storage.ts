@@ -13,7 +13,7 @@ export class StorageManager {
 
   constructor() {
     this.init();
-    void this.syncFromPostgres();
+    void this.refreshFromPostgres(true);
     void this.syncFromCloud();
   }
 
@@ -39,7 +39,7 @@ export class StorageManager {
     }
   }
 
-  private async syncFromPostgres(): Promise<void> {
+  async refreshFromPostgres(verbose = false): Promise<void> {
     const pool = getPool();
     if (!pool) return;
 
@@ -47,13 +47,20 @@ export class StorageManager {
       const res = await query(
         `SELECT chat_id as "chatId", lat, lon, city_name as "cityName", radius_km as "radiusKm",
                 enabled, sound_enabled as "soundEnabled", last_alert_state as "lastAlertState",
-                last_notified as "lastNotified"
+                last_notified as "lastNotified", updated_at as "updatedAt"
          FROM user_preferences`
       );
       if (res.rows.length > 0) {
         for (const row of res.rows) {
+          const chatId = Number(row.chatId);
+          const dbUpdatedAt = row.updatedAt ? Number(row.updatedAt) : undefined;
+          const existing = this.preferences.get(chatId);
+          // Avoid regressing newer local alert-state changes unless DB timestamp is newer or entry is absent
+          if (existing?.updatedAt && dbUpdatedAt && existing.updatedAt > dbUpdatedAt) {
+            continue;
+          }
           const pref: UserAlertPreference = {
-            chatId: Number(row.chatId),
+            chatId,
             lat: Number(row.lat),
             lon: Number(row.lon),
             cityName: row.cityName || undefined,
@@ -61,12 +68,16 @@ export class StorageManager {
             enabled: Boolean(row.enabled),
             soundEnabled: Boolean(row.soundEnabled),
             lastAlertState: row.lastAlertState !== null ? Boolean(row.lastAlertState) : undefined,
-            lastNotified: row.lastNotified ? Number(row.lastNotified) : undefined
+            lastAlertLevel: existing?.lastAlertLevel,
+            lastNotified: row.lastNotified ? Number(row.lastNotified) : undefined,
+            updatedAt: dbUpdatedAt
           };
           this.preferences.set(pref.chatId, pref);
         }
         this.persistLocal();
-        console.log(`🐘 Synced ${res.rows.length} user subscriptions from Neon Postgres`);
+        if (verbose) {
+          console.log(`🐘 Synced ${res.rows.length} user subscriptions from Neon Postgres`);
+        }
       }
     } catch (err) {
       console.warn("StorageManager: Postgres sync warning:", err);
@@ -101,7 +112,7 @@ export class StorageManager {
           pref.soundEnabled !== false,
           pref.lastAlertState !== undefined ? pref.lastAlertState : null,
           pref.lastNotified || null,
-          Date.now()
+          pref.updatedAt ?? Date.now()
         ]
       );
     } catch (err) {

@@ -101,10 +101,15 @@ async function isPayloadAlreadyCredited(payload: string, chargeId?: string): Pro
   const pool = getPool();
   if (!pool) return false;
   try {
-    const res = await query(
-      `SELECT 1 FROM star_donations WHERE invoice_payload = $1 ${chargeId ? "OR telegram_payment_charge_id = $2" : ""} LIMIT 1`,
-      chargeId ? [payload, chargeId] : [payload]
-    );
+    const res = chargeId
+      ? await query(
+          `SELECT 1 FROM star_donations WHERE invoice_payload = $1 OR telegram_payment_charge_id = $2 LIMIT 1`,
+          [payload, chargeId]
+        )
+      : await query(
+          `SELECT 1 FROM star_donations WHERE invoice_payload = $1 LIMIT 1`,
+          [payload]
+        );
     return res.rows.length > 0;
   } catch {
     return false;

@@ -38,9 +38,13 @@ export const LocationCard = ({
     try {
       const tgUserId = window.Telegram?.WebApp?.initDataUnsafe?.user?.id;
       const userId = tgUserId ? String(tgUserId) : localStorage.getItem("eye-radar-user-id");
+      const initData = window.Telegram?.WebApp?.initData;
       const res = await fetch("/api/alerts/subscribe", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          ...(initData ? { "X-Telegram-Init-Data": initData } : {})
+        },
         body: JSON.stringify({
           userId,
           lat,

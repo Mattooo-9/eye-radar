@@ -68,8 +68,11 @@ export const useTrustedLocation = () => {
     const tgUserId = window.Telegram?.WebApp?.initDataUnsafe?.user?.id;
     const userId = tgUserId || localStorage.getItem("eye-radar-user-id");
     const locUrl = userId ? `/api/location?userId=${userId}` : "/api/location";
+    const initData = window.Telegram?.WebApp?.initData;
 
-    fetch(locUrl)
+    fetch(locUrl, {
+      headers: initData ? { "X-Telegram-Init-Data": initData } : undefined
+    })
       .then((res) => res.json())
       .then((data) => {
         if (data?.ok && data?.location?.lat && data?.location?.lon) {
@@ -238,10 +241,14 @@ export const useTrustedLocation = () => {
       // Sync to Neon Postgres user_preferences / alerts subscription
       const tgUserId = window.Telegram?.WebApp?.initDataUnsafe?.user?.id;
       const userId = tgUserId || localStorage.getItem("eye-radar-user-id");
+      const initData = window.Telegram?.WebApp?.initData;
       if (userId) {
         void fetch("/api/location", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: {
+            "Content-Type": "application/json",
+            ...(initData ? { "X-Telegram-Init-Data": initData } : {})
+          },
           body: JSON.stringify({
             userId,
             lat: loc.lat,

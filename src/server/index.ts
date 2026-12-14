@@ -6,7 +6,8 @@ import { gzipSync } from "node:zlib";
 import { WebSocketServer } from "ws";
 import { createTelegramBot } from "./bot/telegramBot.js";
 import telegramWebhookHandler from "../../api/telegram/webhook.js";
-import { sendBotMessage, messageDeletionService, SIX_HOURS_MS, THIRTY_MINUTES_MS, TEST_TTL_MS } from "./bot/messageDeletionService.js";
+import { sendBotMessage, messageDeletionService, cleanupOutboundPacing, SIX_HOURS_MS, THIRTY_MINUTES_MS, TEST_TTL_MS } from "./bot/messageDeletionService.js";
+import { cleanupChatInboundRateLimits, isBlockedCooldownActive, verifyTelegramWebAppInitData } from "./bot/botAccessGuard.js";
 import {
   createStarsInvoiceLink,
   getDonationsSummary,
@@ -48,7 +49,7 @@ import {
 import { sourceRegistry } from "./sources/SourceRegistry.js";
 import { earthObservationService } from "./sources/earthObservation.js";
 import { backendAiEngine } from "./core/backendAiEngine.js";
-import { pingDb, getPool, query } from "./db/pool.js";
+import { pingDb, getPool, query, getDbPoolDiagnostics } from "./db/pool.js";
 import { initSchema } from "./db/schema.js";
 import {
   isControlledUkraineLocation,
@@ -441,6 +442,9 @@ const reportRateLimits = new Map<string, number[]>();
 const STARS_RATE_LIMIT_WINDOW_MS = 10 * 60 * 1000;
 const STARS_RATE_LIMIT_MAX = 15;
 const starsRateLimits = new Map<string, number[]>();
+const LOCATION_RATE_LIMIT_WINDOW_MS = 60 * 1000;
+const LOCATION_RATE_LIMIT_MAX = 20;
+const locationRateLimits = new Map<string, number[]>();
 
 const timingSafeEqualStr = (a: string, b: string): boolean => {
   const bufA = Buffer.from(a, "utf8");
@@ -567,18 +571,98 @@ const checkStarsRateLimit = (ip: string, now = Date.now()): boolean => {
   return true;
 };
 
+const checkLocationRateLimit = (ip: string, now = Date.now()): boolean => {
+  const key = ip || "unknown";
+  const recent = (locationRateLimits.get(key) ?? []).filter((ts) => now - ts < LOCATION_RATE_LIMIT_WINDOW_MS);
+  if (recent.length >= LOCATION_RATE_LIMIT_MAX) {
+    locationRateLimits.set(key, recent);
+    return false;
+  }
+  recent.push(now);
+  locationRateLimits.set(key, recent);
+  if (locationRateLimits.size > 2000) {
+    locationRateLimits.clear();
+  }
+  return true;
+};
+
+const verifyRequestTelegramSession = (
+  req: IncomingMessage,
+  claimedUserId?: number
+): { ok: true } | { ok: false; error: string } => {
+  const rawHeader = req.headers["x-telegram-init-data"];
+  const initData = (Array.isArray(rawHeader) ? rawHeader[0] : rawHeader || "").trim();
+  if (!initData) {
+    return { ok: true };
+  }
+  if (!env.botToken || env.botToken === "YOUR_TELEGRAM_BOT_TOKEN") {
+    return { ok: true };
+  }
+  const verified = verifyTelegramWebAppInitData(initData, env.botToken);
+  if (!verified.ok) {
+    return { ok: false, error: "Недійсний або прострочений підпис сесії Telegram WebApp." };
+  }
+  if (
+    typeof claimedUserId === "number" &&
+    Number.isFinite(claimedUserId) &&
+    verified.userId !== undefined &&
+    verified.userId !== claimedUserId
+  ) {
+    return { ok: false, error: "Підпис сесії Telegram не відповідає вказаному користувачу." };
+  }
+  return { ok: true };
+};
+
+const isChatBlockedInCooldown = async (chatId: number): Promise<boolean> => {
+  if (!Number.isFinite(chatId) || chatId <= 0) return false;
+  const memPref = botManager.getUserLocation(chatId);
+  if (isBlockedCooldownActive(memPref)) return true;
+  const pool = getPool();
+  if (!pool) return false;
+  try {
+    const resDb = await query(
+      `SELECT enabled, city_name as "cityName", updated_at as "updatedAt"
+       FROM user_preferences WHERE chat_id = $1 LIMIT 1`,
+      [chatId]
+    );
+    if (resDb.rows.length > 0) {
+      return isBlockedCooldownActive({
+        enabled: resDb.rows[0].enabled,
+        cityName: resDb.rows[0].cityName,
+        updatedAt: Number(resDb.rows[0].updatedAt || 0)
+      });
+    }
+  } catch {
+    // Fallback cleanly if DB is temporarily unreachable
+  }
+  return false;
+};
+
 const readBody = async (req: IncomingMessage): Promise<string> =>
   new Promise((resolveBody, rejectBody) => {
     let raw = "";
+    let bytes = 0;
+    let rejected = false;
     req.setEncoding("utf8");
     req.on("data", (chunk) => {
-      raw += chunk;
-      if (raw.length > MAX_BODY_BYTES) {
+      if (rejected) return;
+      bytes += Buffer.byteLength(String(chunk), "utf8");
+      if (bytes > MAX_BODY_BYTES) {
+        rejected = true;
+        if (typeof (req as any).destroy === "function") {
+          (req as any).destroy();
+        }
         rejectBody(new Error("Body too large"));
+        return;
       }
+      raw += chunk;
     });
-    req.on("end", () => resolveBody(raw));
-    req.on("error", rejectBody);
+    req.on("end", () => {
+      if (!rejected) resolveBody(raw);
+    });
+    req.on("error", (err) => {
+      if (!rejected) rejectBody(err);
+    });
   });
 
 const RELEASE_SHA =
@@ -596,6 +680,9 @@ const json = (res: ServerResponse, statusCode: number, payload: unknown): void =
     "Cache-Control": "no-store",
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "strict-origin-when-cross-origin",
+    "Strict-Transport-Security": "max-age=31536000; includeSubDomains",
+    "Permissions-Policy": "camera=(), microphone=(), payment=()",
+    "X-Permitted-Cross-Domain-Policies": "none",
     "X-Release-Sha": RELEASE_SHA.slice(0, 12),
     "Access-Control-Allow-Origin": "*",
     "Vary": "Accept-Encoding"
@@ -736,7 +823,7 @@ const server = createServer(async (req, res) => {
     res.writeHead(204, {
       "Access-Control-Allow-Origin": "*",
       "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-      "Access-Control-Allow-Headers": "Content-Type, X-Api-Key, Authorization",
+      "Access-Control-Allow-Headers": "Content-Type, X-Api-Key, Authorization, X-Telegram-Init-Data",
       "Access-Control-Max-Age": "600"
     });
     res.end();
@@ -773,6 +860,7 @@ const server = createServer(async (req, res) => {
       startedAt: SERVER_STARTED_AT,
       syncState,
       database: dbHealth,
+      dbPool: getDbPoolDiagnostics(),
       intelligenceDb: intelDbStats,
       osintChannels: osintSummary,
       watchdog: watchdogHealth,
@@ -1295,6 +1383,11 @@ const server = createServer(async (req, res) => {
   if (req.method === "GET" && url.pathname === "/api/location") {
     const rawUserId = url.searchParams.get("userId") || url.searchParams.get("chatId");
     const chatId = rawUserId ? parseInt(rawUserId, 10) : NaN;
+    const sessionCheck = verifyRequestTelegramSession(req, isNaN(chatId) ? undefined : chatId);
+    if (!sessionCheck.ok) {
+      json(res, 403, { ok: false, error: sessionCheck.error });
+      return;
+    }
     try {
       const pool = getPool();
       let row: any = null;
@@ -1311,7 +1404,12 @@ const server = createServer(async (req, res) => {
         }
       }
 
-      if (row && isControlledUkraineLocation(Number(row.lat), Number(row.lon))) {
+      if (
+        row &&
+        row.enabled !== false &&
+        row.cityName !== "BLOCKED_OUTSIDE_UA" &&
+        isControlledUkraineLocation(Number(row.lat), Number(row.lon))
+      ) {
         json(res, 200, {
           ok: true,
           location: {
@@ -1333,7 +1431,12 @@ const server = createServer(async (req, res) => {
 
     if (!isNaN(chatId)) {
       const pref = botManager.getUserLocation(chatId);
-      if (pref && isControlledUkraineLocation(pref.lat, pref.lon)) {
+      if (
+        pref &&
+        pref.enabled !== false &&
+        pref.cityName !== "BLOCKED_OUTSIDE_UA" &&
+        isControlledUkraineLocation(pref.lat, pref.lon)
+      ) {
         json(res, 200, {
           ok: true,
           location: {
@@ -1355,6 +1458,11 @@ const server = createServer(async (req, res) => {
   }
 
   if (req.method === "POST" && url.pathname === "/api/location") {
+    const ip = getIpAddress(req);
+    if (!checkLocationRateLimit(ip)) {
+      json(res, 429, { ok: false, error: "Занадто багато запитів оновлення локації. Спробуйте за хвилину." });
+      return;
+    }
     try {
       const raw = await readBody(req);
       const result = parseJsonWithSchema(raw, LocationSaveSchema);
@@ -1363,6 +1471,18 @@ const server = createServer(async (req, res) => {
         return;
       }
       const parsed = result.data;
+      const sessionCheck = verifyRequestTelegramSession(req, parsed.userId);
+      if (!sessionCheck.ok) {
+        json(res, 403, { ok: false, error: sessionCheck.error });
+        return;
+      }
+      if (await isChatBlockedInCooldown(parsed.userId)) {
+        json(res, 403, {
+          ok: false,
+          error: "Доступ тимчасово заблоковано на 24 години через попередню спробу входу поза підконтрольною територією України."
+        });
+        return;
+      }
       const city = parsed.cityName || parsed.name || "Власна геопозиція";
       // Privacy minimization: store user sector coordinates at 3-decimal precision (~110m)
       const minLat = Number(parsed.lat.toFixed(3));
@@ -1374,7 +1494,14 @@ const server = createServer(async (req, res) => {
         });
         return;
       }
-      await botManager.subscribeUserLocation(parsed.userId, minLat, minLon, city, parsed.radiusKm ?? 35);
+      const subscribed = await botManager.subscribeUserLocation(parsed.userId, minLat, minLon, city, parsed.radiusKm ?? 35);
+      if (!subscribed) {
+        json(res, 403, {
+          ok: false,
+          error: "Доступ заблоковано: реєстрація неможлива."
+        });
+        return;
+      }
       json(res, 200, {
         ok: true,
         saved: true,
@@ -1458,6 +1585,11 @@ const server = createServer(async (req, res) => {
   }
 
   if (req.method === "POST" && url.pathname === "/api/alerts/subscribe") {
+    const ip = getIpAddress(req);
+    if (!checkLocationRateLimit(ip)) {
+      json(res, 429, { ok: false, error: "Занадто багато запитів підписки. Спробуйте за хвилину." });
+      return;
+    }
     try {
       const raw = await readBody(req);
       const result = parseJsonWithSchema(raw, AlertSubscribeSchema);
@@ -1466,6 +1598,18 @@ const server = createServer(async (req, res) => {
         return;
       }
       const { userId: chatId, lat, lon, cityName, radiusKm } = result.data;
+      const sessionCheck = verifyRequestTelegramSession(req, chatId);
+      if (!sessionCheck.ok) {
+        json(res, 403, { ok: false, error: sessionCheck.error });
+        return;
+      }
+      if (await isChatBlockedInCooldown(chatId)) {
+        json(res, 403, {
+          ok: false,
+          error: "Доступ тимчасово заблоковано на 24 години через попередню спробу входу поза підконтрольною територією України."
+        });
+        return;
+      }
       const minLat = Number(lat.toFixed(3));
       const minLon = Number(lon.toFixed(3));
       if (!isControlledUkraineLocation(minLat, minLon)) {
@@ -1475,7 +1619,11 @@ const server = createServer(async (req, res) => {
         });
         return;
       }
-      await botManager.subscribeUserLocation(chatId, minLat, minLon, cityName, radiusKm);
+      const subscribed = await botManager.subscribeUserLocation(chatId, minLat, minLon, cityName, radiusKm);
+      if (!subscribed) {
+        json(res, 403, { ok: false, error: "Доступ заблоковано: підписка неможлива." });
+        return;
+      }
       json(res, 200, { ok: true, subscribed: true, chatId, lat: minLat, lon: minLon, radiusKm });
     } catch {
       json(res, 400, { error: "Invalid payload" });
@@ -2132,6 +2280,17 @@ const main = async (): Promise<void> => {
         starsRateLimits.set(ip, fresh);
       }
     }
+    for (const [ip, hits] of locationRateLimits.entries()) {
+      const fresh = hits.filter((ts) => nowTs - ts < LOCATION_RATE_LIMIT_WINDOW_MS);
+      if (fresh.length === 0) {
+        locationRateLimits.delete(ip);
+        removed += 1;
+      } else {
+        locationRateLimits.set(ip, fresh);
+      }
+    }
+    removed += cleanupChatInboundRateLimits(nowTs);
+    removed += cleanupOutboundPacing(nowTs);
     return removed;
   });
 
@@ -2194,6 +2353,18 @@ const main = async (): Promise<void> => {
   }
 
   await botManager.launch();
+
+  // Keep user preferences synchronized with direct webhook DB writes (every 60s)
+  setInterval(() => {
+    void botManager.refreshPreferencesFromDb();
+  }, 60_000).unref();
+
+  // Autonomous Telegram webhook health monitor & self-repair (every 10 min in production)
+  if (process.env.NODE_ENV === "production") {
+    setInterval(() => {
+      void botManager.ensureWebhookHealthy().catch(() => {});
+    }, 10 * 60_000).unref();
+  }
 };
 
 const handleGracefulShutdown = async (signal: string) => {

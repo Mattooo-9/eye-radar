@@ -14,6 +14,7 @@ import {
   STARS_PRESET_AMOUNTS
 } from "./starsPaymentService.js";
 import {
+  getTelegramWebhookSecretToken,
   isBlockedCooldownActive,
   setChatMenuButtonAccess,
   validateTelegramLocationMessage
@@ -755,26 +756,31 @@ export class EyeRadarBotManager {
     cityName?: string,
     radiusKm = 30
   ): Promise<boolean> {
+    const existing = this.storage.getPreference(chatId);
+    if (isBlockedCooldownActive(existing)) {
+      return false;
+    }
     if (!isControlledUkraineLocation(lat, lon)) {
-      const existing = this.storage.getPreference(chatId);
       if (existing) {
         existing.enabled = false;
+        existing.updatedAt = Date.now();
         this.storage.savePreference(existing);
       }
       return false;
     }
     const nearest = findNearestOblast(lat, lon);
     const resolvedCity = cityName || nearest.nameUk;
-    const existing = this.storage.getPreference(chatId);
 
     // If identical preference already confirmed, do not resend notification message
     const isSame =
       existing &&
+      existing.enabled &&
       Math.abs(existing.lat - lat) < 0.001 &&
       Math.abs(existing.lon - lon) < 0.001 &&
       existing.radiusKm === radiusKm &&
       existing.cityName === resolvedCity;
 
+    const now = Date.now();
     const pref: UserAlertPreference = {
       chatId,
       lat,
@@ -783,7 +789,9 @@ export class EyeRadarBotManager {
       enabled: true,
       cityName: resolvedCity,
       lastAlertState: existing?.lastAlertState,
-      lastNotified: existing?.lastNotified
+      lastAlertLevel: existing?.lastAlertLevel,
+      lastNotified: existing?.lastNotified,
+      updatedAt: now
     };
     this.storage.savePreference(pref);
 
@@ -875,13 +883,14 @@ export class EyeRadarBotManager {
           this.storage.savePreference(pref);
 
           try {
+            let alertSendRes: { blocked?: boolean } | undefined;
             if (targetAlertLevel === "missile") {
               const hasConfirmedMissileTrack = tracks.some(
                 (tr) =>
                   tr.type === "munition" &&
                   Math.hypot((tr.lat - pref.lat) * 111.1, (tr.lon - pref.lon) * 73) <= Math.max(85, pref.radiusKm)
               );
-              await sendBotMessage(
+              alertSendRes = await sendBotMessage(
                 pref.chatId,
                 `🚀 *РАКЕТНА НЕБЕЗПЕКА!*\n\n` +
                   `📍 Сектор: *${pref.cityName || nearest.nameUk}* (${nearest.oblast} область)\n` +
@@ -897,7 +906,7 @@ export class EyeRadarBotManager {
               );
             } else if (targetAlertLevel === "air_raid") {
               // Active civil warning: preserved until official all-clear, updated in-place on repeats
-              await sendBotMessage(
+              alertSendRes = await sendBotMessage(
                 pref.chatId,
                 `🚨 *ПОВІТРЯНА ТРИВОГА!*\n\n` +
                   `📍 Сектор: *${pref.cityName || nearest.nameUk}* (${nearest.oblast} область)\n` +
@@ -913,7 +922,7 @@ export class EyeRadarBotManager {
             } else {
               // Official all-clear: schedule all active warnings in this chat for deletion in 30 minutes
               await messageDeletionService.releaseActiveWarningsOnAllClear(pref.chatId, THIRTY_MINUTES_MS, now);
-              await sendBotMessage(
+              alertSendRes = await sendBotMessage(
                 pref.chatId,
                 `🟢 *ВІДБІЙ ПОВІТРЯНОЇ ТРИВОГИ*\n\n` +
                   `📍 Сектор: *${pref.cityName || nearest.nameUk}* (${nearest.oblast} область)\n` +
@@ -926,6 +935,11 @@ export class EyeRadarBotManager {
                   holdUntilClear: false
                 }
               );
+            }
+            if (alertSendRes?.blocked) {
+              pref.enabled = false;
+              pref.updatedAt = now;
+              this.storage.savePreference(pref);
             }
           } catch {
             // Ignore delivery errors
@@ -986,13 +1000,18 @@ export class EyeRadarBotManager {
               if (msg) {
                 const isActiveDanger = evalResult.state === "CRITICAL" || evalResult.state === "APPROACHING";
                 try {
-                  await sendBotMessage(pref.chatId, msg, {
+                  const trackSendRes = await sendBotMessage(pref.chatId, msg, {
                     parse_mode: "Markdown",
                     category: isActiveDanger ? "active_warning" : "standard",
                     ttlMs: isActiveDanger ? undefined : THIRTY_MINUTES_MS,
                     dedupKey: `track:${track.id}`,
                     holdUntilClear: isActiveDanger
                   });
+                  if (trackSendRes.blocked) {
+                    pref.enabled = false;
+                    pref.updatedAt = now;
+                    this.storage.savePreference(pref);
+                  }
                 } catch {
                   // Ignore delivery errors
                 }
@@ -1004,30 +1023,87 @@ export class EyeRadarBotManager {
     }
   }
 
+  private getTargetWebhookUrl(): string {
+    return (
+      process.env.TELEGRAM_WEBHOOK_URL ||
+      (env.publicBaseUrl.startsWith("https://")
+        ? `${env.publicBaseUrl.replace(/\/+$/, "")}/api/telegram/webhook`
+        : "https://eye-radar.onrender.com/api/telegram/webhook")
+    );
+  }
+
+  async refreshPreferencesFromDb(): Promise<void> {
+    await this.storage.refreshFromPostgres();
+  }
+
+  async ensureWebhookHealthy(): Promise<{ healthy: boolean; repaired: boolean; error: string | null }> {
+    if (!this.bot || !env.botToken || process.env.NODE_ENV === "test") {
+      return { healthy: true, repaired: false, error: null };
+    }
+    const targetWebhookUrl = this.getTargetWebhookUrl();
+    const secretToken = getTelegramWebhookSecretToken(env.botToken);
+    try {
+      const info = await this.bot.telegram.getWebhookInfo();
+      const needsRepair =
+        info.url !== targetWebhookUrl ||
+        Boolean(info.last_error_message) ||
+        (info.pending_update_count ?? 0) > 50;
+
+      if (!needsRepair) {
+        this.webhookDiagnostics = {
+          configured: true,
+          webhookUrl: info.url || targetWebhookUrl,
+          webAppUrl: this.webAppUrl,
+          pendingUpdateCount: info.pending_update_count ?? 0,
+          lastErrorMessage: info.last_error_message ?? null,
+          checkedAt: Date.now()
+        };
+        return { healthy: true, repaired: false, error: null };
+      }
+
+      await this.bot.telegram.setWebhook(targetWebhookUrl, {
+        drop_pending_updates: false,
+        allowed_updates: ["message", "callback_query", "pre_checkout_query"],
+        ...(secretToken ? { secret_token: secretToken } : {})
+      });
+      await setChatMenuButtonAccess(env.botToken, null, null);
+      const updatedInfo = await this.bot.telegram.getWebhookInfo();
+      this.webhookDiagnostics = {
+        configured: true,
+        webhookUrl: updatedInfo.url || targetWebhookUrl,
+        webAppUrl: this.webAppUrl,
+        pendingUpdateCount: updatedInfo.pending_update_count ?? 0,
+        lastErrorMessage: updatedInfo.last_error_message ?? null,
+        checkedAt: Date.now()
+      };
+      return {
+        healthy: updatedInfo.url === targetWebhookUrl && !updatedInfo.last_error_message,
+        repaired: true,
+        error: updatedInfo.last_error_message ?? null
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.webhookDiagnostics.lastErrorMessage = msg;
+      this.webhookDiagnostics.checkedAt = Date.now();
+      return { healthy: false, repaired: false, error: msg };
+    }
+  }
+
   async launch(): Promise<void> {
     if (!this.bot) return;
     try {
       this.webhookDiagnostics.configured = true;
       if (process.env.NODE_ENV !== "test") {
-        const targetWebhookUrl =
-          process.env.TELEGRAM_WEBHOOK_URL ||
-          (env.publicBaseUrl.startsWith("https://")
-            ? `${env.publicBaseUrl.replace(/\/+$/, "")}/api/telegram/webhook`
-            : "https://eye-radar.onrender.com/api/telegram/webhook");
+        const targetWebhookUrl = this.getTargetWebhookUrl();
+        const secretToken = getTelegramWebhookSecretToken(env.botToken);
         try {
           await this.bot.telegram.setWebhook(targetWebhookUrl, {
             drop_pending_updates: false,
-            allowed_updates: ["message", "callback_query", "pre_checkout_query"]
+            allowed_updates: ["message", "callback_query", "pre_checkout_query"],
+            ...(secretToken ? { secret_token: secretToken } : {})
           });
-          if (this.webAppUrl.startsWith("https://")) {
-            await this.bot.telegram.setChatMenuButton({
-              menuButton: {
-                type: "web_app",
-                text: "📡 Радар",
-                web_app: { url: this.webAppUrl }
-              }
-            }).catch(() => {});
-          }
+          // Strictly revoke global default web_app menu button; granted ONLY per GPS-verified Ukraine chat
+          await setChatMenuButtonAccess(env.botToken, null, null);
           const info = await this.bot.telegram.getWebhookInfo();
           this.webhookDiagnostics = {
             configured: true,

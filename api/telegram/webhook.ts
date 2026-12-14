@@ -22,14 +22,34 @@ import {
 } from "../../src/server/sources/ukraineGeo.js";
 import {
   BLOCK_COOLDOWN_MS,
+  checkChatInboundRateLimit,
   setChatMenuButtonAccess,
-  validateTelegramLocationMessage
+  validateTelegramLocationMessage,
+  verifyTelegramWebhookSecretHeader
 } from "../../src/server/bot/botAccessGuard.js";
 
 const processedUpdates = new Set<number>();
 const verifiedUkraineChats = new Set<number>();
 const blockedOutsideUkraineChats = new Map<number, number>();
 const MAX_PROCESSED_CACHE = 5000;
+const MAX_ACCESS_CACHE = 10_000;
+const MAX_WEBHOOK_BODY_BYTES = 256 * 1024;
+
+function rememberVerifiedChat(chatId: number): void {
+  if (verifiedUkraineChats.size >= MAX_ACCESS_CACHE && !verifiedUkraineChats.has(chatId)) {
+    const oldest = verifiedUkraineChats.values().next().value;
+    if (oldest !== undefined) verifiedUkraineChats.delete(oldest);
+  }
+  verifiedUkraineChats.add(chatId);
+}
+
+function rememberBlockedChat(chatId: number, ts = Date.now()): void {
+  if (blockedOutsideUkraineChats.size >= MAX_ACCESS_CACHE && !blockedOutsideUkraineChats.has(chatId)) {
+    const oldest = blockedOutsideUkraineChats.keys().next().value;
+    if (oldest !== undefined) blockedOutsideUkraineChats.delete(oldest);
+  }
+  blockedOutsideUkraineChats.set(chatId, ts);
+}
 
 function findNearestOblast(lat: number, lon: number): { nameUk: string; oblast: string } {
   let closest = UKRAINE_CITIES.kyiv;
@@ -88,10 +108,10 @@ async function isChatVerifiedInUkraine(chatId: number): Promise<boolean> {
       const lat = Number(row.lat);
       const lon = Number(row.lon);
       if (row.enabled === false || row.city_name === "BLOCKED_OUTSIDE_UA" || !isControlledUkraineLocation(lat, lon)) {
-        blockedOutsideUkraineChats.set(chatId, Date.now());
+        rememberBlockedChat(chatId, Date.now());
         return false;
       }
-      verifiedUkraineChats.add(chatId);
+      rememberVerifiedChat(chatId);
       return true;
     }
     return false; // Unregistered chat must verify real GPS location first
@@ -108,7 +128,7 @@ async function markChatBlockedOutsideUkraine(
 ): Promise<void> {
   const now = Date.now();
   verifiedUkraineChats.delete(chatId);
-  blockedOutsideUkraineChats.set(chatId, now);
+  rememberBlockedChat(chatId, now);
   try {
     const pool = getPool();
     if (!pool) return;
@@ -135,7 +155,7 @@ async function saveVerifiedUkraineLocation(
   cityName: string
 ): Promise<void> {
   blockedOutsideUkraineChats.delete(chatId);
-  verifiedUkraineChats.add(chatId);
+  rememberVerifiedChat(chatId);
   try {
     const pool = getPool();
     if (!pool) return;
@@ -274,25 +294,70 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
   }
 
   let body = "";
+  let bodyBytes = 0;
+  let tooLarge = false;
   req.setEncoding("utf8");
   req.on("data", (chunk) => {
+    if (tooLarge) return;
+    bodyBytes += Buffer.byteLength(String(chunk), "utf8");
+    if (bodyBytes > MAX_WEBHOOK_BODY_BYTES) {
+      tooLarge = true;
+      if (!res.headersSent) {
+        res.writeHead(413, { "Content-Type": "application/json", "X-Content-Type-Options": "nosniff" });
+        res.end(JSON.stringify({ ok: false, error: "Payload too large" }));
+      }
+      if (typeof (req as any).destroy === "function") {
+        (req as any).destroy();
+      }
+      return;
+    }
     body += chunk;
   });
 
+  req.on("error", () => {
+    if (!res.writableEnded && !res.headersSent) {
+      res.writeHead(400, { "Content-Type": "application/json", "X-Content-Type-Options": "nosniff" });
+      res.end(JSON.stringify({ ok: false, error: "Request stream error" }));
+    }
+  });
+
   req.on("end", async () => {
+    if (tooLarge || res.writableEnded) return;
     const t0 = performance.now();
     try {
       // If BOT_TOKEN is not in local serverless env (e.g. Vercel Edge without BOT_TOKEN), proxy to Render backend where BOT_TOKEN is always active
       if (!token) {
+        const secretHeader = req.headers["x-telegram-bot-api-secret-token"];
+        const forwardSecret = Array.isArray(secretHeader) ? secretHeader[0] : secretHeader;
         const proxyRes = await fetch("https://eye-radar.onrender.com/api/telegram/webhook", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: {
+            "Content-Type": "application/json",
+            ...(forwardSecret ? { "x-telegram-bot-api-secret-token": forwardSecret } : {})
+          },
           body,
           signal: AbortSignal.timeout(8500)
         });
         const proxyText = await proxyRes.text();
-        res.writeHead(200, { "Content-Type": "application/json" });
+        res.writeHead(proxyRes.status || 200, {
+          "Content-Type": "application/json",
+          "X-Content-Type-Options": "nosniff"
+        });
         res.end(proxyText || JSON.stringify({ ok: true, proxiedToRender: true }));
+        return;
+      }
+
+      const allowUnsignedTest =
+        process.env.NODE_ENV === "test" && process.env.ALLOW_UNSIGNED_WEBHOOK_FOR_TEST === "1";
+      if (
+        !allowUnsignedTest &&
+        !verifyTelegramWebhookSecretHeader(req.headers["x-telegram-bot-api-secret-token"], token)
+      ) {
+        res.writeHead(403, {
+          "Content-Type": "application/json",
+          "X-Content-Type-Options": "nosniff"
+        });
+        res.end(JSON.stringify({ ok: false, error: "Forbidden: invalid webhook secret token" }));
         return;
       }
 
@@ -304,6 +369,23 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
           console.log(`[Telegram Webhook] Duplicate update ${updateId} ignored.`);
           res.writeHead(200, { "Content-Type": "application/json" });
           res.end(JSON.stringify({ ok: true, duplicate: true }));
+          return;
+        }
+      }
+
+      // Per-chat inbound anti-flood guard (exempt payment lifecycle events so Telegram <10s checkout SLA never fails)
+      const isPaymentLifecycle = Boolean(update.pre_checkout_query || update.message?.successful_payment);
+      const actorChatId =
+        typeof update.message?.chat?.id === "number"
+          ? update.message.chat.id
+          : typeof update.callback_query?.message?.chat?.id === "number"
+          ? update.callback_query.message.chat.id
+          : null;
+      if (!isPaymentLifecycle && actorChatId !== null) {
+        const rateCheck = checkChatInboundRateLimit(actorChatId);
+        if (!rateCheck.allowed) {
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ ok: true, rateLimited: true }));
           return;
         }
       }
