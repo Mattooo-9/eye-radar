@@ -17,12 +17,14 @@ export const SupportDeveloperModal: React.FC<SupportDeveloperModalProps> = ({
   const [selectedAmount, setSelectedAmount] = useState<number>(50);
   const [submitting, setSubmitting] = useState(false);
   const [statusMessage, setStatusMessage] = useState<{ kind: "ok" | "info" | "err"; text: string } | null>(null);
+  const [fallbackInvoiceUrl, setFallbackInvoiceUrl] = useState<string | null>(null);
 
   if (!isOpen) return null;
 
   const handlePayWithStars = async () => {
     setSubmitting(true);
     setStatusMessage(null);
+    setFallbackInvoiceUrl(null);
 
     const parsedUid = userId ? Number.parseInt(userId, 10) : NaN;
     const payload = {
@@ -60,7 +62,10 @@ export const SupportDeveloperModal: React.FC<SupportDeveloperModalProps> = ({
       }
 
       const tgApp = window.Telegram?.WebApp as any;
-      if (typeof tgApp?.openInvoice === "function") {
+      const canOpenNativeInvoice =
+        typeof tgApp?.openInvoice === "function" &&
+        (typeof tgApp.isVersionAtLeast !== "function" || tgApp.isVersionAtLeast("6.1"));
+      if (canOpenNativeInvoice) {
         tgApp.openInvoice(data.invoiceUrl, (invoiceStatus: string) => {
           setSubmitting(false);
           if (invoiceStatus === "paid") {
@@ -83,6 +88,7 @@ export const SupportDeveloperModal: React.FC<SupportDeveloperModalProps> = ({
         return;
       }
 
+      setFallbackInvoiceUrl(data.invoiceUrl);
       window.open(data.invoiceUrl, "_blank", "noopener,noreferrer");
       setStatusMessage({
         kind: "info",
@@ -131,7 +137,23 @@ export const SupportDeveloperModal: React.FC<SupportDeveloperModalProps> = ({
 
         {statusMessage && (
           <div className={`support-status-box status-${statusMessage.kind}`}>
-            {statusMessage.text}
+            <div>{statusMessage.text}</div>
+            {fallbackInvoiceUrl && (
+              <a
+                href={fallbackInvoiceUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                style={{
+                  display: "inline-block",
+                  marginTop: 6,
+                  color: "#fde047",
+                  textDecoration: "underline",
+                  fontWeight: 600
+                }}
+              >
+                Відкрити рахунок у Telegram →
+              </a>
+            )}
           </div>
         )}
 
