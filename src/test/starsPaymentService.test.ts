@@ -4,6 +4,7 @@ import {
   handlePreCheckoutQuery,
   handleSuccessfulPayment,
   resetStarsMemoryCacheForTests,
+  sendStarsInvoiceToChat,
   STARS_PRESET_AMOUNTS,
   verifySignedStarsPayload
 } from "../server/bot/starsPaymentService.js";
@@ -123,6 +124,35 @@ describe("Telegram Stars Payment Service (XTR)", () => {
       expect(duplicatePayload.duplicate).toBe(true);
     } finally {
       globalThis.fetch = origFetch;
+    }
+  });
+
+  it("sends native Telegram Stars sendInvoice directly to chat with XTR currency and signed payload", async () => {
+    const origFetch = globalThis.fetch;
+    const origToken = process.env.BOT_TOKEN;
+    process.env.BOT_TOKEN = "123456:TEST_BOT_TOKEN";
+
+    const calls: Array<{ url: string; body: any }> = [];
+    globalThis.fetch = vi.fn(async (url: any, init: any) => {
+      calls.push({ url: String(url), body: init?.body ? JSON.parse(init.body) : {} });
+      return new Response(JSON.stringify({ ok: true, result: { message_id: 4321 } }), { status: 200 });
+    }) as any;
+
+    try {
+      const res = await sendStarsInvoiceToChat(778899, 100);
+      expect(res.ok).toBe(true);
+      expect(res.messageId).toBe(4321);
+      expect(calls).toHaveLength(1);
+      expect(calls[0].url).toContain("/sendInvoice");
+      expect(calls[0].body.chat_id).toBe(778899);
+      expect(calls[0].body.currency).toBe("XTR");
+      expect(calls[0].body.provider_token).toBe("");
+      expect(calls[0].body.prices).toEqual([{ label: "Добровільна підтримка EYE RADAR", amount: 100 }]);
+      expect(verifySignedStarsPayload(calls[0].body.payload, 100).valid).toBe(true);
+    } finally {
+      globalThis.fetch = origFetch;
+      if (origToken === undefined) delete process.env.BOT_TOKEN;
+      else process.env.BOT_TOKEN = origToken;
     }
   });
 });

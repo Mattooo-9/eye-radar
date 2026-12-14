@@ -6,7 +6,25 @@ import type { TrustedLocation } from "../location/useTrustedLocation";
 import type { ImpactEvent, TrackPacket } from "../hooks/useWsRadar";
 import { LOCATIONS } from "./CitySelector";
 import { TacticalIcon } from "./TacticalIcon";
+import { TACTICAL_SVG_ICONS, type TacticalIconKey } from "../lib/tacticalSvgIcons";
 import { fetchWithTimeout } from "../lib/compatFetch";
+
+const LEGEND_ICON_KEYS: TacticalIconKey[] = [
+  "missile_aeroballistic",
+  "missile_ballistic",
+  "missile_cruise",
+  "uav_jet",
+  "shahed_prop",
+  "uav_recon",
+  "kab_bomb",
+  "fpv_quad",
+  "aircraft_fighter",
+  "aircraft_awacs",
+  "helicopter",
+  "unknown_contact",
+  "thermal_firms",
+  "impact_event"
+];
 
 interface TacticalMenuModalProps {
   isOpen: boolean;
@@ -400,6 +418,47 @@ export const TacticalMenuModal: React.FC<TacticalMenuModalProps> = ({
                   Сфокусувати всі {totalTrackCount} цілей на карті
                 </button>
               </div>
+
+              <details className="tactical-legend-details">
+                <summary className="tactical-legend-summary">
+                  Легенда піктограм, тривог та джерел
+                </summary>
+                <div className="tactical-legend-body">
+                  <div className="tactical-legend-grid">
+                    {LEGEND_ICON_KEYS.map((iconKey) => {
+                      const spec = TACTICAL_SVG_ICONS[iconKey];
+                      return (
+                        <div key={iconKey} className="tactical-legend-item">
+                          <TacticalIcon iconKey={iconKey} size={18} title={spec.labelUk} />
+                          <span className="tactical-legend-label">{spec.labelUk}</span>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  <div className="tactical-legend-subsection">
+                    <div className="tactical-legend-row">
+                      <span className="tactical-legend-swatch swatch-missile" aria-hidden="true" />
+                      <span>
+                        <strong>Червоний (#ff1e56)</strong> — ракетна небезпека (регіональне попередження, координати не підтверджено)
+                      </span>
+                    </div>
+                    <div className="tactical-legend-row">
+                      <span className="tactical-legend-swatch swatch-alert" aria-hidden="true" />
+                      <span>
+                        <strong>Помаранчевий (#f59e0b)</strong> — повітряна тривога або загроза БпЛА
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="tactical-legend-badges">
+                    <span className="legend-source-badge badge-sensor">Сенсор (ADS-B / VIIRS)</span>
+                    <span className="legend-source-badge badge-official">Офіційне зведення (ПС ЗСУ / ДСНС)</span>
+                    <span className="legend-source-badge badge-witness">Повідомлення очевидця</span>
+                    <span className="legend-source-badge badge-training">Навчальні (вимкнено у production)</span>
+                  </div>
+                </div>
+              </details>
             </div>
           )}
 

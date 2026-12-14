@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import { getPool, query } from "../db/pool.js";
-import { sendBotMessage, THIRTY_MINUTES_MS } from "./messageDeletionService.js";
+import { messageDeletionService, sendBotMessage, THIRTY_MINUTES_MS } from "./messageDeletionService.js";
 import { createLogger } from "../observability/logger.js";
 
 const log = createLogger("stars-payments");
@@ -300,6 +300,60 @@ export async function getDonationsSummary(): Promise<{ totalTransactions: number
     };
   } catch {
     return { totalTransactions: processedChargeIds.size, totalStars: 0 };
+  }
+}
+
+export async function sendStarsInvoiceToChat(
+  chatId: number,
+  amountStars: number
+): Promise<{ ok: boolean; messageId?: number; error?: string }> {
+  const token = getBotToken();
+  const amount = Math.trunc(Number(amountStars));
+  if (!token) {
+    return { ok: false, error: "Платіжний модуль Telegram Stars тимчасово недоступний." };
+  }
+  if (!Number.isFinite(chatId) || chatId <= 0 || !Number.isFinite(amount) || amount < MIN_STARS || amount > MAX_STARS) {
+    return { ok: false, error: `Оберіть суму від ${MIN_STARS} до ${MAX_STARS} Telegram Stars.` };
+  }
+
+  const payload = buildSignedStarsPayload(amount, chatId);
+  try {
+    const res = await fetch(`https://api.telegram.org/bot${token}/sendInvoice`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        chat_id: chatId,
+        title: "Підтримка розвитку EYE RADAR",
+        description: `Добровільний внесок ${amount} ⭐ на сервери моніторингу та цивільне оповіщення. Усі функції EYE RADAR безкоштовні.`,
+        payload,
+        provider_token: "",
+        currency: "XTR",
+        prices: [{ label: "Добровільна підтримка EYE RADAR", amount }]
+      }),
+      signal: AbortSignal.timeout(6000)
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      result?: { message_id?: number };
+      description?: string;
+    };
+    if (!res.ok || !data.ok || !data.result?.message_id) {
+      log.warn({ error: data.description || `HTTP ${res.status}` }, "Failed to send Telegram Stars invoice to chat");
+      return { ok: false, error: "Не вдалося надіслати рахунок Telegram Stars. Спробуйте пізніше." };
+    }
+
+    await messageDeletionService
+      .scheduleDeletion(chatId, data.result.message_id, {
+        ttlMs: THIRTY_MINUTES_MS,
+        category: "ephemeral",
+        dedupKey: `stars_invoice:${chatId}`
+      })
+      .catch(() => {});
+
+    return { ok: true, messageId: data.result.message_id };
+  } catch (err) {
+    log.warn({ error: err instanceof Error ? err.message : String(err) }, "Stars sendInvoice network error");
+    return { ok: false, error: "Помилка з'єднання з Telegram при надсиланні рахунку." };
   }
 }
 

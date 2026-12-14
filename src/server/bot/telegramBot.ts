@@ -7,7 +7,12 @@ import {
   THIRTY_MINUTES_MS,
   sendBotMessage
 } from "./messageDeletionService.js";
-import { handlePreCheckoutQuery, handleSuccessfulPayment } from "./starsPaymentService.js";
+import {
+  handlePreCheckoutQuery,
+  handleSuccessfulPayment,
+  sendStarsInvoiceToChat,
+  STARS_PRESET_AMOUNTS
+} from "./starsPaymentService.js";
 import { AiBriefingService } from "../core/aiBriefing.js";
 import { StorageManager } from "../core/storage.js";
 import { ThreatEngine } from "../core/threatEngine.js";
@@ -131,6 +136,7 @@ export class EyeRadarBotManager {
       { command: "setlocation", description: "Встановити місто чи координати для сповіщень" },
       { command: "radius", description: "Встановити радіус тривоги (наприклад: /radius 30)" },
       { command: "status", description: "Діагностика та статус системи eye-radar" },
+      { command: "support", description: "Підтримати розробника (Telegram Stars)" },
       { command: "clean", description: "Очистити попередні повідомлення бота" },
       { command: "testdelete", description: "Тест автовидалення повідомлення (5 сек)" },
       { command: "report", description: "Повідомити про звук або спостереження БПЛА" }
@@ -514,9 +520,37 @@ export class EyeRadarBotManager {
       if (names.length === 0) {
         return `🟢 *Офіційні повітряні тривоги відсутні*\n_Джерело: ${meta.source} · підтверджено ${confirmedTime}_`;
       }
+
+      const missileSet = new Set(this.alertsSource.getMissileThreatOblasts());
+      const allActive = this.alertsSource.getActiveAlerts().filter((a) => a.active);
+      const missileOblasts = allActive.filter((a) => missileSet.has(a.name)).map((a) => a.name);
+      const otherAlerts = allActive.filter((a) => !missileSet.has(a.name));
+
+      const sections: string[] = [];
+      if (missileOblasts.length > 0) {
+        sections.push(
+          `🔴 *Ракетна небезпека (${missileOblasts.length})* _(координати не підтверджено / регіон)_:\n` +
+            missileOblasts.slice(0, 12).map((n) => `• ${n}`).join("\n")
+        );
+      }
+      if (otherAlerts.length > 0) {
+        sections.push(
+          `🟠 *Повітряна тривога / загроза БпЛА (${otherAlerts.length}):*\n` +
+            otherAlerts
+              .slice(0, 18)
+              .map((a) =>
+                a.threatKind === "drone" || a.alertLevel === "yellow"
+                  ? `• ${a.name} _(БпЛА)_`
+                  : a.threatKind === "artillery"
+                    ? `• ${a.name} _(артилерія)_`
+                    : `• ${a.name}`
+              )
+              .join("\n")
+        );
+      }
+
       return (
-        `🚨 *Офіційні повітряні тривоги (${names.length}):*\n` +
-        names.slice(0, 20).map((n) => `• ${n}`).join("\n") +
+        sections.join("\n\n") +
         `\n\n_Джерело: ${meta.source} · підтверджено ${confirmedTime}_`
       );
     };
@@ -548,6 +582,47 @@ export class EyeRadarBotManager {
           inline_keyboard: [[getRadarButton("🗺️ Відкрити радар")]]
         }
       });
+    });
+
+    bot.command("support", async (ctx) => {
+      const chatId = ctx.chat.id;
+      await sendBotMessage(
+        chatId,
+        "⭐ *Підтримати розробника EYE RADAR*\n\n" +
+          "Добровільний внесок через *Telegram Stars* допомагає оплачувати сервери моніторингу та карти. Усі функції сервісу безкоштовні.\n\n" +
+          "_Оберіть суму нижче або скористайтесь меню Налаштування → Шари в Mini App (повідомлення видалиться через 30 хв):_",
+        {
+          parse_mode: "Markdown",
+          ttlMs: THIRTY_MINUTES_MS,
+          category: "ephemeral",
+          dedupKey: "cmd:support",
+          reply_markup: {
+            inline_keyboard: [
+              STARS_PRESET_AMOUNTS.map((amt) => ({
+                text: `⭐ ${amt}`,
+                callback_data: `stars_pay:${amt}`
+              }))
+            ]
+          }
+        }
+      );
+    });
+
+    bot.action(/^stars_pay:(\d+)$/, async (ctx: any) => {
+      const chatId = ctx.chat?.id;
+      const amount = Number.parseInt(ctx.match?.[1] || "0", 10);
+      if (!chatId || !Number.isFinite(amount) || amount < 1) {
+        await ctx.answerCbQuery("Некоректна сума у зірках.");
+        return;
+      }
+      await ctx.answerCbQuery(`Формуємо рахунок на ${amount} ⭐...`);
+      const res = await sendStarsInvoiceToChat(chatId, amount);
+      if (!res.ok) {
+        await sendBotMessage(chatId, `⚠️ ${res.error || "Не вдалося сформувати рахунок Telegram Stars."}`, {
+          ttlMs: EPHEMERAL_TTL_MS,
+          category: "ephemeral"
+        });
+      }
     });
 
     bot.on("pre_checkout_query", async (ctx: any) => {

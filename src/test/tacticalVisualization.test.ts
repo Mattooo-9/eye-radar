@@ -5,7 +5,8 @@ import {
   TACTICAL_SVG_ICONS,
   type TacticalIconKey
 } from "../client/lib/tacticalSvgIcons.js";
-import { parseAlertsInUaSitrepOblasts } from "../server/sources/alertsInUa.js";
+import { mergeAlertRegion, parseAlertsInUaSitrepOblasts } from "../server/sources/alertsInUa.js";
+import type { AlertRegion } from "../server/domain/types.js";
 
 describe("Unified Tactical SVG Pictograms & Regional Alert Classification", () => {
   it("resolves distinct recognizable SVG icon keys and Ukrainian labels for every threat/warning class", () => {
@@ -63,5 +64,59 @@ describe("Unified Tactical SVG Pictograms & Regional Alert Classification", () =
 
     const sumy = regions.find((r) => r.name === "Сумська область");
     expect(sumy?.threatKind).toBe("artillery");
+  });
+
+  it("strips false red/missile tags on permanently occupied territories and preserves drone kind on merge", () => {
+    const sitrep = [
+      "# UKRAINE AIR RAID SITREP",
+      "## 3. CURRENT WARNING STATUS",
+      "**Autonomous Republic of Crimea (Автономна Республіка Крим)** — Air raid alert in effect. Alert level: red (missile danger).",
+      "**Luhansk Oblast (Луганська область)** — Air raid alert in effect. Alert level: red (missile danger).",
+      "**Kyiv Oblast (Київська область)** — Air raid alert in effect. Alert level: yellow (drone threat).",
+      "## 4. SUMMARY"
+    ].join("\n");
+
+    const now = 1_795_520_000_000;
+    const regions = parseAlertsInUaSitrepOblasts(sitrep, now);
+    const crimea = regions.find((r) => r.name === "Автономна Республіка Крим");
+    const luhansk = regions.find((r) => r.name === "Луганська область");
+    expect(crimea?.alertLevel).toBeUndefined();
+    expect(crimea?.threatKind).toBe("air_raid");
+    expect(luhansk?.alertLevel).toBeUndefined();
+    expect(luhansk?.threatKind).toBe("air_raid");
+
+    // Merging generic air_raid over yellow drone must keep "drone", and merging Crimea red must strip red
+    const fused = new Map<string, AlertRegion>();
+    mergeAlertRegion(fused, {
+      id: "київська область",
+      name: "Київська область",
+      active: true,
+      type: "oblast",
+      updatedAt: now,
+      alertLevel: "yellow",
+      threatKind: "drone"
+    });
+    mergeAlertRegion(fused, {
+      id: "київська область",
+      name: "Київська область",
+      active: true,
+      type: "oblast",
+      updatedAt: now + 1000,
+      threatKind: "air_raid"
+    });
+    mergeAlertRegion(fused, {
+      id: "севастополь",
+      name: "Севастополь",
+      active: true,
+      type: "city",
+      updatedAt: now,
+      alertLevel: "red",
+      threatKind: "missile"
+    });
+
+    expect(fused.get("київська область")?.threatKind).toBe("drone");
+    expect(fused.get("київська область")?.alertLevel).toBe("yellow");
+    expect(fused.get("севастополь")?.alertLevel).toBeUndefined();
+    expect(fused.get("севастополь")?.threatKind).toBe("air_raid");
   });
 });

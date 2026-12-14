@@ -82,9 +82,10 @@ export function parseAlertsInUaSitrepOblasts(markdown: string, now = Date.now())
     const canonicalName =
       Object.values(OBLAST_KEY_TO_UK_TITLE).find((t) => t.toLowerCase() === key) ??
       (key === "м. київ" ? "м. Київ" : rawUkName);
-    const isRedMissile = /Alert level:\s*red\b|\bred\s*\(\s*missile/i.test(restLine);
-    const isYellowDrone = /Alert level:\s*yellow\b|\byellow\s*\(\s*drone/i.test(restLine);
-    const isArtillery = /artillery shelling/i.test(restLine);
+    const isStandingOccupied = STANDING_OCCUPIED_ALERT_KEYS.has(key);
+    const isRedMissile = !isStandingOccupied && /Alert level:\s*red\b|\bred\s*\(\s*missile/i.test(restLine);
+    const isYellowDrone = !isStandingOccupied && /Alert level:\s*yellow\b|\byellow\s*\(\s*drone/i.test(restLine);
+    const isArtillery = !isStandingOccupied && /artillery shelling/i.test(restLine);
     regions.push({
       id: key,
       name: canonicalName,
@@ -139,26 +140,44 @@ export function filterFreshAlertsComUaStates(
   return { mirrorFresh: true, activeRegions };
 }
 
-function mergeAlertRegion(target: Map<string, AlertRegion>, incoming: AlertRegion): void {
+const THREAT_KIND_PRIORITY: Record<NonNullable<AlertRegion["threatKind"]>, number> = {
+  missile: 4,
+  artillery: 3,
+  drone: 2,
+  air_raid: 1
+};
+
+export function mergeAlertRegion(target: Map<string, AlertRegion>, incoming: AlertRegion): void {
   const key = normalizeAlertKey(incoming.name);
   const canonicalOblast = Object.values(OBLAST_KEY_TO_UK_TITLE).find((t) => t.toLowerCase() === key);
   const preferredName = canonicalOblast ?? incoming.name;
+  const isStandingOccupied = STANDING_OCCUPIED_ALERT_KEYS.has(key);
   const existing = target.get(key);
   if (!existing) {
-    target.set(key, { ...incoming, id: key, name: preferredName });
+    target.set(key, {
+      ...incoming,
+      id: key,
+      name: preferredName,
+      alertLevel: isStandingOccupied ? undefined : incoming.alertLevel,
+      threatKind: isStandingOccupied ? "air_raid" : incoming.threatKind
+    });
     return;
   }
   const earliestStart =
     existing.startedAt && incoming.startedAt
       ? Math.min(existing.startedAt, incoming.startedAt)
       : existing.startedAt ?? incoming.startedAt;
-  const mergedAlertLevel =
-    existing.alertLevel === "red" || incoming.alertLevel === "red"
+  const mergedAlertLevel = isStandingOccupied
+    ? undefined
+    : existing.alertLevel === "red" || incoming.alertLevel === "red"
       ? "red"
       : existing.alertLevel ?? incoming.alertLevel;
-  const mergedThreatKind =
-    existing.threatKind === "missile" || incoming.threatKind === "missile"
-      ? "missile"
+  const existingRank = existing.threatKind ? THREAT_KIND_PRIORITY[existing.threatKind] ?? 0 : 0;
+  const incomingRank = incoming.threatKind ? THREAT_KIND_PRIORITY[incoming.threatKind] ?? 0 : 0;
+  const mergedThreatKind = isStandingOccupied
+    ? "air_raid"
+    : incomingRank >= existingRank
+      ? incoming.threatKind ?? existing.threatKind
       : existing.threatKind ?? incoming.threatKind;
   target.set(key, {
     ...existing,
@@ -399,16 +418,18 @@ export class AlertsInUaSource {
         const sirenLevel = resolveAlertLevel(airAlerts);
 
         if (reg.regionType === "State") {
+          const regionKey = normalizeAlertKey(reg.regionName);
+          const effectiveLevel = STANDING_OCCUPIED_ALERT_KEYS.has(regionKey) ? undefined : sirenLevel;
           regions.push({
-            id: normalizeAlertKey(reg.regionName),
+            id: regionKey,
             name: reg.regionName,
             active: true,
             type: reg.regionName.includes("область") ? "oblast" : "city",
             updatedAt: now,
             changedAt: reg.lastUpdate || undefined,
             startedAt: parseChangedTimestamp(reg.lastUpdate),
-            alertLevel: sirenLevel,
-            threatKind: sirenLevel === "red" ? "missile" : "air_raid"
+            alertLevel: effectiveLevel,
+            threatKind: effectiveLevel === "red" ? "missile" : "air_raid"
           });
         } else if (reg.regionType === "District" || reg.regionType === "Community") {
           // Derive parent oblast for active (< 24h) district/community AIR alerts so long frontline

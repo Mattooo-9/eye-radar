@@ -10,7 +10,9 @@ import {
 } from "../../src/server/bot/messageDeletionService.js";
 import {
   handlePreCheckoutQuery,
-  handleSuccessfulPayment
+  handleSuccessfulPayment,
+  sendStarsInvoiceToChat,
+  STARS_PRESET_AMOUNTS
 } from "../../src/server/bot/starsPaymentService.js";
 import { getPool, query } from "../../src/server/db/pool.js";
 import {
@@ -186,6 +188,44 @@ function rememberUpdate(id: number): boolean {
   }
   processedUpdates.add(id);
   return true;
+}
+
+function formatLiveAlertsMessage(data: any): string {
+  const alerts: Array<{ name: string; active?: boolean; alertLevel?: string; threatKind?: string }> = Array.isArray(data?.alerts)
+    ? data.alerts.filter((a: any) => a?.active && typeof a?.name === "string")
+    : [];
+  const missileSet = new Set<string>(Array.isArray(data?.missileThreatOblasts) ? data.missileThreatOblasts : []);
+  if (alerts.length === 0 && data?.status === "fresh") {
+    return `🟢 *Офіційні повітряні тривоги відсутні*\n_Джерело: ${data?.source || "alerts.in.ua"}_`;
+  }
+  if (alerts.length === 0) {
+    return "⚠️ *Стан офіційних тривог тимчасово недоступний* (це НЕ відбій — перевіряйте офіційні канали ДСНС).";
+  }
+  const missileOblasts = alerts.filter((a) => missileSet.has(a.name) || a.alertLevel === "red" || a.threatKind === "missile");
+  const standardAlerts = alerts.filter((a) => !missileOblasts.some((m) => m.name === a.name));
+  const blocks: string[] = [];
+  if (missileOblasts.length > 0) {
+    blocks.push(
+      `🔴 *Ракетна небезпека (${missileOblasts.length})* _(координати не підтверджено / регіон)_:\n` +
+        missileOblasts.slice(0, 12).map((a) => `• ${a.name}`).join("\n")
+    );
+  }
+  if (standardAlerts.length > 0) {
+    blocks.push(
+      `🟠 *Повітряна тривога / загроза БпЛА (${standardAlerts.length}):*\n` +
+        standardAlerts
+          .slice(0, 18)
+          .map((a) =>
+            a.threatKind === "drone" || a.alertLevel === "yellow"
+              ? `• ${a.name} _(БпЛА)_`
+              : a.threatKind === "artillery"
+                ? `• ${a.name} _(артилерія)_`
+                : `• ${a.name}`
+          )
+          .join("\n")
+    );
+  }
+  return `${blocks.join("\n\n")}\n\n_Джерело: ${data?.source || "alerts.in.ua"} · статус: ${data?.status || "fresh"}_`;
 }
 
 export default async function handler(req: IncomingMessage, res: ServerResponse) {
@@ -392,7 +432,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
             }
           }
 
-          // Command: /alerts (real live active oblasts from /api/alerts)
+          // Command: /alerts (real live active oblasts from /api/alerts with missile vs drone separation)
           else if (text.startsWith("/alerts")) {
             const verified = await isChatVerifiedInUkraine(chatId);
             if (!verified) {
@@ -404,16 +444,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
                   signal: AbortSignal.timeout(4500)
                 });
                 if (resA.ok) {
-                  const data = (await resA.json()) as any;
-                  const active = Array.isArray(data.alerts) ? data.alerts.filter((a: any) => a.active).map((a: any) => a.name) : [];
-                  if (active.length === 0 && data.status === "fresh") {
-                    alertsText = `🟢 *Офіційні повітряні тривоги відсутні*\n_Джерело: ${data.source || "alerts.in.ua"}_`;
-                  } else if (active.length > 0) {
-                    alertsText =
-                      `🚨 *Офіційні повітряні тривоги (${active.length}):*\n` +
-                      active.slice(0, 22).map((n: string) => `• ${n}`).join("\n") +
-                      `\n\n_Джерело: ${data.source || "alerts.in.ua"} · статус: ${data.status || "fresh"}_`;
-                  }
+                  alertsText = formatLiveAlertsMessage(await resA.json());
                 }
               } catch {}
 
@@ -427,6 +458,30 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
                 dedupKey: "cmd:alerts"
               });
             }
+          }
+
+          // Command: /support (voluntary Telegram Stars support)
+          else if (text.startsWith("/support")) {
+            await sendBotMessage(
+              chatId,
+              "⭐ *Підтримати розробника EYE RADAR*\n\n" +
+                "Добровільний внесок через *Telegram Stars* допомагає оплачувати сервери моніторингу та карти. Усі функції сервісу безкоштовні.\n\n" +
+                "_Оберіть суму нижче (повідомлення буде автоматично видалено через 30 хвилин):_",
+              {
+                parse_mode: "Markdown",
+                ttlMs: THIRTY_MINUTES_MS,
+                category: "ephemeral",
+                dedupKey: "cmd:support",
+                reply_markup: {
+                  inline_keyboard: [
+                    STARS_PRESET_AMOUNTS.map((amt) => ({
+                      text: `⭐ ${amt}`,
+                      callback_data: `stars_pay:${amt}`
+                    }))
+                  ]
+                }
+              }
+            );
           }
 
           // Command: /briefing (live situational briefing + 15-min auto-delete)
@@ -493,11 +548,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
             try {
               const resA = await fetch("https://eye-radar.onrender.com/api/alerts", { signal: AbortSignal.timeout(4500) });
               if (resA.ok) {
-                const d = (await resA.json()) as any;
-                const active = Array.isArray(d.alerts) ? d.alerts.filter((a: any) => a.active).map((a: any) => a.name) : [];
-                alertsText = active.length > 0
-                  ? `🚨 *Офіційні повітряні тривоги (${active.length}):*\n` + active.slice(0, 22).map((n: string) => `• ${n}`).join("\n")
-                  : `🟢 *Офіційні повітряні тривоги відсутні*`;
+                alertsText = formatLiveAlertsMessage(await resA.json());
               }
             } catch {}
             await sendBotMessage(chatId, alertsText, {
@@ -505,6 +556,15 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
               ttlMs: EPHEMERAL_TTL_MS,
               category: "ephemeral",
               dedupKey: "cmd:alerts"
+            });
+          }
+        } else if (chatId && typeof data === "string" && /^stars_pay:\d+$/.test(data)) {
+          const amt = Number.parseInt(data.split(":")[1] || "0", 10);
+          const sent = await sendStarsInvoiceToChat(chatId, amt);
+          if (!sent.ok) {
+            await sendBotMessage(chatId, `⚠️ ${sent.error || "Не вдалося сформувати рахунок Telegram Stars."}`, {
+              ttlMs: EPHEMERAL_TTL_MS,
+              category: "ephemeral"
             });
           }
         } else if (chatId && data === "cmd_status") {

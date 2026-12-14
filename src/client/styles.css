@@ -5766,3 +5766,142 @@ button.top-bar-calm-pill {
   border: 1px solid rgba(239, 68, 68, 0.45);
   color: #fecaca;
 }
+
+.tactical-legend-details {
+  margin-top: 12px;
+  border-radius: 10px;
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  padding: 8px 10px;
+}
+
+.tactical-legend-summary {
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 700;
+  color: #e2e8f0;
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  user-select: none;
+}
+
+.tactical-legend-summary::after {
+  content: "▾";
+  color: #94a3b8;
+  font-size: 12px;
+}
+
+.tactical-legend-details[open] .tactical-legend-summary::after {
+  content: "▴";
+}
+
+.tactical-legend-body {
+  margin-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.tactical-legend-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+@media (max-width: 480px) {
+  .tactical-legend-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.tactical-legend-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 7px;
+  border-radius: 7px;
+  background: rgba(30, 41, 59, 0.58);
+  border: 1px solid rgba(148, 163, 184, 0.14);
+  font-size: 11.5px;
+  color: #e2e8f0;
+  min-width: 0;
+}
+
+.tactical-legend-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tactical-legend-subsection {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px solid rgba(148, 163, 184, 0.16);
+}
+
+.tactical-legend-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 11.5px;
+  line-height: 1.35;
+  color: #cbd5e1;
+}
+
+.tactical-legend-swatch {
+  width: 12px;
+  height: 12px;
+  border-radius: 3px;
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.tactical-legend-swatch.swatch-missile {
+  background: rgba(255, 30, 86, 0.35);
+  border: 1.5px solid #ff1e56;
+}
+
+.tactical-legend-swatch.swatch-alert {
+  background: rgba(245, 158, 11, 0.30);
+  border: 1.5px solid #f59e0b;
+}
+
+.tactical-legend-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.legend-source-badge {
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 3px 7px;
+  border-radius: 999px;
+  border: 1px solid rgba(148, 163, 184, 0.3);
+  color: #cbd5e1;
+  background: rgba(30, 41, 59, 0.65);
+}
+
+.legend-source-badge.badge-sensor {
+  border-color: rgba(56, 189, 248, 0.45);
+  color: #bae6fd;
+}
+
+.legend-source-badge.badge-official {
+  border-color: rgba(245, 158, 11, 0.45);
+  color: #fde68a;
+}
+
+.legend-source-badge.badge-witness {
+  border-color: rgba(168, 85, 247, 0.45);
+  color: #e9d5ff;
+}
+
+.legend-source-badge.badge-training {
+  border-color: rgba(100, 116, 139, 0.45);
+  color: #94a3b8;
+}

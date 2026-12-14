@@ -54,6 +54,7 @@ interface MapViewProps {
   timelineOffsetSec?: number;
   performanceTier?: "LOW" | "NORMAL" | "HIGH";
   activeAlerts?: string[];
+  missileThreatOblasts?: string[];
   alertStatus?: AlertFeedStatus;
 }
 
@@ -1432,11 +1433,42 @@ export function mapAlertToIso(alertName: string): string | null {
   return null;
 }
 
+const OBLAST_ISO_CENTERS: Record<string, [number, number]> = {
+  "UA-30": [30.5234, 50.4501],
+  "UA-32": [30.65, 50.05],
+  "UA-12": [34.85, 48.46],
+  "UA-14": [37.45, 48.35],
+  "UA-23": [35.45, 47.45],
+  "UA-09": [38.95, 48.92],
+  "UA-48": [31.98, 47.32],
+  "UA-51": [30.25, 46.85],
+  "UA-63": [36.45, 49.75],
+  "UA-74": [31.65, 51.45],
+  "UA-59": [34.25, 51.15],
+  "UA-53": [34.15, 49.55],
+  "UA-71": [31.85, 49.30],
+  "UA-35": [32.25, 48.45],
+  "UA-65": [33.55, 46.75],
+  "UA-05": [28.48, 49.05],
+  "UA-18": [28.65, 50.65],
+  "UA-68": [26.98, 49.42],
+  "UA-56": [26.45, 50.90],
+  "UA-07": [25.05, 51.15],
+  "UA-61": [25.60, 49.45],
+  "UA-26": [24.71, 48.75],
+  "UA-77": [25.93, 48.28],
+  "UA-46": [24.03, 49.84],
+  "UA-21": [22.95, 48.42],
+  "UA-43": [34.10, 45.25],
+  "UA-40": [33.52, 44.61]
+};
+
 export const syncUkraineAlerts = (
   map: maplibregl.Map,
   activeAlerts: string[] = [],
   showAlerts = true,
-  isStale = false
+  isStale = false,
+  missileThreatOblasts: string[] = []
 ) => {
   if (!map || !(map as any).style) return;
 
@@ -1470,22 +1502,43 @@ export const syncUkraineAlerts = (
       );
     }
 
-    // 2. Resolve active alert oblast ISO codes (preserved last-confirmed alerts remain visible when stale!)
+    // 2. Partition active alerts into missile danger (#ff1e56) vs standard/drone alert (#f59e0b)
     const activeIsos =
       showAlerts && activeAlerts && activeAlerts.length > 0
         ? Array.from(
             new Set(activeAlerts.map(mapAlertToIso).filter((iso): iso is string => Boolean(iso)))
           )
         : [];
+    const activeIsoSet = new Set(activeIsos);
+
+    const missileIsos =
+      showAlerts && missileThreatOblasts && missileThreatOblasts.length > 0
+        ? Array.from(
+            new Set(
+              missileThreatOblasts
+                .map(mapAlertToIso)
+                .filter((iso): iso is string => Boolean(iso))
+                .filter((iso) => activeIsoSet.has(iso))
+            )
+          )
+        : [];
+    const missileIsoSet = new Set(missileIsos);
+    const standardIsos = activeIsos.filter((iso) => !missileIsoSet.has(iso));
 
     const alertFilter: any =
-      activeIsos.length > 0
-        ? ["in", ["get", "shapeISO"], ["literal", activeIsos]]
+      standardIsos.length > 0
+        ? ["in", ["get", "shapeISO"], ["literal", standardIsos]]
         : ["==", ["get", "shapeISO"], "___NONE___"];
 
-    const alertColor = isStale ? "#f59e0b" : "#e11d48";
+    const missileFilter: any =
+      missileIsos.length > 0
+        ? ["in", ["get", "shapeISO"], ["literal", missileIsos]]
+        : ["==", ["get", "shapeISO"], "___NONE___"];
 
-    // 3. Subtle architectural polygon fill for alarmed oblasts
+    const standardColor = "#f59e0b";
+    const missileColor = isStale ? "#f59e0b" : "#ff1e56";
+
+    // 3. Standard / Drone regional alert shading (amber)
     if (!map.getLayer("ukraine-alerts-fill")) {
       map.addLayer(
         {
@@ -1496,8 +1549,8 @@ export const syncUkraineAlerts = (
             visibility: showAlerts ? "visible" : "none"
           },
           paint: {
-            "fill-color": alertColor,
-            "fill-opacity": isStale ? 0.08 : 0.11
+            "fill-color": standardColor,
+            "fill-opacity": isStale ? 0.07 : 0.10
           },
           filter: alertFilter
         },
@@ -1505,12 +1558,12 @@ export const syncUkraineAlerts = (
       );
     } else {
       map.setFilter("ukraine-alerts-fill", alertFilter);
-      map.setPaintProperty("ukraine-alerts-fill", "fill-color", alertColor);
-      map.setPaintProperty("ukraine-alerts-fill", "fill-opacity", isStale ? 0.08 : 0.11);
+      map.setPaintProperty("ukraine-alerts-fill", "fill-color", standardColor);
+      map.setPaintProperty("ukraine-alerts-fill", "fill-opacity", isStale ? 0.07 : 0.10);
       map.setLayoutProperty("ukraine-alerts-fill", "visibility", showAlerts ? "visible" : "none");
     }
 
-    // 4. Soft ambient perimeter glow for alarmed oblasts
+    // 4. Soft ambient perimeter glow for standard alerts
     if (!map.getLayer("ukraine-alerts-glow")) {
       map.addLayer(
         {
@@ -1521,10 +1574,10 @@ export const syncUkraineAlerts = (
             visibility: showAlerts ? "visible" : "none"
           },
           paint: {
-            "line-color": alertColor,
+            "line-color": standardColor,
             "line-width": ["interpolate", ["linear"], ["zoom"], 4, 2.0, 7, 3.0, 10, 4.2],
             "line-blur": ["interpolate", ["linear"], ["zoom"], 4, 1.8, 7, 2.5, 10, 3.5],
-            "line-opacity": isStale ? 0.14 : 0.20
+            "line-opacity": isStale ? 0.12 : 0.18
           },
           filter: alertFilter
         },
@@ -1532,12 +1585,12 @@ export const syncUkraineAlerts = (
       );
     } else {
       map.setFilter("ukraine-alerts-glow", alertFilter);
-      map.setPaintProperty("ukraine-alerts-glow", "line-color", alertColor);
-      map.setPaintProperty("ukraine-alerts-glow", "line-opacity", isStale ? 0.14 : 0.20);
+      map.setPaintProperty("ukraine-alerts-glow", "line-color", standardColor);
+      map.setPaintProperty("ukraine-alerts-glow", "line-opacity", isStale ? 0.12 : 0.18);
       map.setLayoutProperty("ukraine-alerts-glow", "visibility", showAlerts ? "visible" : "none");
     }
 
-    // 5. Hairline precision border for alarmed oblasts
+    // 5. Hairline precision border for standard alerts
     if (!map.getLayer("ukraine-alerts-border")) {
       map.addLayer(
         {
@@ -1548,9 +1601,9 @@ export const syncUkraineAlerts = (
             visibility: showAlerts ? "visible" : "none"
           },
           paint: {
-            "line-color": alertColor,
+            "line-color": standardColor,
             "line-width": ["interpolate", ["linear"], ["zoom"], 4, 0.75, 7, 1.1, 10, 1.45],
-            "line-opacity": isStale ? 0.36 : 0.46
+            "line-opacity": isStale ? 0.34 : 0.42
           },
           filter: alertFilter
         },
@@ -1558,9 +1611,85 @@ export const syncUkraineAlerts = (
       );
     } else {
       map.setFilter("ukraine-alerts-border", alertFilter);
-      map.setPaintProperty("ukraine-alerts-border", "line-color", alertColor);
-      map.setPaintProperty("ukraine-alerts-border", "line-opacity", isStale ? 0.36 : 0.46);
+      map.setPaintProperty("ukraine-alerts-border", "line-color", standardColor);
+      map.setPaintProperty("ukraine-alerts-border", "line-opacity", isStale ? 0.34 : 0.42);
       map.setLayoutProperty("ukraine-alerts-border", "visibility", showAlerts ? "visible" : "none");
+    }
+
+    // 6. Dedicated crimson polygon fill, glow, and border for regional missile danger
+    if (!map.getLayer("ukraine-missile-alerts-fill")) {
+      map.addLayer(
+        {
+          id: "ukraine-missile-alerts-fill",
+          type: "fill",
+          source: "ukraine-oblasts",
+          layout: {
+            visibility: showAlerts ? "visible" : "none"
+          },
+          paint: {
+            "fill-color": missileColor,
+            "fill-opacity": isStale ? 0.09 : 0.17
+          },
+          filter: missileFilter
+        },
+        beforeLayerId
+      );
+    } else {
+      map.setFilter("ukraine-missile-alerts-fill", missileFilter);
+      map.setPaintProperty("ukraine-missile-alerts-fill", "fill-color", missileColor);
+      map.setPaintProperty("ukraine-missile-alerts-fill", "fill-opacity", isStale ? 0.09 : 0.17);
+      map.setLayoutProperty("ukraine-missile-alerts-fill", "visibility", showAlerts ? "visible" : "none");
+    }
+
+    if (!map.getLayer("ukraine-missile-alerts-glow")) {
+      map.addLayer(
+        {
+          id: "ukraine-missile-alerts-glow",
+          type: "line",
+          source: "ukraine-oblasts",
+          layout: {
+            visibility: showAlerts ? "visible" : "none"
+          },
+          paint: {
+            "line-color": missileColor,
+            "line-width": ["interpolate", ["linear"], ["zoom"], 4, 2.5, 7, 3.8, 10, 5.0],
+            "line-blur": ["interpolate", ["linear"], ["zoom"], 4, 2.0, 7, 2.8, 10, 3.8],
+            "line-opacity": isStale ? 0.16 : 0.30
+          },
+          filter: missileFilter
+        },
+        beforeLayerId
+      );
+    } else {
+      map.setFilter("ukraine-missile-alerts-glow", missileFilter);
+      map.setPaintProperty("ukraine-missile-alerts-glow", "line-color", missileColor);
+      map.setPaintProperty("ukraine-missile-alerts-glow", "line-opacity", isStale ? 0.16 : 0.30);
+      map.setLayoutProperty("ukraine-missile-alerts-glow", "visibility", showAlerts ? "visible" : "none");
+    }
+
+    if (!map.getLayer("ukraine-missile-alerts-border")) {
+      map.addLayer(
+        {
+          id: "ukraine-missile-alerts-border",
+          type: "line",
+          source: "ukraine-oblasts",
+          layout: {
+            visibility: showAlerts ? "visible" : "none"
+          },
+          paint: {
+            "line-color": missileColor,
+            "line-width": ["interpolate", ["linear"], ["zoom"], 4, 1.2, 7, 1.7, 10, 2.2],
+            "line-opacity": isStale ? 0.42 : 0.78
+          },
+          filter: missileFilter
+        },
+        beforeLayerId
+      );
+    } else {
+      map.setFilter("ukraine-missile-alerts-border", missileFilter);
+      map.setPaintProperty("ukraine-missile-alerts-border", "line-color", missileColor);
+      map.setPaintProperty("ukraine-missile-alerts-border", "line-opacity", isStale ? 0.42 : 0.78);
+      map.setLayoutProperty("ukraine-missile-alerts-border", "visibility", showAlerts ? "visible" : "none");
     }
   } catch {}
 };
@@ -1901,15 +2030,71 @@ const drawTacticalPerimeterIndicator = (
 };
 
 const drawAlertsLayer = (
-  _ctx: CanvasRenderingContext2D,
-  _map: maplibregl.Map,
-  _activeAlerts: string[],
-  _now: number,
-  _width: number,
-  _height: number,
-  _isStale = false
+  ctx: CanvasRenderingContext2D,
+  map: maplibregl.Map,
+  missileThreatOblasts: string[],
+  munitionScreenPts: Array<{ x: number; y: number }>,
+  width: number,
+  height: number,
+  zoom: number,
+  isStale = false
 ) => {
-  // GPU polygon shading (ukraine-alerts-fill + ukraine-alerts-border) renders oblast alerts cleanly without canvas text badges overlapping city names.
+  // GPU polygon shading (amber for standard/drone alerts, crimson for missile danger) handles region fills;
+  // draw only a minimal icon-only crimson warning emblem at uncorroborated missile oblast centroids when zoomed out.
+  if (isStale || zoom > 7.8 || !missileThreatOblasts || missileThreatOblasts.length === 0) return;
+
+  const drawnIsos = new Set<string>();
+  for (const oblastName of missileThreatOblasts) {
+    const iso = mapAlertToIso(oblastName);
+    if (!iso || drawnIsos.has(iso)) continue;
+    drawnIsos.add(iso);
+    const center = OBLAST_ISO_CENTERS[iso];
+    if (!center) continue;
+    const pt = map.project(center);
+    if (pt.x < -30 || pt.x > width + 30 || pt.y < -30 || pt.y > height + 30) continue;
+
+    const hasNearbyMunitionTrack = munitionScreenPts.some(
+      (m) => Math.hypot(m.x - pt.x, m.y - pt.y) <= 70
+    );
+    if (hasNearbyMunitionTrack) continue;
+
+    ctx.save();
+    ctx.translate(pt.x, pt.y);
+    // Subtle outer warning ring
+    ctx.beginPath();
+    ctx.arc(0, 0, 12, 0, Math.PI * 2);
+    ctx.strokeStyle = "rgba(255, 30, 86, 0.45)";
+    ctx.lineWidth = 1.1;
+    ctx.stroke();
+
+    // Crisp 20x20 crimson warning triangle (zero text box clutter)
+    ctx.beginPath();
+    ctx.moveTo(0, -9);
+    ctx.lineTo(9, 7.5);
+    ctx.lineTo(-9, 7.5);
+    ctx.closePath();
+    ctx.fillStyle = "rgba(255, 30, 86, 0.24)";
+    ctx.fill();
+    ctx.strokeStyle = "#ff1e56";
+    ctx.lineWidth = 1.6;
+    ctx.lineJoin = "round";
+    ctx.stroke();
+
+    // Exclamation mark inside triangle
+    ctx.beginPath();
+    ctx.moveTo(0, -3.5);
+    ctx.lineTo(0, 2.2);
+    ctx.strokeStyle = "#fff1f2";
+    ctx.lineWidth = 1.7;
+    ctx.lineCap = "round";
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.arc(0, 4.9, 1.0, 0, Math.PI * 2);
+    ctx.fillStyle = "#fff1f2";
+    ctx.fill();
+    ctx.restore();
+  }
 };
 
 const drawSingleFirmsDot = (
@@ -2099,6 +2284,7 @@ export const MapView = memo(({
   timelineOffsetSec = 0,
   performanceTier = "NORMAL",
   activeAlerts = [],
+  missileThreatOblasts = [],
   alertStatus = "fresh"
 }: MapViewProps) => {
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
@@ -2113,6 +2299,9 @@ export const MapView = memo(({
   const activeAlertsRef = useRef(activeAlerts);
   activeAlertsRef.current = activeAlerts;
 
+  const missileThreatOblastsRef = useRef(missileThreatOblasts);
+  missileThreatOblastsRef.current = missileThreatOblasts;
+
   const alertStatusRef = useRef(alertStatus);
   alertStatusRef.current = alertStatus;
 
@@ -2123,10 +2312,16 @@ export const MapView = memo(({
   useEffect(() => {
     const map = mapRef.current;
     if (map && map.isStyleLoaded()) {
-      syncUkraineAlerts(map, activeAlerts, showAlerts === true, alertStatus !== "fresh");
+      syncUkraineAlerts(
+        map,
+        activeAlerts,
+        showAlerts === true,
+        alertStatus !== "fresh",
+        missileThreatOblasts
+      );
     }
     renderRef.current?.();
-  }, [activeAlerts, showAlerts, alertStatus]);
+  }, [activeAlerts, missileThreatOblasts, showAlerts, alertStatus]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -2566,7 +2761,13 @@ export const MapView = memo(({
         void syncWeatherLayer(map, true, performanceTierRef.current === "LOW");
       }
       syncUkraineBorders(map, showFrontlineRef.current !== false);
-      syncUkraineAlerts(map, activeAlertsRef.current, showAlertsRef.current === true, alertStatusRef.current !== "fresh");
+      syncUkraineAlerts(
+        map,
+        activeAlertsRef.current,
+        showAlertsRef.current === true,
+        alertStatusRef.current !== "fresh",
+        missileThreatOblastsRef.current
+      );
       const scaleControl = new maplibregl.ScaleControl({ maxWidth: 110, unit: "metric" });
       map.addControl(scaleControl, "bottom-right");
       triggerInstantRedraw();
@@ -2574,16 +2775,32 @@ export const MapView = memo(({
     map.on("style.load", () => {
       applyImmediateSolarLighting(map);
       syncUkraineBorders(map, showFrontlineRef.current !== false);
-      syncUkraineAlerts(map, activeAlertsRef.current, showAlertsRef.current === true, alertStatusRef.current !== "fresh");
+      syncUkraineAlerts(
+        map,
+        activeAlertsRef.current,
+        showAlertsRef.current === true,
+        alertStatusRef.current !== "fresh",
+        missileThreatOblastsRef.current
+      );
       if (showWeatherRef.current === true) {
         void syncWeatherLayer(map, true, performanceTierRef.current === "LOW");
       }
       triggerInstantRedraw();
     });
     map.on("idle", () => {
-      if (!map.getLayer("ukraine-alerts-fill") || !map.getLayer("frontline-dash")) {
+      if (
+        !map.getLayer("ukraine-alerts-fill") ||
+        !map.getLayer("ukraine-missile-alerts-fill") ||
+        !map.getLayer("frontline-dash")
+      ) {
         syncUkraineBorders(map, showFrontlineRef.current !== false);
-        syncUkraineAlerts(map, activeAlertsRef.current, showAlertsRef.current === true, alertStatusRef.current !== "fresh");
+        syncUkraineAlerts(
+          map,
+          activeAlertsRef.current,
+          showAlertsRef.current === true,
+          alertStatusRef.current !== "fresh",
+          missileThreatOblastsRef.current
+        );
       }
     });
     map.on("resize", () => {
@@ -2670,7 +2887,13 @@ export const MapView = memo(({
       map.setStyle(resolved.style);
       map.once("styledata", () => {
         syncUkraineBorders(map, showFrontlineRef.current !== false);
-        syncUkraineAlerts(map, activeAlertsRef.current, showAlertsRef.current === true, alertStatusRef.current !== "fresh");
+        syncUkraineAlerts(
+          map,
+          activeAlertsRef.current,
+          showAlertsRef.current === true,
+          alertStatusRef.current !== "fresh",
+          missileThreatOblastsRef.current
+        );
         void syncWeatherLayer(map, Boolean(showWeatherRef.current), performanceTierRef.current === "LOW");
       });
     }
@@ -2919,11 +3142,6 @@ export const MapView = memo(({
           if (selPt.x >= -60 && selPt.x <= width + 60 && selPt.y >= -60 && selPt.y <= height + 60) {
             drawSelectedLocationBeacon(ctx, selPt.x, selPt.y, now);
           }
-        }
-
-        // 2.0 Draw Background Alerts Layer ONLY when explicitly toggled on by user
-        if (showAlertsRef.current === true) {
-          drawAlertsLayer(ctx, map, activeAlertsRef.current, now, width, height, alertStatusRef.current !== "fresh");
         }
 
         // 2.1 Draw Context Layer: NASA FIRMS / EO thermal hotspots ONLY when explicitly toggled on
@@ -3325,6 +3543,23 @@ export const MapView = memo(({
             w: 18,
             h: 18
           });
+        }
+
+        // Draw icon-only non-positional missile danger warning emblem behind targets when zoomed out
+        if (showAlertsRef.current === true) {
+          const munitionPts = renderItems
+            .filter((it) => it.type === "munition")
+            .map((it) => ({ x: it.targetX, y: it.targetY }));
+          drawAlertsLayer(
+            ctx,
+            map,
+            missileThreatOblastsRef.current,
+            munitionPts,
+            width,
+            height,
+            zoom,
+            alertStatusRef.current !== "fresh"
+          );
         }
 
         // Pass 2.5: Background Civil Aviation (Layer 2)

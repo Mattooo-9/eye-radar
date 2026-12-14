@@ -805,6 +805,7 @@ export const App = () => {
           timelineOffsetSec={timelineOffsetSec}
           performanceTier={performanceTier}
           activeAlerts={activeAlerts}
+          missileThreatOblasts={alertState.missileThreatOblasts}
           alertStatus={alertState.status}
           onStopFollow={() => setFollowedTargetId(null)}
           onMapReady={(m) => {
@@ -1079,6 +1080,23 @@ export const App = () => {
                         detail?.alertLevel === "red" ||
                         detail?.threatKind === "missile" ||
                         Boolean(alertState.missileThreatOblasts?.includes(regionName));
+                      const isArtillery = !isMissileDanger && detail?.threatKind === "artillery";
+                      const isDroneThreat =
+                        !isMissileDanger &&
+                        !isArtillery &&
+                        (detail?.threatKind === "drone" || detail?.alertLevel === "yellow");
+                      const alertIconKey = isMissileDanger
+                        ? "warning_missile_unconfirmed"
+                        : isArtillery
+                          ? "warning_artillery"
+                          : "warning_air_raid";
+                      const alertLabelUk = isMissileDanger
+                        ? "Ракетна небезпека"
+                        : isArtillery
+                          ? "Артилерійська загроза"
+                          : isDroneThreat
+                            ? "Загроза БпЛА"
+                            : "Повітряна тривога";
                       return (
                         <button
                           key={regionName}
@@ -1090,14 +1108,14 @@ export const App = () => {
                           }}
                         >
                           <TacticalIcon
-                            iconKey={isMissileDanger ? "warning_missile_unconfirmed" : "warning_air_raid"}
+                            iconKey={alertIconKey}
                             size={16}
-                            title={isMissileDanger ? "Ракетна небезпека" : "Повітряна тривога"}
+                            title={alertLabelUk}
                           />
                           <span className="alert-region-chip-body">
                             <span className="alert-region-text">{regionName}</span>
                             <span className="alert-region-duration">
-                              {isMissileDanger ? "Ракетна небезпека" : "Повітряна тривога"}
+                              {alertLabelUk}
                               {durationLabel ? ` · ${durationLabel}` : ""}
                             </span>
                           </span>
