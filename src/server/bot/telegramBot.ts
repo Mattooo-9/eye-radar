@@ -13,6 +13,11 @@ import {
   sendStarsInvoiceToChat,
   STARS_PRESET_AMOUNTS
 } from "./starsPaymentService.js";
+import {
+  isBlockedCooldownActive,
+  setChatMenuButtonAccess,
+  validateTelegramLocationMessage
+} from "./botAccessGuard.js";
 import { AiBriefingService } from "../core/aiBriefing.js";
 import { StorageManager } from "../core/storage.js";
 import { ThreatEngine } from "../core/threatEngine.js";
@@ -150,44 +155,44 @@ export class EyeRadarBotManager {
         : { text: `${clean} (Web)`, url: webAppUrl };
     };
 
-    if (isHttps) {
-      bot.telegram.setChatMenuButton({
-        menuButton: {
-          type: "web_app",
-          text: "📡 Радар",
-          web_app: { url: webAppUrl }
-        }
-      }).catch(() => {});
-    }
+    // Security: NEVER expose global web_app menu button to unverified chats; grant per-chat only after Ukraine GPS verification
+    void setChatMenuButtonAccess(env.botToken, null, null);
 
     const isUserVerifiedInUkraine = (chatId: number): boolean => {
       const pref = this.storage.getPreference(chatId);
-      if (pref && (!pref.enabled || !isControlledUkraineLocation(pref.lat, pref.lon))) {
+      if (!pref || !pref.enabled || pref.cityName === "BLOCKED_OUTSIDE_UA") {
         return false;
       }
-      return true;
+      return isControlledUkraineLocation(pref.lat, pref.lon);
     };
 
-    const hasConfirmedSectorInUkraine = (chatId: number): boolean => {
-      const pref = this.storage.getPreference(chatId);
-      return Boolean(pref && pref.enabled && isControlledUkraineLocation(pref.lat, pref.lon));
-    };
+    const hasConfirmedSectorInUkraine = (chatId: number): boolean => isUserVerifiedInUkraine(chatId);
 
     const sendVerificationRequiredPrompt = async (chatId: number) => {
+      const existing = this.storage.getPreference(chatId);
+      if (isBlockedCooldownActive(existing)) {
+        await sendBotMessage(
+          chatId,
+          "⛔ *ДОСТУП ТИМЧАСОВО ЗАБЛОКОВАНО НА 24 ГОДИНИ*\n\n" +
+            "Виявлено спробу входу з тимчасово окупованої або іноземної території. Повторна перевірка можлива через 24 години.",
+          { parse_mode: "Markdown", ttlMs: THIRTY_MINUTES_MS, category: "ephemeral" }
+        );
+        return;
+      }
       try {
         await sendBotMessage(
           chatId,
           `🛡️ *EYE RADAR // ПЕРЕВІРКА ДОСТУПУ (УКРАЇНА)*\n\n` +
-            `Доступ до бота та оперативних даних ППО надається *виключно резидентам підконтрольної території України* (з урахуванням лінії бойового зіткнення).\n\n` +
-            `Для отримання повного доступу до карти, висот, швидкостей та сповіщень підтвердіть свою локацію кнопкою нижче або командою \`/setlocation <Місто>\`:`,
+            `Доступ до бота, функцій і карти надається *виключно користувачам на підконтрольній території України* (тимчасово окуповані території, РФ та РБ заблоковано).\n\n` +
+            `Реєстрація текстом або ручним вибором точки на карті вимкнена. Натисніть кнопку нижче, щоб підтвердити реальну *GPS-геопозицію* пристрою:`,
           {
             parse_mode: "Markdown",
             reply_markup: {
-              keyboard: [[{ text: "📍 Підтвердити локацію в Україні (GPS)", request_location: true }]],
+              keyboard: [[{ text: "📍 Підтвердити реальну локацію в Україні (GPS)", request_location: true }]],
               resize_keyboard: true,
               one_time_keyboard: true
             },
-            ttlMs: SIX_HOURS_MS
+            ttlMs: THIRTY_MINUTES_MS
           }
         );
       } catch (err) {
@@ -349,6 +354,16 @@ export class EyeRadarBotManager {
     });
 
     bot.command("setlocation", async (ctx) => {
+      if (!isUserVerifiedInUkraine(ctx.chat.id)) {
+        await replyAndSchedule(
+          ctx,
+          "⛔ Реєстрація текстом заблокована. Спочатку підтвердіть реальну GPS-геопозицію на підконтрольній території України кнопкою нижче.",
+          { parse_mode: "Markdown" }
+        );
+        await sendVerificationRequiredPrompt(ctx.chat.id);
+        return;
+      }
+
       const parts = ctx.message.text.split(" ").slice(1).join(" ");
       if (!parts) {
         await replyAndSchedule(
@@ -364,7 +379,7 @@ export class EyeRadarBotManager {
         if (!isControlledUkraineLocation(city.lat, city.lon)) {
           await replyAndSchedule(
             ctx,
-            `⛔ *ДОСТУП ЗАБЛОКОВАНО:* Локація *${city.nameUk}* знаходиться за лінією фронту на тимчасово окупованій території або поза Україною. Доступ до бота та даних дозволено лише на підконтрольній території України.`,
+            `⛔ *ЗАБЛОКОВАНО:* Локація *${city.nameUk}* знаходиться за лінією фронту на тимчасово окупованій території або поза Україною.`,
             { parse_mode: "Markdown" }
           );
           return;
@@ -374,15 +389,17 @@ export class EyeRadarBotManager {
           lat: city.lat,
           lon: city.lon,
           radiusKm: 30,
-          enabled: true
+          enabled: true,
+          updatedAt: Date.now()
         };
         pref.lat = city.lat;
         pref.lon = city.lon;
         pref.enabled = true;
         pref.cityName = city.nameUk;
+        pref.updatedAt = Date.now();
         this.storage.savePreference(pref);
 
-        await replyAndSchedule(ctx, `✅ Локацію в Україні підтверджено: *${city.nameUk}* (${city.lat.toFixed(3)}, ${city.lon.toFixed(3)}). Радіус: *${pref.radiusKm} км*.\n🔓 Повний доступ до всіх даних EYE RADAR відкрито!`, {
+        await replyAndSchedule(ctx, `✅ Сектор сповіщень оновлено: *${city.nameUk}* (${city.lat.toFixed(3)}, ${city.lon.toFixed(3)}). Радіус: *${pref.radiusKm} км*.`, {
           parse_mode: "Markdown"
         });
         await sendLaunchMessage(ctx.chat.id);
@@ -392,41 +409,66 @@ export class EyeRadarBotManager {
     });
 
     bot.on("location", async (ctx) => {
-      const loc = ctx.message.location;
-      if (!isControlledUkraineLocation(loc.latitude, loc.longitude)) {
-        const existing = this.storage.getPreference(ctx.chat.id);
-        if (existing) {
-          existing.enabled = false;
-          this.storage.savePreference(existing);
-        }
+      const chatId = ctx.chat.id;
+      const existing = this.storage.getPreference(chatId);
+      if (isBlockedCooldownActive(existing)) {
+        await setChatMenuButtonAccess(env.botToken, chatId, null);
         await replyAndSchedule(
           ctx,
-          `⛔ *ДОСТУП ЗАБЛОКОВАНО*\n\nКоординати \`${loc.latitude.toFixed(4)}, ${loc.longitude.toFixed(4)}\` знаходяться поза підконтрольною територією України (РФ, РБ або за лінією фронту). Доступ до бота та даних EYE RADAR заборонено.`,
+          "⛔ *ДОСТУП ТИМЧАСОВО ЗАБЛОКОВАНО НА 24 ГОДИНИ*\n\n" +
+            "Виявлено попередню спробу входу з окупованої або іноземної території.",
           { parse_mode: "Markdown" }
         );
         return;
       }
 
-      const nearest = findNearestOblast(loc.latitude, loc.longitude);
-      const pref = this.storage.getPreference(ctx.chat.id) ?? {
-        chatId: ctx.chat.id,
-        lat: loc.latitude,
-        lon: loc.longitude,
+      const check = validateTelegramLocationMessage(ctx.message);
+      if (!check.ok) {
+        if (check.reason === "outside_controlled_ukraine" && typeof check.lat === "number" && typeof check.lon === "number") {
+          const blockedPref: UserAlertPreference = existing ?? {
+            chatId,
+            lat: check.lat,
+            lon: check.lon,
+            radiusKm: 30,
+            enabled: false
+          };
+          blockedPref.lat = check.lat;
+          blockedPref.lon = check.lon;
+          blockedPref.cityName = "BLOCKED_OUTSIDE_UA";
+          blockedPref.enabled = false;
+          blockedPref.updatedAt = Date.now();
+          this.storage.savePreference(blockedPref);
+          await setChatMenuButtonAccess(env.botToken, chatId, null);
+        }
+        await replyAndSchedule(ctx, check.messageUk, { parse_mode: "Markdown" });
+        return;
+      }
+
+      const nearest = findNearestOblast(check.lat, check.lon);
+      const pref = existing ?? {
+        chatId,
+        lat: check.lat,
+        lon: check.lon,
         radiusKm: 30,
         enabled: true
       };
-      pref.lat = loc.latitude;
-      pref.lon = loc.longitude;
+      pref.lat = check.lat;
+      pref.lon = check.lon;
       pref.enabled = true;
       pref.cityName = nearest.nameUk;
+      pref.updatedAt = Date.now();
       this.storage.savePreference(pref);
+
+      if (isHttps) {
+        await setChatMenuButtonAccess(env.botToken, chatId, webAppUrl);
+      }
 
       await replyAndSchedule(
         ctx,
-        `✅ *Локацію в Україні підтверджено!*\n📍 Сектор: *${nearest.nameUk}* (\`${loc.latitude.toFixed(4)}, ${loc.longitude.toFixed(4)}\`)\n📏 Радіус контролю: *${pref.radiusKm} км*\n🔓 Повний доступ до всіх даних EYE RADAR відкрито!`,
+        `✅ *Реальну локацію в Україні підтверджено!*\n📍 Сектор: *${nearest.nameUk}* (\`${check.lat.toFixed(4)}, ${check.lon.toFixed(4)}\`)\n📏 Радіус контролю: *${pref.radiusKm} км*\n🔓 Повний доступ до бота та Mini App відкрито!`,
         { parse_mode: "Markdown" }
       );
-      await sendLaunchMessage(ctx.chat.id);
+      await sendLaunchMessage(chatId);
     });
 
     const formatStatusReport = (): string => {
@@ -586,6 +628,10 @@ export class EyeRadarBotManager {
 
     bot.command("support", async (ctx) => {
       const chatId = ctx.chat.id;
+      if (!isUserVerifiedInUkraine(chatId)) {
+        await sendVerificationRequiredPrompt(chatId);
+        return;
+      }
       await sendBotMessage(
         chatId,
         "⭐ *Підтримати розробників EYE RADAR*\n\n" +
@@ -614,6 +660,11 @@ export class EyeRadarBotManager {
 
     bot.action(/^stars_pay:(\d+)$/, async (ctx: any) => {
       const chatId = ctx.chat?.id;
+      if (!chatId || !isUserVerifiedInUkraine(chatId)) {
+        await ctx.answerCbQuery("Спочатку підтвердіть реальну локацію в Україні.");
+        if (chatId) await sendVerificationRequiredPrompt(chatId);
+        return;
+      }
       const amount = Number.parseInt(ctx.match?.[1] || "0", 10);
       if (!chatId || !Number.isFinite(amount) || amount < 1) {
         await ctx.answerCbQuery("Некоректна сума у зірках.");

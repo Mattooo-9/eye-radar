@@ -82,6 +82,33 @@ export class DeepStateFrontlineSource {
     return sampled;
   }
 
+  /**
+   * Extracts outer polygon rings ([lon, lat][]) for all occupied, CADLR/Crimea, and contested zones
+   * so real-time access control blocks coordinates inside live occupied territory polygons.
+   */
+  extractOccupiedRings(snapshot: FrontlineSnapshot | null = this.cache): Array<Array<[number, number]>> {
+    if (!snapshot) return [];
+    const rings: Array<Array<[number, number]>> = [];
+    for (const f of snapshot.geojson.features) {
+      const z = f.properties.zone;
+      if (z !== "occupied" && z !== "cadlr_crimea" && z !== "contested") continue;
+      if (f.geometry.type === "Polygon") {
+        const outer = f.geometry.coordinates?.[0];
+        if (Array.isArray(outer) && outer.length >= 4) {
+          rings.push(outer as Array<[number, number]>);
+        }
+      } else if (f.geometry.type === "MultiPolygon") {
+        for (const poly of f.geometry.coordinates || []) {
+          const outer = poly?.[0];
+          if (Array.isArray(outer) && outer.length >= 4) {
+            rings.push(outer as Array<[number, number]>);
+          }
+        }
+      }
+    }
+    return rings;
+  }
+
   async fetchFrontline(force = false): Promise<FrontlineSnapshot> {
     const now = Date.now();
     if (!force && this.cache && now - this.lastFetch < CACHE_TTL_MS) {

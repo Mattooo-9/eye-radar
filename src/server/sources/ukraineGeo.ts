@@ -1138,15 +1138,67 @@ export const FRONTLINE_POLYLINE: Array<[number, number]> = [
   [31.850, 46.510]
 ];
 
+interface BoundingPolygon {
+  ring: Array<[number, number]>;
+  minLon: number;
+  maxLon: number;
+  minLat: number;
+  maxLat: number;
+}
+
+let dynamicOccupiedPolygons: BoundingPolygon[] = [];
+
+/**
+ * Updates cached live DeepStateMap occupied/contested polygons for fast point-in-polygon gating.
+ */
+export function setDynamicOccupiedPolygons(rings: Array<Array<[number, number]>>): void {
+  const next: BoundingPolygon[] = [];
+  for (const ring of rings) {
+    if (!Array.isArray(ring) || ring.length < 4) continue;
+    let minLon = Infinity;
+    let maxLon = -Infinity;
+    let minLat = Infinity;
+    let maxLat = -Infinity;
+    const latLonRing: Array<[number, number]> = [];
+    for (const pt of ring) {
+      const lon = pt[0];
+      const lat = pt[1];
+      if (!Number.isFinite(lon) || !Number.isFinite(lat)) continue;
+      if (lon < minLon) minLon = lon;
+      if (lon > maxLon) maxLon = lon;
+      if (lat < minLat) minLat = lat;
+      if (lat > maxLat) maxLat = lat;
+      latLonRing.push([lat, lon]);
+    }
+    if (latLonRing.length >= 4 && minLon <= maxLon && minLat <= maxLat) {
+      next.push({ ring: latLonRing, minLon, maxLon, minLat, maxLat });
+    }
+  }
+  dynamicOccupiedPolygons = next;
+}
+
+export function clearDynamicOccupiedPolygonsForTests(): void {
+  dynamicOccupiedPolygons = [];
+}
+
 /**
  * Checks whether a point lies behind the occupied side of the frontline
- * (Crimea, occupied Luhansk/Donetsk east of frontline, occupied Zaporizhzhia/Kherson south of frontline).
+ * (Crimea, Kinburn Spit, occupied Luhansk/Donetsk/Zaporizhzhia/Kherson, plus live DeepStateMap polygons).
  */
 export function isBehindOccupiedFrontline(lat: number, lon: number): boolean {
   // Crimea & Sea of Azov south
   if (lat < 46.20 && lon > 32.35) return true;
+  // Occupied Kinburn Spit (south side of Dnipro-Buh estuary across from Ochakiv)
+  if (lat >= 46.42 && lat <= 46.58 && lon >= 31.48 && lon <= 31.95) return true;
   // Deep Luhansk east of frontline
   if (lon > 38.28) return true;
+
+  // Live DeepStateMap occupied / contested polygon gate
+  for (const poly of dynamicOccupiedPolygons) {
+    if (lon >= poly.minLon && lon <= poly.maxLon && lat >= poly.minLat && lat <= poly.maxLat) {
+      if (isPointInPolygon(lat, lon, poly.ring)) return true;
+    }
+  }
 
   // Eastern frontline segment (lat 47.75 .. 50.00): check if point is east of frontline longitude at that latitude
   if (lat >= 47.75 && lat <= 50.00 && lon > 36.80) {
@@ -1163,9 +1215,12 @@ export function isBehindOccupiedFrontline(lat: number, lon: number): boolean {
     }
   }
 
-  // Southern frontline segment (Zaporizhzhia & Left-Bank Kherson, lon 31.85 .. 37.35): check if point is south of frontline latitude
-  if (lon >= 31.85 && lon <= 37.40 && lat < 47.85) {
-    for (let i = 25; i < FRONTLINE_POLYLINE.length - 1; i++) {
+  // Occupied Sea of Azov coast / Mariupol / Novoazovsk / southern Donetsk sector
+  if (lon >= 37.30 && lat < 47.78) return true;
+
+  // Southern frontline segment (southern Donetsk, Zaporizhzhia & Left-Bank Kherson): check if point is south of frontline latitude
+  if (lon >= 31.85 && lon <= 37.85 && lat < 48.35) {
+    for (let i = 23; i < FRONTLINE_POLYLINE.length - 1; i++) {
       const [lon1, lat1] = FRONTLINE_POLYLINE[i];
       const [lon2, lat2] = FRONTLINE_POLYLINE[i + 1];
       const minLon = Math.min(lon1, lon2);

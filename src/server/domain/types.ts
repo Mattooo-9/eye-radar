@@ -256,6 +256,7 @@ export interface UserAlertPreference {
   lastAlertState?: boolean;
   lastAlertLevel?: "none" | "air_raid" | "missile";
   soundEnabled?: boolean;
+  updatedAt?: number;
 }
 
 export * from "./uncertaintyEvent.js";

@@ -50,7 +50,11 @@ import { earthObservationService } from "./sources/earthObservation.js";
 import { backendAiEngine } from "./core/backendAiEngine.js";
 import { pingDb, getPool, query } from "./db/pool.js";
 import { initSchema } from "./db/schema.js";
-import { isControlledUkraineLocation, UKRAINE_CITIES } from "./sources/ukraineGeo.js";
+import {
+  isControlledUkraineLocation,
+  setDynamicOccupiedPolygons,
+  UKRAINE_CITIES
+} from "./sources/ukraineGeo.js";
 import { checkpointService } from "./db/checkpointService.js";
 import { intelligenceStore } from "./db/intelligenceStore.js";
 import { watchdogService } from "./db/watchdogService.js";
@@ -1912,6 +1916,7 @@ startIsolatedPoller("deepstate.frontline", 10 * 60_000, 20, async () => {
   try {
     const snap = await frontlineSource.fetchFrontline();
     publicOsintSource.setLiveFrontlinePoints(frontlineSource.extractBoundaryPoints(snap));
+    setDynamicOccupiedPolygons(frontlineSource.extractOccupiedRings(snap));
     healthTracker.recordSuccess("deepstate.frontline", Date.now() - tFront, snap.featureCount, snap.updatedAt);
   } catch (err) {
     healthTracker.recordError("deepstate.frontline", err instanceof Error ? err : String(err));

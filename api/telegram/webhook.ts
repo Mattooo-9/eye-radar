@@ -20,10 +20,15 @@ import {
   isControlledUkraineLocation,
   UKRAINE_CITIES
 } from "../../src/server/sources/ukraineGeo.js";
+import {
+  BLOCK_COOLDOWN_MS,
+  setChatMenuButtonAccess,
+  validateTelegramLocationMessage
+} from "../../src/server/bot/botAccessGuard.js";
 
 const processedUpdates = new Set<number>();
 const verifiedUkraineChats = new Set<number>();
-const blockedOutsideUkraineChats = new Set<number>();
+const blockedOutsideUkraineChats = new Map<number, number>();
 const MAX_PROCESSED_CACHE = 5000;
 
 function findNearestOblast(lat: number, lon: number): { nameUk: string; oblast: string } {
@@ -39,31 +44,61 @@ function findNearestOblast(lat: number, lon: number): { nameUk: string; oblast: 
   return { nameUk: closest.nameUk, oblast: closest.oblast || closest.nameUk };
 }
 
+async function isChatInBlockCooldown(chatId: number): Promise<boolean> {
+  const cachedBlockedAt = blockedOutsideUkraineChats.get(chatId);
+  if (typeof cachedBlockedAt === "number" && Date.now() - cachedBlockedAt < BLOCK_COOLDOWN_MS) {
+    return true;
+  }
+  try {
+    const pool = getPool();
+    if (!pool) return false;
+    const res = await query(
+      `SELECT enabled, city_name, updated_at FROM user_preferences WHERE chat_id = $1 LIMIT 1`,
+      [chatId]
+    );
+    if (res.rows.length > 0) {
+      const row = res.rows[0];
+      const updatedAt = Number(row.updated_at || 0);
+      if (
+        row.enabled === false &&
+        row.city_name === "BLOCKED_OUTSIDE_UA" &&
+        updatedAt > 0 &&
+        Date.now() - updatedAt < BLOCK_COOLDOWN_MS
+      ) {
+        blockedOutsideUkraineChats.set(chatId, updatedAt);
+        return true;
+      }
+    }
+  } catch {}
+  return false;
+}
+
 async function isChatVerifiedInUkraine(chatId: number): Promise<boolean> {
   if (blockedOutsideUkraineChats.has(chatId)) return false;
   if (verifiedUkraineChats.has(chatId)) return true;
   try {
     const pool = getPool();
-    if (!pool) return true;
+    if (!pool) return false; // Strictly fail-closed when DB verification is unavailable
     const res = await query(
-      `SELECT lat, lon, enabled FROM user_preferences WHERE chat_id = $1 LIMIT 1`,
+      `SELECT lat, lon, enabled, city_name FROM user_preferences WHERE chat_id = $1 LIMIT 1`,
       [chatId]
     );
     if (res.rows.length > 0) {
       const row = res.rows[0];
       const lat = Number(row.lat);
       const lon = Number(row.lon);
-      if (row.enabled === false || !isControlledUkraineLocation(lat, lon)) {
-        blockedOutsideUkraineChats.add(chatId);
+      if (row.enabled === false || row.city_name === "BLOCKED_OUTSIDE_UA" || !isControlledUkraineLocation(lat, lon)) {
+        blockedOutsideUkraineChats.set(chatId, Date.now());
         return false;
       }
       verifiedUkraineChats.add(chatId);
       return true;
     }
+    return false; // Unregistered chat must verify real GPS location first
   } catch (err) {
     console.warn("[Telegram Webhook] DB verification lookup failed:", err);
+    return false;
   }
-  return true;
 }
 
 async function markChatBlockedOutsideUkraine(
@@ -71,8 +106,9 @@ async function markChatBlockedOutsideUkraine(
   lat: number,
   lon: number
 ): Promise<void> {
+  const now = Date.now();
   verifiedUkraineChats.delete(chatId);
-  blockedOutsideUkraineChats.add(chatId);
+  blockedOutsideUkraineChats.set(chatId, now);
   try {
     const pool = getPool();
     if (!pool) return;
@@ -85,7 +121,7 @@ async function markChatBlockedOutsideUkraine(
          city_name = 'BLOCKED_OUTSIDE_UA',
          enabled = FALSE,
          updated_at = EXCLUDED.updated_at`,
-      [chatId, Number(lat.toFixed(3)), Number(lon.toFixed(3)), Date.now()]
+      [chatId, Number(lat.toFixed(3)), Number(lon.toFixed(3)), now]
     );
   } catch (err) {
     console.warn("[Telegram Webhook] Failed to save blocked location:", err);
@@ -120,19 +156,28 @@ async function saveVerifiedUkraineLocation(
 }
 
 async function sendUkraineVerificationPrompt(chatId: number): Promise<void> {
+  if (await isChatInBlockCooldown(chatId)) {
+    await sendBotMessage(
+      chatId,
+      "⛔ *ДОСТУП ТИМЧАСОВО ЗАБЛОКОВАНО НА 24 ГОДИНИ*\n\n" +
+        "Виявлено спробу входу з тимчасово окупованої або іноземної території. Повторна перевірка можлива через 24 години.",
+      { parse_mode: "Markdown", ttlMs: THIRTY_MINUTES_MS, category: "ephemeral" }
+    );
+    return;
+  }
   const promptText =
     `🛡️ *EYE RADAR // ПЕРЕВІРКА ДОСТУПУ (УКРАЇНА)*\n\n` +
-    `Доступ до бота та оперативних даних ППО надається **виключно резидентам підконтрольної території України** (з урахуванням лінії бойового зіткнення).\n\n` +
-    `Для отримання повного доступу до карти, висот, швидкостей, напрямків руху цілей та сповіщень підтвердіть свою локацію кнопкою нижче або командою \`/setlocation <Місто>\`:`;
+    `Доступ до бота та Mini App надається **виключно користувачам на підконтрольній території України** (тимчасово окуповані території, РФ та РБ суворо заблоковано).\n\n` +
+    `Реєстрація текстом або ручною точкою на карті вимкнена. Натисніть кнопку нижче для підтвердження реальної *GPS-геопозиції* пристрою:`;
 
   await sendBotMessage(chatId, promptText, {
     parse_mode: "Markdown",
     reply_markup: {
-      keyboard: [[{ text: "📍 Підтвердити локацію в Україні (GPS)", request_location: true }]],
+      keyboard: [[{ text: "📍 Підтвердити реальну локацію в Україні (GPS)", request_location: true }]],
       resize_keyboard: true,
       one_time_keyboard: true
     },
-    ttlMs: SIX_HOURS_MS
+    ttlMs: THIRTY_MINUTES_MS
   });
 }
 
@@ -163,21 +208,11 @@ async function sendFullAccessLaunchMessage(chatId: number, token: string, webApp
     },
     category: "main_menu",
     dedupKey: "main_menu",
+    ttlMs: THIRTY_MINUTES_MS,
     forceNewMessage: true
   });
 
-  void fetch(`https://api.telegram.org/bot${token}/setChatMenuButton`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      chat_id: chatId,
-      menu_button: {
-        type: "web_app",
-        text: "📡 Радар",
-        web_app: { url: `${webAppUrl}?v=4.2.0` }
-      }
-    })
-  }).catch(() => {});
+  await setChatMenuButtonAccess(token, chatId, `${webAppUrl}?v=4.2.0`);
 }
 
 function rememberUpdate(id: number): boolean {
@@ -289,66 +324,86 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
         if (chatId && msg.successful_payment) {
           await handleSuccessfulPayment(chatId, msg.successful_payment);
         } else if (chatId) {
-          // 1a. Location verification via Telegram GPS message
+          // 1a. Location verification via real GPS telemetry ONLY (rejects manual pins, forwarded locations, occupied/foreign territory)
           if (msg.location) {
-            const loc = msg.location;
-            if (!isControlledUkraineLocation(loc.latitude, loc.longitude)) {
-              await markChatBlockedOutsideUkraine(chatId, loc.latitude, loc.longitude);
-              const blockedText =
-                `⛔ *ДОСТУП ЗАБЛОКОВАНО*\n\n` +
-                `Координати \`${loc.latitude.toFixed(4)}, ${loc.longitude.toFixed(4)}\` знаходяться поза підконтрольною територією України (РФ, РБ або за лінією фронту).\n` +
-                `Доступ до бота та даних EYE RADAR суворо заборонено.`;
-              await sendBotMessage(chatId, blockedText, {
-                parse_mode: "Markdown",
-                ttlMs: SIX_HOURS_MS
-              });
+            if (await isChatInBlockCooldown(chatId)) {
+              await setChatMenuButtonAccess(token, chatId, null);
+              await sendBotMessage(
+                chatId,
+                "⛔ *ДОСТУП ТИМЧАСОВО ЗАБЛОКОВАНО НА 24 ГОДИНИ*\n\n" +
+                  "Виявлено спробу входу з окупованої або іноземної території.",
+                { parse_mode: "Markdown", ttlMs: THIRTY_MINUTES_MS, category: "ephemeral" }
+              );
             } else {
-              const nearest = findNearestOblast(loc.latitude, loc.longitude);
-              await saveVerifiedUkraineLocation(chatId, loc.latitude, loc.longitude, nearest.nameUk);
-              const locText =
-                `✅ *Локацію в Україні підтверджено!*\n` +
-                `📍 Сектор: *${nearest.nameUk}* (\`${loc.latitude.toFixed(4)}, ${loc.longitude.toFixed(4)}\`)\n\n` +
-                `🔓 Повний доступ до всіх даних EYE RADAR, висот, швидкостей та сповіщень відкрито.`;
-              await sendBotMessage(chatId, locText, {
-                parse_mode: "Markdown",
-                ttlMs: SIX_HOURS_MS
-              });
-              await sendFullAccessLaunchMessage(chatId, token, webAppUrl);
+              const check = validateTelegramLocationMessage(msg);
+              if (!check.ok) {
+                if (check.reason === "outside_controlled_ukraine" && typeof check.lat === "number" && typeof check.lon === "number") {
+                  await markChatBlockedOutsideUkraine(chatId, check.lat, check.lon);
+                  await setChatMenuButtonAccess(token, chatId, null);
+                }
+                await sendBotMessage(chatId, check.messageUk, {
+                  parse_mode: "Markdown",
+                  ttlMs: THIRTY_MINUTES_MS,
+                  category: "ephemeral"
+                });
+              } else {
+                const nearest = findNearestOblast(check.lat, check.lon);
+                await saveVerifiedUkraineLocation(chatId, check.lat, check.lon, nearest.nameUk);
+                const locText =
+                  `✅ *Реальну локацію в Україні підтверджено!*\n` +
+                  `📍 Сектор: *${nearest.nameUk}* (\`${check.lat.toFixed(4)}, ${check.lon.toFixed(4)}\`)\n\n` +
+                  `🔓 Повний доступ до всіх даних EYE RADAR, висот, швидкостей та сповіщень відкрито.`;
+                await sendBotMessage(chatId, locText, {
+                  parse_mode: "Markdown",
+                  ttlMs: THIRTY_MINUTES_MS,
+                  category: "ephemeral"
+                });
+                await sendFullAccessLaunchMessage(chatId, token, webAppUrl);
+              }
             }
           }
 
-          // 1b. Command: /setlocation <Місто>
+          // 1b. Command: /setlocation <Місто> — ONLY allowed for ALREADY GPS-verified controlled-Ukraine users
           else if (text.startsWith("/setlocation")) {
-            const parts = text.split(" ").slice(1).join(" ").trim();
-            if (!parts) {
+            const verified = await isChatVerifiedInUkraine(chatId);
+            if (!verified) {
               await sendBotMessage(
                 chatId,
-                "Вкажіть назву міста на підконтрольній території України (наприклад: `/setlocation Київ`) або натисніть кнопку GPS-підтвердження.",
-                { parse_mode: "Markdown", ttlMs: SIX_HOURS_MS }
+                "⛔ Реєстрація текстом заблокована. Для отримання доступу підтвердіть реальну GPS-геопозицію кнопкою нижче.",
+                { parse_mode: "Markdown", ttlMs: THIRTY_MINUTES_MS, category: "ephemeral" }
               );
+              await sendUkraineVerificationPrompt(chatId);
             } else {
-              const city = findCityInText(parts);
-              if (!city) {
+              const parts = text.split(" ").slice(1).join(" ").trim();
+              if (!parts) {
                 await sendBotMessage(
                   chatId,
-                  `Не вдалося знайти місто "${parts}". Спробуйте іншу назву (Київ, Харків, Одеса, Дніпро, Запоріжжя, Львів тощо).`,
-                  { ttlMs: SIX_HOURS_MS }
-                );
-              } else if (!isControlledUkraineLocation(city.lat, city.lon)) {
-                await markChatBlockedOutsideUkraine(chatId, city.lat, city.lon);
-                await sendBotMessage(
-                  chatId,
-                  `⛔ *ДОСТУП ЗАБЛОКОВАНО:* Локація *${city.nameUk}* знаходиться за лінією фронту на тимчасово окупованій території. Доступ дозволено лише на підконтрольній території України.`,
-                  { parse_mode: "Markdown", ttlMs: SIX_HOURS_MS }
+                  "Вкажіть назву міста на підконтрольній території України (наприклад: `/setlocation Київ`).",
+                  { parse_mode: "Markdown", ttlMs: THIRTY_MINUTES_MS, category: "ephemeral" }
                 );
               } else {
-                await saveVerifiedUkraineLocation(chatId, city.lat, city.lon, city.nameUk);
-                await sendBotMessage(
-                  chatId,
-                  `✅ Локацію в Україні підтверджено: *${city.nameUk}* (\`${city.lat.toFixed(3)}, ${city.lon.toFixed(3)}\`).\n🔓 Повний доступ до всіх даних EYE RADAR відкрито!`,
-                  { parse_mode: "Markdown", ttlMs: SIX_HOURS_MS }
-                );
-                await sendFullAccessLaunchMessage(chatId, token, webAppUrl);
+                const city = findCityInText(parts);
+                if (!city) {
+                  await sendBotMessage(
+                    chatId,
+                    `Не вдалося знайти місто "${parts}". Спробуйте іншу назву (Київ, Харків, Одеса, Дніпро, Запоріжжя, Львів тощо).`,
+                    { ttlMs: THIRTY_MINUTES_MS, category: "ephemeral" }
+                  );
+                } else if (!isControlledUkraineLocation(city.lat, city.lon)) {
+                  await sendBotMessage(
+                    chatId,
+                    `⛔ *ЗАБЛОКОВАНО:* Локація *${city.nameUk}* знаходиться за лінією фронту на тимчасово окупованій території або поза Україною.`,
+                    { parse_mode: "Markdown", ttlMs: THIRTY_MINUTES_MS, category: "ephemeral" }
+                  );
+                } else {
+                  await saveVerifiedUkraineLocation(chatId, city.lat, city.lon, city.nameUk);
+                  await sendBotMessage(
+                    chatId,
+                    `✅ Сектор сповіщень оновлено: *${city.nameUk}* (\`${city.lat.toFixed(3)}, ${city.lon.toFixed(3)}\`).`,
+                    { parse_mode: "Markdown", ttlMs: THIRTY_MINUTES_MS, category: "ephemeral" }
+                  );
+                  await sendFullAccessLaunchMessage(chatId, token, webAppUrl);
+                }
               }
             }
           }
@@ -460,32 +515,37 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
             }
           }
 
-          // Command: /support (voluntary Telegram Stars support)
+          // Command: /support (voluntary Telegram Stars support — requires verified Ukraine access)
           else if (text.startsWith("/support")) {
-            await sendBotMessage(
-              chatId,
-              "⭐ *Підтримати розробників EYE RADAR*\n\n" +
-                "100% добровільного внеску через *Telegram Stars* надходить напряму на баланс @AppEye_bot для оплати серверів моніторингу та карт. Усі функції сервісу завжди безкоштовні.\n\n" +
-                "_Оберіть суму нижче (повідомлення буде автоматично видалено через 30 хвилин):_",
-              {
-                parse_mode: "Markdown",
-                ttlMs: THIRTY_MINUTES_MS,
-                category: "ephemeral",
-                dedupKey: "cmd:support",
-                reply_markup: {
-                  inline_keyboard: [
-                    STARS_PRESET_AMOUNTS.slice(0, 3).map((amt) => ({
-                      text: `⭐ ${amt}`,
-                      callback_data: `stars_pay:${amt}`
-                    })),
-                    STARS_PRESET_AMOUNTS.slice(3).map((amt) => ({
-                      text: `⭐ ${amt}`,
-                      callback_data: `stars_pay:${amt}`
-                    }))
-                  ]
+            const verified = await isChatVerifiedInUkraine(chatId);
+            if (!verified) {
+              await sendUkraineVerificationPrompt(chatId);
+            } else {
+              await sendBotMessage(
+                chatId,
+                "⭐ *Підтримати розробників EYE RADAR*\n\n" +
+                  "100% добровільного внеску через *Telegram Stars* надходить напряму на баланс @AppEye_bot для оплати серверів моніторингу та карт. Усі функції сервісу завжди безкоштовні.\n\n" +
+                  "_Оберіть суму нижче (повідомлення буде автоматично видалено через 30 хвилин):_",
+                {
+                  parse_mode: "Markdown",
+                  ttlMs: THIRTY_MINUTES_MS,
+                  category: "ephemeral",
+                  dedupKey: "cmd:support",
+                  reply_markup: {
+                    inline_keyboard: [
+                      STARS_PRESET_AMOUNTS.slice(0, 3).map((amt) => ({
+                        text: `⭐ ${amt}`,
+                        callback_data: `stars_pay:${amt}`
+                      })),
+                      STARS_PRESET_AMOUNTS.slice(3).map((amt) => ({
+                        text: `⭐ ${amt}`,
+                        callback_data: `stars_pay:${amt}`
+                      }))
+                    ]
+                  }
                 }
-              }
-            );
+              );
+            }
           }
 
           // Command: /briefing (live situational briefing + 15-min auto-delete)
@@ -563,13 +623,18 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
             });
           }
         } else if (chatId && typeof data === "string" && /^stars_pay:\d+$/.test(data)) {
-          const amt = Number.parseInt(data.split(":")[1] || "0", 10);
-          const sent = await sendStarsInvoiceToChat(chatId, amt);
-          if (!sent.ok) {
-            await sendBotMessage(chatId, `⚠️ ${sent.error || "Не вдалося сформувати рахунок Telegram Stars."}`, {
-              ttlMs: EPHEMERAL_TTL_MS,
-              category: "ephemeral"
-            });
+          const verified = await isChatVerifiedInUkraine(chatId);
+          if (!verified) {
+            await sendUkraineVerificationPrompt(chatId);
+          } else {
+            const amt = Number.parseInt(data.split(":")[1] || "0", 10);
+            const sent = await sendStarsInvoiceToChat(chatId, amt);
+            if (!sent.ok) {
+              await sendBotMessage(chatId, `⚠️ ${sent.error || "Не вдалося сформувати рахунок Telegram Stars."}`, {
+                ttlMs: EPHEMERAL_TTL_MS,
+                category: "ephemeral"
+              });
+            }
           }
         } else if (chatId && data === "cmd_status") {
           const verified = await isChatVerifiedInUkraine(chatId);
