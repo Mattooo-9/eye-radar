@@ -2143,6 +2143,7 @@ export const MapView = memo(({
   performanceTierRef.current = performanceTier;
 
   const lastFrameTimeRef = useRef(0);
+  const renderedPerimeterRef = useRef<Array<{ id: string; lat: number; lon: number; edgeX: number; edgeY: number; packet: TrackPacket }>>([]);
 
   const impactsRef = useRef(impacts);
   impactsRef.current = impacts;
@@ -2367,6 +2368,28 @@ export const MapView = memo(({
       if (closestTarget) {
         onSelectTargetRef.current?.(closestTarget);
         return;
+      }
+
+      // 2.5 Check if user tapped an off-screen tactical perimeter indicator on the screen edge -> jump smoothly to target!
+      if (renderedPerimeterRef.current.length > 0) {
+        let bestPerim: { lat: number; lon: number; packet: TrackPacket } | null = null;
+        let minPerimDist = 28;
+        for (const p of renderedPerimeterRef.current) {
+          const dist = Math.hypot(p.edgeX - clickX, p.edgeY - clickY);
+          if (dist < minPerimDist) {
+            minPerimDist = dist;
+            bestPerim = p;
+          }
+        }
+        if (bestPerim) {
+          map.flyTo({
+            center: [bestPerim.lon, bestPerim.lat],
+            zoom: Math.max(map.getZoom(), 9.0),
+            duration: 900
+          });
+          onSelectTargetRef.current?.(bestPerim.packet);
+          return;
+        }
       }
 
       // 3. Check if a FIRMS thermal hotspot was clicked (only when FIRMS layer is active)
@@ -3112,7 +3135,14 @@ export const MapView = memo(({
             const edgeX = cx + t * Math.cos(angleRad);
             const edgeY = cy + t * Math.sin(angleRad);
 
-            const color = TARGET_COLORS[type] ?? "#7dd3fc";
+            const resolveSubtypeColor = (t: string, m?: string): string => {
+              const ms = String(m || "");
+              if (t === "munition" && /баліст|іскандер|кинджал|циркон|ballistic|iskander|kinzhal|zircon/i.test(ms)) return "#ff3b1f";
+              if (t === "uav" && /розвід|recon|orlan|zala|supercam|орлан|суперкам/i.test(ms)) return "#f59e0b";
+              if (t === "uav" && /реактив|jet|238|герань-3/i.test(ms)) return "#f43f5e";
+              return TARGET_COLORS[t] ?? "#7dd3fc";
+            };
+            const color = resolveSubtypeColor(type, packetModel);
             const speedKmh = Math.round(speed * 3.6);
 
             perimeterItems.push({
@@ -3124,8 +3154,11 @@ export const MapView = memo(({
               color,
               distKm,
               shortName: type.toUpperCase(),
-              speedKmh
-            });
+              speedKmh,
+              lat: curLat,
+              lon: curLon,
+              packet
+            } as any);
             continue;
           }
 
@@ -3135,7 +3168,15 @@ export const MapView = memo(({
           const renderHeading = (curHeading - mapBearing + 360) % 360;
 
           const isSelected = Boolean(currentSelected && currentSelected[0] === id);
-          const color = isCivil ? "#94a3b8" : (TARGET_COLORS[type] ?? "#7dd3fc");
+          const color = isCivil
+            ? "#94a3b8"
+            : type === "munition" && /баліст|іскандер|кинджал|циркон|ballistic|iskander|kinzhal|zircon/i.test(String(packetModel || ""))
+            ? "#ff3b1f"
+            : type === "uav" && /розвід|recon|orlan|zala|supercam|орлан|суперкам/i.test(String(packetModel || ""))
+            ? "#f59e0b"
+            : type === "uav" && /реактив|jet|238|герань-3/i.test(String(packetModel || ""))
+            ? "#f43f5e"
+            : (TARGET_COLORS[type] ?? "#7dd3fc");
 
           const isCitizenReport = id.startsWith("citizen-");
           const measuredAltM =
@@ -3528,11 +3569,21 @@ export const MapView = memo(({
           }
         }
 
-        // Pass 4: Draw tactical perimeter indicators for off-screen targets
+        // Pass 4: Draw tactical perimeter indicators for off-screen targets & expose hit targets for tap-to-jump
         if (perimeterItems.length > 0) {
           const sortedPerimeter = perimeterItems
             .sort((a, b) => a.distKm - b.distKm)
             .slice(0, 12);
+          renderedPerimeterRef.current = sortedPerimeter
+            .filter((p: any) => p.packet && Number.isFinite(p.lat) && Number.isFinite(p.lon))
+            .map((p: any) => ({
+              id: p.id,
+              lat: p.lat,
+              lon: p.lon,
+              edgeX: p.edgeX,
+              edgeY: p.edgeY,
+              packet: p.packet
+            }));
           for (const pItem of sortedPerimeter) {
             drawTacticalPerimeterIndicator(
               ctx,
@@ -3544,6 +3595,8 @@ export const MapView = memo(({
               pItem.shortName
             );
           }
+        } else {
+          renderedPerimeterRef.current = [];
         }
 
         // 2.4 Draw Selected Impact ONLY when explicitly inspected from the Events menu (keep live radar map strictly airborne-targets-only)

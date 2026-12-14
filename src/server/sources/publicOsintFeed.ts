@@ -1621,7 +1621,10 @@ export class PublicOsintFeedSource {
         batch.map(async (feed) => {
           try {
             const r = await fetch(feed.url, {
-              headers: { "User-Agent": "EyeRadar/2.0 (Civil Airspace Awareness; Non-Telegram)" },
+              headers: {
+                "User-Agent": "Mozilla/5.0 (compatible; EyeRadarRSS/2.0; +https://eye-radar.vercel.app)",
+                "Accept": "application/rss+xml, application/xml, text/xml;q=0.9, */*;q=0.8"
+              },
               signal: AbortSignal.timeout(8000)
             });
           if (!r.ok) {

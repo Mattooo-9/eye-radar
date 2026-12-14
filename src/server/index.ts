@@ -2,6 +2,7 @@ import { createReadStream, existsSync, statSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { extname, join, resolve } from "node:path";
+import { gzipSync } from "node:zlib";
 import { WebSocketServer } from "ws";
 import { createTelegramBot } from "./bot/telegramBot.js";
 import telegramWebhookHandler from "../../api/telegram/webhook.js";
@@ -559,15 +560,25 @@ const RELEASE_SHA =
 const SERVER_STARTED_AT = new Date().toISOString();
 
 const json = (res: ServerResponse, statusCode: number, payload: unknown): void => {
-  res.writeHead(statusCode, {
+  const raw = JSON.stringify(payload);
+  const acceptEncoding = String(res.req?.headers?.["accept-encoding"] || "");
+  const baseHeaders: Record<string, string> = {
     "Content-Type": "application/json; charset=utf-8",
     "Cache-Control": "no-store",
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "strict-origin-when-cross-origin",
     "X-Release-Sha": RELEASE_SHA.slice(0, 12),
-    "Access-Control-Allow-Origin": "*"
-  });
-  res.end(JSON.stringify(payload));
+    "Access-Control-Allow-Origin": "*",
+    "Vary": "Accept-Encoding"
+  };
+  if (raw.length >= 1024 && /\bgzip\b/i.test(acceptEncoding)) {
+    const gz = gzipSync(raw, { level: 6 });
+    res.writeHead(statusCode, { ...baseHeaders, "Content-Encoding": "gzip" });
+    res.end(gz);
+    return;
+  }
+  res.writeHead(statusCode, baseHeaders);
+  res.end(raw);
 };
 
 const notFound = (res: ServerResponse): void => {

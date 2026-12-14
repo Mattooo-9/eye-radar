@@ -63,6 +63,33 @@ export class KalmanFilter2D {
     return this.state;
   }
 
+  /**
+   * Pure non-mutating pre-update innovation residual & variance in meters²
+   * for true Bar-Shalom IMM measurement likelihood evaluation.
+   */
+  peekInnovation(
+    timestamp: number,
+    measurementLat: number,
+    measurementLon: number
+  ): { distSqMeters: number; innovationVarMetersSq: number } | null {
+    if (!this.state) return null;
+    const dt = Math.max((timestamp - this.state.timestamp) / 1000, 0.1);
+    const predLat = this.state.x[0] + this.state.x[2] * dt;
+    const predLon = this.state.x[1] + this.state.x[3] * dt;
+    const cosLat = Math.cos((measurementLat * Math.PI) / 180) || 1;
+    const dLatM = (measurementLat - predLat) * 111_139;
+    const dLonM = (measurementLon - predLon) * 111_139 * cosLat;
+    const distSqMeters = dLatM ** 2 + dLonM ** 2;
+
+    const qPos = (this.processNoise * (dt ** 3)) / 3;
+    const pLatPred = this.state.p[0][0] + 2 * dt * this.state.p[0][2] + (dt ** 2) * this.state.p[2][2] + qPos;
+    const pLonPred = this.state.p[1][1] + 2 * dt * this.state.p[1][3] + (dt ** 2) * this.state.p[3][3] + qPos;
+    const sLatM2 = Math.max(1e-12, pLatPred + this.measurementNoise) * (111_139 ** 2);
+    const sLonM2 = Math.max(1e-12, pLonPred + this.measurementNoise) * ((111_139 * cosLat) ** 2);
+    const innovationVarMetersSq = Math.max(2500, 0.5 * (sLatM2 + sLonM2));
+    return { distSqMeters, innovationVarMetersSq };
+  }
+
   private calculateUncertainty(lat: number, p: number[][]): { radius: number; covLat: number; covLon: number } {
     const covLat = Math.max(0, p[0][0]);
     const covLon = Math.max(0, p[1][1]);

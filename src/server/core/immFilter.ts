@@ -51,30 +51,33 @@ export class ImmFilter2D {
     const cBarCv = this.pCvCv * this.muCv + this.pCtCv * this.muCt;
     const cBarCt = this.pCvCt * this.muCv + this.pCtCt * this.muCt;
 
-    // 2. Individual model update
+    // 2. Pre-update innovation likelihoods (true Bar-Shalom normalized 2D Gaussian PDF before state update)
+    const innCv = this.cvFilter.peekInnovation(timestamp, lat, lon);
+    const innCt = this.ctFilter.peekInnovation(timestamp, lat, lon);
+
+    // 3. Individual model updates
     const resCv = this.cvFilter.update(timestamp, lat, lon);
     const resCt = this.ctFilter.update(timestamp, lat, lon);
 
-    // 3. Compute innovations and measurement likelihoods
-    const dLatCv = (lat - resCv.lat) * 111_139;
-    const dLonCv = (lon - resCv.lon) * 111_139 * Math.cos((lat * Math.PI) / 180);
-    const distSqCv = dLatCv ** 2 + dLonCv ** 2;
+    // 4. Update model probabilities from pre-update innovation likelihoods
+    if (innCv && innCt) {
+      const likelihoodCv = Math.max(
+        1e-12,
+        (1 / (2 * Math.PI * innCv.innovationVarMetersSq)) *
+          Math.exp(-innCv.distSqMeters / (2 * innCv.innovationVarMetersSq))
+      );
+      const likelihoodCt = Math.max(
+        1e-12,
+        (1 / (2 * Math.PI * innCt.innovationVarMetersSq)) *
+          Math.exp(-innCt.distSqMeters / (2 * innCt.innovationVarMetersSq))
+      );
+      const rawMuCv = likelihoodCv * cBarCv;
+      const rawMuCt = likelihoodCt * cBarCt;
+      const totalLikelihood = rawMuCv + rawMuCt || 1;
 
-    const dLatCt = (lat - resCt.lat) * 111_139;
-    const dLonCt = (lon - resCt.lon) * 111_139 * Math.cos((lat * Math.PI) / 180);
-    const distSqCt = dLatCt ** 2 + dLonCt ** 2;
-
-    // Gaussian likelihoods with safe lower bounds
-    const likelihoodCv = Math.max(1e-6, Math.exp(-distSqCv / (2 * (resCv.uncertaintyRadiusMeters ** 2))));
-    const likelihoodCt = Math.max(1e-6, Math.exp(-distSqCt / (2 * (resCt.uncertaintyRadiusMeters ** 2))));
-
-    // 4. Update model probabilities
-    const rawMuCv = likelihoodCv * cBarCv;
-    const rawMuCt = likelihoodCt * cBarCt;
-    const totalLikelihood = rawMuCv + rawMuCt || 1;
-
-    this.muCv = Math.min(0.95, Math.max(0.05, rawMuCv / totalLikelihood));
-    this.muCt = 1 - this.muCv;
+      this.muCv = Math.min(0.95, Math.max(0.05, rawMuCv / totalLikelihood));
+      this.muCt = 1 - this.muCv;
+    }
 
     // 5. State fusion (weighted combination of estimates)
     const fusedLat = this.muCv * resCv.lat + this.muCt * resCt.lat;
@@ -82,9 +85,12 @@ export class ImmFilter2D {
     const fusedVLat = this.muCv * resCv.velocityLat + this.muCt * resCt.velocityLat;
     const fusedVLon = this.muCv * resCv.velocityLon + this.muCt * resCt.velocityLon;
 
-    // Calculate heading and speed from fused velocities
-    const speedMs = Math.hypot(fusedVLat, fusedVLon);
-    let headingDeg = (Math.atan2(fusedVLon, fusedVLat) * 180) / Math.PI;
+    // Convert geographic angular velocity (deg/s) into true local tangent-plane velocity (m/s)
+    // so speedMs is accurate in m/s and east-west heading has zero cos(lat) distortion!
+    const vNorthMs = fusedVLat * 111_139;
+    const vEastMs = fusedVLon * 111_139 * (Math.cos((fusedLat * Math.PI) / 180) || 1);
+    const speedMs = Math.hypot(vNorthMs, vEastMs);
+    let headingDeg = (Math.atan2(vEastMs, vNorthMs) * 180) / Math.PI;
     if (headingDeg < 0) headingDeg += 360;
 
     const fusedUncertainty = Math.round(

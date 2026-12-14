@@ -129,7 +129,15 @@ export const LiveThreatDrawer: React.FC<LiveThreatDrawerProps> = ({
   }, [confirmedOsintItems.length, unknownSirenItems.length, unverifiedItems.length, sensorItems.length]);
 
   const renderRow = (item: (typeof enriched)[number]) => {
-    const badge = TYPE_BADGE[item.type] ?? TYPE_BADGE.unknown;
+    const baseBadge = TYPE_BADGE[item.type] ?? TYPE_BADGE.unknown;
+    const badge =
+      item.type === "munition" && /баліст|іскандер|кинджал|циркон|ballistic/i.test(item.model)
+        ? { label: "БАЛІСТ.", cls: "type-munition" }
+        : item.type === "uav" && /реактив|jet|238|герань-3/i.test(item.model)
+        ? { label: "РЕАКТ.", cls: "type-uav" }
+        : item.type === "uav" && /розвід|recon|orlan|zala|supercam/i.test(item.model)
+        ? { label: "РОЗВІД.", cls: "type-bomb" }
+        : baseBadge;
     const isSelected = selectedTargetId === item.id;
     return (
       <button
