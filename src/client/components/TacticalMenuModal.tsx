@@ -5,6 +5,7 @@ import type { FilterState } from "../types";
 import type { TrustedLocation } from "../location/useTrustedLocation";
 import type { ImpactEvent, TrackPacket } from "../hooks/useWsRadar";
 import { LOCATIONS } from "./CitySelector";
+import { TacticalIcon } from "./TacticalIcon";
 import { fetchWithTimeout } from "../lib/compatFetch";
 
 interface TacticalMenuModalProps {
@@ -61,6 +62,7 @@ interface TacticalMenuModalProps {
   // AI Briefing & Report
   onOpenBriefing: () => void;
   onOpenReport: () => void;
+  onOpenSupport?: () => void;
   activeAlerts: string[];
   alertStatus?: "fresh" | "stale" | "unavailable";
   alertsUpdatedAt?: number | null;
@@ -171,6 +173,7 @@ export const TacticalMenuModal: React.FC<TacticalMenuModalProps> = ({
   onFlyToCoord,
   onOpenBriefing,
   onOpenReport,
+  onOpenSupport,
   activeAlerts,
   alertStatus = "unavailable",
   alertsUpdatedAt = null
@@ -329,8 +332,8 @@ export const TacticalMenuModal: React.FC<TacticalMenuModalProps> = ({
                   className={`tactical-filter-btn ${filters.uav ? "active-uav" : "inactive"}`}
                   onClick={() => onToggleFilter("uav")}
                 >
-                  <span className="filter-sym">🔴</span>
-                  <span className="filter-name">БпЛА (Ударні / Імітатори / Розвідка)</span>
+                  <span className="filter-sym"><TacticalIcon iconKey="shahed_prop" size={18} /></span>
+                  <span className="filter-name">БпЛА (Ударні / Реактивні / Розвідка)</span>
                   <span className="filter-count">{uavCount}</span>
                 </button>
 
@@ -339,8 +342,8 @@ export const TacticalMenuModal: React.FC<TacticalMenuModalProps> = ({
                   className={`tactical-filter-btn ${filters.munition ? "active-munition" : "inactive"}`}
                   onClick={() => onToggleFilter("munition")}
                 >
-                  <span className="filter-sym">🟠</span>
-                  <span className="filter-name">Крилаті / Балістичні ракети</span>
+                  <span className="filter-sym"><TacticalIcon iconKey="missile_ballistic" size={18} /></span>
+                  <span className="filter-name">Крилаті / Балістичні / Аеробал. ракети</span>
                   <span className="filter-count">{munitionCount}</span>
                 </button>
 
@@ -349,7 +352,7 @@ export const TacticalMenuModal: React.FC<TacticalMenuModalProps> = ({
                   className={`tactical-filter-btn ${filters.bomb ? "active-bomb" : "inactive"}`}
                   onClick={() => onToggleFilter("bomb")}
                 >
-                  <span className="filter-sym">💣</span>
+                  <span className="filter-sym"><TacticalIcon iconKey="kab_bomb" size={18} /></span>
                   <span className="filter-name">КАБ (УМПК / Авіабомби)</span>
                   <span className="filter-count">{bombCount}</span>
                 </button>
@@ -359,7 +362,7 @@ export const TacticalMenuModal: React.FC<TacticalMenuModalProps> = ({
                   className={`tactical-filter-btn ${filters.fpv ? "active-fpv" : "inactive"}`}
                   onClick={() => onToggleFilter("fpv")}
                 >
-                  <span className="filter-sym">🟣</span>
+                  <span className="filter-sym"><TacticalIcon iconKey="fpv_quad" size={18} /></span>
                   <span className="filter-name">FPV-дрони (Ударні)</span>
                   <span className="filter-count">{fpvCount}</span>
                 </button>
@@ -369,7 +372,7 @@ export const TacticalMenuModal: React.FC<TacticalMenuModalProps> = ({
                   className={`tactical-filter-btn ${filters.aircraft ? "active-aircraft" : "inactive"}`}
                   onClick={() => onToggleFilter("aircraft")}
                 >
-                  <span className="filter-sym">🔵</span>
+                  <span className="filter-sym"><TacticalIcon iconKey="aircraft_fighter" size={18} /></span>
                   <span className="filter-name">Авіація (Борти / ADS-B)</span>
                   <span className="filter-count">{aircraftCount}</span>
                 </button>
@@ -379,7 +382,7 @@ export const TacticalMenuModal: React.FC<TacticalMenuModalProps> = ({
                   className={`tactical-filter-btn ${filters.helicopter ? "active-helo" : "inactive"}`}
                   onClick={() => onToggleFilter("helicopter")}
                 >
-                  <span className="filter-sym">🟢</span>
+                  <span className="filter-sym"><TacticalIcon iconKey="helicopter" size={18} /></span>
                   <span className="filter-name">Вертольоти</span>
                   <span className="filter-count">{heloCount}</span>
                 </button>
@@ -566,6 +569,25 @@ export const TacticalMenuModal: React.FC<TacticalMenuModalProps> = ({
                   <span className="switch-knob" />
                 </button>
               </div>
+
+              {onOpenSupport && (
+                <div className="support-dev-bar">
+                  <div className="support-dev-info">
+                    <span className="toggle-label-main">Цивільний сервіс оповіщень EYE RADAR</span>
+                    <span className="toggle-label-sub">Усі функції безкоштовні · добровільна підтримка проєкту</span>
+                  </div>
+                  <button
+                    type="button"
+                    className="support-dev-btn"
+                    onClick={() => {
+                      onClose();
+                      onOpenSupport();
+                    }}
+                  >
+                    ⭐ Підтримати розробника
+                  </button>
+                </div>
+              )}
             </div>
           )}
 

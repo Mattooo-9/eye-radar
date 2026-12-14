@@ -59,6 +59,10 @@
       "destination": "https://eye-radar.onrender.com/api/impacts"
     },
     {
+      "source": "/api/payments/:match*",
+      "destination": "https://eye-radar.onrender.com/api/payments/:match*"
+    },
+    {
       "source": "/api/status",
       "destination": "https://eye-radar.onrender.com/api/status"
     },

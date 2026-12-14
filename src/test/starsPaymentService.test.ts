@@ -1,0 +1,128 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  buildSignedStarsPayload,
+  handlePreCheckoutQuery,
+  handleSuccessfulPayment,
+  resetStarsMemoryCacheForTests,
+  STARS_PRESET_AMOUNTS,
+  verifySignedStarsPayload
+} from "../server/bot/starsPaymentService.js";
+
+describe("Telegram Stars Payment Service (XTR)", () => {
+  beforeEach(() => {
+    resetStarsMemoryCacheForTests();
+  });
+
+  it("signs and verifies Stars invoice payloads with constant-time HMAC and rejects tampering", () => {
+    expect(STARS_PRESET_AMOUNTS).toEqual([25, 50, 100, 250]);
+    const payload = buildSignedStarsPayload(100, 555777);
+    expect(Buffer.byteLength(payload, "utf8")).toBeLessThanOrEqual(128);
+
+    const verified = verifySignedStarsPayload(payload, 100);
+    expect(verified.valid).toBe(true);
+    expect(verified.amountStars).toBe(100);
+    expect(verified.chatId).toBe(555777);
+
+    // Reject amount mismatch
+    const wrongAmount = verifySignedStarsPayload(payload, 250);
+    expect(wrongAmount.valid).toBe(false);
+
+    // Reject tampered signature
+    const tampered = `${payload.slice(0, -4)}ffff`;
+    expect(verifySignedStarsPayload(tampered, 100).valid).toBe(false);
+  });
+
+  it("approves valid XTR pre_checkout_query and rejects invalid currency or tampered payload with Ukrainian error", async () => {
+    const origFetch = globalThis.fetch;
+    const origToken = process.env.BOT_TOKEN;
+    process.env.BOT_TOKEN = "123456:TEST_BOT_TOKEN";
+
+    const answers: Array<{ ok: boolean; error_message?: string }> = [];
+    globalThis.fetch = vi.fn(async (_url: any, init: any) => {
+      if (init?.body) answers.push(JSON.parse(init.body));
+      return new Response(JSON.stringify({ ok: true, result: true }), { status: 200 });
+    }) as any;
+
+    try {
+      const payload = buildSignedStarsPayload(50, 998877);
+      const okRes = await handlePreCheckoutQuery({
+        id: "pcq_valid_1",
+        from: { id: 998877 },
+        currency: "XTR",
+        total_amount: 50,
+        invoice_payload: payload
+      });
+      expect(okRes.ok).toBe(true);
+      expect(answers[0].ok).toBe(true);
+
+      const badCurrency = await handlePreCheckoutQuery({
+        id: "pcq_bad_cur",
+        currency: "USD",
+        total_amount: 50,
+        invoice_payload: payload
+      });
+      expect(badCurrency.ok).toBe(false);
+      expect(badCurrency.errorMessage).toContain("Telegram Stars");
+      expect(answers[1].ok).toBe(false);
+
+      const badAmount = await handlePreCheckoutQuery({
+        id: "pcq_bad_amt",
+        currency: "XTR",
+        total_amount: 100,
+        invoice_payload: payload
+      });
+      expect(badAmount.ok).toBe(false);
+      expect(answers[2].ok).toBe(false);
+    } finally {
+      globalThis.fetch = origFetch;
+      if (origToken === undefined) delete process.env.BOT_TOKEN;
+      else process.env.BOT_TOKEN = origToken;
+    }
+  });
+
+  it("credits successful payment once and prevents duplicate credits by chargeId or invoicePayload", async () => {
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn(async () => {
+      return new Response(JSON.stringify({ ok: true, result: { message_id: 99 } }), { status: 200 });
+    }) as any;
+
+    try {
+      const payload = buildSignedStarsPayload(25, 112233);
+
+      const first = await handleSuccessfulPayment(112233, {
+        currency: "XTR",
+        total_amount: 25,
+        invoice_payload: payload,
+        telegram_payment_charge_id: "tg_charge_001"
+      });
+      expect(first.ok).toBe(true);
+      expect(first.credited).toBe(true);
+      expect(first.duplicate).toBe(false);
+      expect(first.amountStars).toBe(25);
+
+      // Exact replay with same chargeId & payload must NOT credit again
+      const replay = await handleSuccessfulPayment(112233, {
+        currency: "XTR",
+        total_amount: 25,
+        invoice_payload: payload,
+        telegram_payment_charge_id: "tg_charge_001"
+      });
+      expect(replay.ok).toBe(true);
+      expect(replay.credited).toBe(false);
+      expect(replay.duplicate).toBe(true);
+
+      // Same payload with a different chargeId must also be rejected as duplicate
+      const duplicatePayload = await handleSuccessfulPayment(112233, {
+        currency: "XTR",
+        total_amount: 25,
+        invoice_payload: payload,
+        telegram_payment_charge_id: "tg_charge_002"
+      });
+      expect(duplicatePayload.ok).toBe(true);
+      expect(duplicatePayload.credited).toBe(false);
+      expect(duplicatePayload.duplicate).toBe(true);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+});

@@ -33,9 +33,9 @@ export default class ErrorBoundary extends Component<Props, State> {
     if (hasError) {
       // Render provided fallback or a minimal UI.
       return fallback ?? (
-        <div style={{ padding: '1rem', textAlign: 'center' }}>
-          <h2>Something went wrong.</h2>
-          <p>Please try reloading the app.</p>
+        <div style={{ padding: '1rem', textAlign: 'center', color: '#e2e8f0' }}>
+          <h2>Сталася помилка відображення інтерфейсу.</h2>
+          <p>Спробуйте оновити сторінку або перезапустити міні-додаток.</p>
         </div>
       );
     }

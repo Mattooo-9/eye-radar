@@ -6,8 +6,13 @@ import { gzipSync } from "node:zlib";
 import { WebSocketServer } from "ws";
 import { createTelegramBot } from "./bot/telegramBot.js";
 import telegramWebhookHandler from "../../api/telegram/webhook.js";
-import { sendBotMessage, messageDeletionService, SIX_HOURS_MS, TEST_TTL_MS } from "./bot/messageDeletionService.js";
-export { sendBotMessage, messageDeletionService, SIX_HOURS_MS, TEST_TTL_MS };
+import { sendBotMessage, messageDeletionService, SIX_HOURS_MS, THIRTY_MINUTES_MS, TEST_TTL_MS } from "./bot/messageDeletionService.js";
+import {
+  createStarsInvoiceLink,
+  getDonationsSummary,
+  STARS_PRESET_AMOUNTS
+} from "./bot/starsPaymentService.js";
+export { sendBotMessage, messageDeletionService, SIX_HOURS_MS, THIRTY_MINUTES_MS, TEST_TTL_MS };
 import { env } from "./config/env.js";
 import { AiBriefingService } from "./core/aiBriefing.js";
 import { TrackManager } from "./core/trackManager.js";
@@ -63,6 +68,7 @@ import {
   PrivateIntelIngestSchema,
   ReplayQuerySchema,
   SdrIngestSchema,
+  StarsInvoiceRequestSchema,
   parseJsonWithSchema,
   parseWithSchema
 } from "./validation/schemas.js";
@@ -427,6 +433,9 @@ const MAX_BODY_BYTES = 64 * 1024; // 64 KB strict payload ceiling against DoS
 const REPORT_RATE_LIMIT_WINDOW_MS = 5 * 60 * 1000;
 const REPORT_RATE_LIMIT_MAX = 3;
 const reportRateLimits = new Map<string, number[]>();
+const STARS_RATE_LIMIT_WINDOW_MS = 10 * 60 * 1000;
+const STARS_RATE_LIMIT_MAX = 15;
+const starsRateLimits = new Map<string, number[]>();
 
 const timingSafeEqualStr = (a: string, b: string): boolean => {
   const bufA = Buffer.from(a, "utf8");
@@ -534,6 +543,21 @@ const checkReportRateLimit = (ip: string, now = Date.now()): boolean => {
   reportRateLimits.set(key, recent);
   if (reportRateLimits.size > 2000) {
     reportRateLimits.clear();
+  }
+  return true;
+};
+
+const checkStarsRateLimit = (ip: string, now = Date.now()): boolean => {
+  const key = ip || "unknown";
+  const recent = (starsRateLimits.get(key) ?? []).filter((ts) => now - ts < STARS_RATE_LIMIT_WINDOW_MS);
+  if (recent.length >= STARS_RATE_LIMIT_MAX) {
+    starsRateLimits.set(key, recent);
+    return false;
+  }
+  recent.push(now);
+  starsRateLimits.set(key, recent);
+  if (starsRateLimits.size > 2000) {
+    starsRateLimits.clear();
   }
   return true;
 };
@@ -700,6 +724,17 @@ const server = createServer(async (req, res) => {
       ok: false,
       error: "Доступ заблоковано: EYE RADAR працює виключно для резидентів підконтрольної території України."
     });
+    return;
+  }
+
+  if (req.method === "OPTIONS") {
+    res.writeHead(204, {
+      "Access-Control-Allow-Origin": "*",
+      "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+      "Access-Control-Allow-Headers": "Content-Type, X-Api-Key, Authorization",
+      "Access-Control-Max-Age": "600"
+    });
+    res.end();
     return;
   }
 
@@ -1062,6 +1097,7 @@ const server = createServer(async (req, res) => {
     const alerts = await alertsSource.fetchAlerts();
     const meta = alertsSource.getMetadata();
     const history = await lifecycleCleanupService.getOfficialAlertHistory(20);
+    const missileThreatOblasts = alertsSource.getMissileThreatOblasts();
     json(res, 200, {
       dataCategory: "official_alert",
       status: meta.status,
@@ -1074,6 +1110,7 @@ const server = createServer(async (req, res) => {
       consecutiveFailures: meta.consecutiveFailures,
       lastError: meta.lastError,
       alerts,
+      missileThreatOblasts,
       count: alerts.length,
       history
     });
@@ -1348,6 +1385,47 @@ const server = createServer(async (req, res) => {
       });
     } catch {
       json(res, 400, { error: "Invalid payload" });
+    }
+    return;
+  }
+
+  if (req.method === "GET" && url.pathname === "/api/payments/stars/info") {
+    const summary = await getDonationsSummary();
+    json(res, 200, {
+      ok: true,
+      enabled: Boolean(env.botToken && env.botToken !== "YOUR_TELEGRAM_BOT_TOKEN"),
+      currency: "XTR",
+      presets: STARS_PRESET_AMOUNTS,
+      botUsername: "AppEye_bot",
+      totalTransactions: summary.totalTransactions
+    });
+    return;
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/payments/stars/invoice") {
+    const ip = getIpAddress(req);
+    if (!checkStarsRateLimit(ip)) {
+      json(res, 429, { ok: false, error: "Занадто багато платіжних запитів. Спробуйте за кілька хвилин." });
+      return;
+    }
+    try {
+      const raw = await readBody(req);
+      const parsed = parseJsonWithSchema(raw, StarsInvoiceRequestSchema);
+      if (!parsed.ok) {
+        json(res, 400, { ok: false, error: "Вкажіть коректну кількість Telegram Stars (від 1 до 2500)." });
+        return;
+      }
+      const result = await createStarsInvoiceLink({
+        amountStars: parsed.data.amountStars,
+        chatId: parsed.data.userId
+      });
+      if (!result.ok) {
+        json(res, 503, result);
+        return;
+      }
+      json(res, 200, result);
+    } catch {
+      json(res, 400, { ok: false, error: "Некоректний запит формування рахунку." });
     }
     return;
   }
@@ -2015,6 +2093,15 @@ const main = async (): Promise<void> => {
         removed += 1;
       } else {
         reportRateLimits.set(ip, fresh);
+      }
+    }
+    for (const [ip, hits] of starsRateLimits.entries()) {
+      const fresh = hits.filter((ts) => nowTs - ts < STARS_RATE_LIMIT_WINDOW_MS);
+      if (fresh.length === 0) {
+        starsRateLimits.delete(ip);
+        removed += 1;
+      } else {
+        starsRateLimits.set(ip, fresh);
       }
     }
     return removed;

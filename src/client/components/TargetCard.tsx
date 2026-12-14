@@ -15,6 +15,7 @@ import {
   type EpistemicState
 } from "../lib/uiTruthfulnessGuard";
 import { TrackInspectorModal } from "./TrackInspectorModal";
+import { TacticalIcon } from "./TacticalIcon";
 import { fetchWithTimeout } from "../lib/compatFetch";
 
 interface TargetCardProps {
@@ -236,8 +237,13 @@ export const TargetCard = ({
                 </span>
               )}
             </div>
-            <h3 className="target-model-title">{meta.modelName}</h3>
-            <span className="target-category-sub">{meta.categoryLabel}</span>
+            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              <TacticalIcon iconKey={meta.iconKey} size={26} title={meta.categoryLabel} />
+              <div>
+                <h3 className="target-model-title">{meta.modelName}</h3>
+                <span className="target-category-sub">{meta.categoryLabel}</span>
+              </div>
+            </div>
             <div className="target-id-chip">
               Джерело: {packetCallsign || liveDiag?.source || "Невідомо"} • Оновлено: {formatAge(liveDiag?.observedAt ?? timestamp)}
             </div>

@@ -241,6 +241,8 @@ export interface AlertRegion {
   updatedAt: number;
   changedAt?: string;
   startedAt?: number;
+  alertLevel?: "red" | "yellow";
+  threatKind?: "missile" | "drone" | "artillery" | "air_raid";
 }
 
 export interface UserAlertPreference {
@@ -252,6 +254,7 @@ export interface UserAlertPreference {
   lastNotified?: number;
   cityName?: string;
   lastAlertState?: boolean;
+  lastAlertLevel?: "none" | "air_raid" | "missile";
   soundEnabled?: boolean;
 }
 

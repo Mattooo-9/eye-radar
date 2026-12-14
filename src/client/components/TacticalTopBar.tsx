@@ -1,10 +1,12 @@
 import React from "react";
 import type { AlertFeedStatus } from "../types";
+import { TacticalIcon } from "./TacticalIcon";
 
 interface TacticalTopBarProps {
   threatCount: number;
   totalTracksCount?: number;
   activeAlertsCount: number;
+  missileThreatCount?: number;
   alertStatus?: AlertFeedStatus;
   alertsUpdatedAt?: number | null;
   uncertaintyCount?: number;
@@ -27,6 +29,7 @@ export const TacticalTopBar: React.FC<TacticalTopBarProps> = ({
   threatCount,
   totalTracksCount,
   activeAlertsCount,
+  missileThreatCount = 0,
   alertStatus = "unavailable",
   alertsUpdatedAt = null,
   uncertaintyCount: _uncertaintyCount = 0,
@@ -80,10 +83,14 @@ export const TacticalTopBar: React.FC<TacticalTopBarProps> = ({
             type="button"
             className="top-bar-alert-pill"
             onClick={onOpenAlerts}
-            title={`Офіційні повітряні тривоги (${activeAlertsCount} обл.)${timeLabel ? ` · підтверджено ${timeLabel}` : ""}`}
+            title={`${missileThreatCount > 0 ? "Ракетна небезпека та офіційні тривоги" : "Офіційні повітряні тривоги"} (${activeAlertsCount} обл.)${timeLabel ? ` · підтверджено ${timeLabel}` : ""}`}
           >
-            <span className="alert-pill-text">
-              ТРИВОГА: {activeAlertsCount} ОБЛ. <span className="alert-pill-chevron">▼</span>
+            <span className="alert-pill-text" style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+              <TacticalIcon iconKey={missileThreatCount > 0 ? "warning_missile_unconfirmed" : "warning_air_raid"} size={13} />
+              {missileThreatCount > 0
+                ? `РАКЕТА · ${activeAlertsCount} ОБЛ.`
+                : `ТРИВОГА: ${activeAlertsCount} ОБЛ.`}{" "}
+              <span className="alert-pill-chevron">▼</span>
             </span>
           </button>
         ) : (

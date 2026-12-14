@@ -15,6 +15,8 @@ export interface ClientAlertDetail {
   name: string;
   startedAt?: number;
   changedAt?: string;
+  alertLevel?: "red" | "yellow";
+  threatKind?: "missile" | "drone" | "artillery" | "air_raid";
 }
 
 export interface ClientAlertHistoryItem {
@@ -26,6 +28,7 @@ export interface ClientAlertHistoryItem {
 
 export interface ClientAlertState {
   activeAlerts: string[];
+  missileThreatOblasts?: string[];
   alertDetails?: Record<string, ClientAlertDetail>;
   history?: ClientAlertHistoryItem[];
   status: AlertFeedStatus;

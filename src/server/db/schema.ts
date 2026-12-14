@@ -129,6 +129,19 @@ CREATE TABLE IF NOT EXISTS diagnostic_logs (
   created_at BIGINT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_diagnostic_logs_created ON diagnostic_logs (created_at DESC);
+
+-- 11. Voluntary Developer Support Transactions (Telegram Stars XTR — strict charge idempotency)
+CREATE TABLE IF NOT EXISTS star_donations (
+  telegram_payment_charge_id VARCHAR(160) PRIMARY KEY,
+  provider_payment_charge_id VARCHAR(160),
+  invoice_payload VARCHAR(160) NOT NULL UNIQUE,
+  chat_id BIGINT NOT NULL,
+  amount_stars INT NOT NULL,
+  currency VARCHAR(16) NOT NULL DEFAULT 'XTR',
+  status VARCHAR(24) NOT NULL DEFAULT 'completed',
+  created_at BIGINT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_star_donations_chat ON star_donations (chat_id, created_at DESC);
 `;
 
 export async function initSchema(): Promise<boolean> {

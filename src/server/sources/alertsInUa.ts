@@ -71,21 +71,28 @@ export function parseAlertsInUaSitrepOblasts(markdown: string, now = Date.now())
   const sec3 = nextSec && typeof nextSec.index === "number" ? after.slice(0, nextSec.index) : after;
 
   const regions: AlertRegion[] = [];
-  const lineRe = /^\*\*[^*\n]+\(([^)\n]+)\)\*\*\s*—\s*air raid alert in effect/gmi;
+  const lineRe = /^\*\*[^*\n]+\(([^)\n]+)\)\*\*\s*—\s*(.+)$/gmi;
   let m: RegExpExecArray | null;
   while ((m = lineRe.exec(sec3)) !== null) {
     const rawUkName = m[1].trim();
+    const restLine = m[2].trim();
+    if (!/(?:air raid alert|artillery shelling|urban fighting)\s+in effect/i.test(restLine)) continue;
     const key = normalizeAlertKey(rawUkName);
     if (!CANONICAL_UK_OBLAST_TITLES.has(key)) continue;
     const canonicalName =
       Object.values(OBLAST_KEY_TO_UK_TITLE).find((t) => t.toLowerCase() === key) ??
       (key === "м. київ" ? "м. Київ" : rawUkName);
+    const isRedMissile = /Alert level:\s*red\b|\bred\s*\(\s*missile/i.test(restLine);
+    const isYellowDrone = /Alert level:\s*yellow\b|\byellow\s*\(\s*drone/i.test(restLine);
+    const isArtillery = /artillery shelling/i.test(restLine);
     regions.push({
       id: key,
       name: canonicalName,
       active: true,
       type: canonicalName.includes("область") ? "oblast" : "city",
-      updatedAt: now
+      updatedAt: now,
+      alertLevel: isRedMissile ? "red" : isYellowDrone ? "yellow" : undefined,
+      threatKind: isArtillery ? "artillery" : isRedMissile ? "missile" : isYellowDrone ? "drone" : "air_raid"
     });
   }
   return regions;
@@ -145,12 +152,22 @@ function mergeAlertRegion(target: Map<string, AlertRegion>, incoming: AlertRegio
     existing.startedAt && incoming.startedAt
       ? Math.min(existing.startedAt, incoming.startedAt)
       : existing.startedAt ?? incoming.startedAt;
+  const mergedAlertLevel =
+    existing.alertLevel === "red" || incoming.alertLevel === "red"
+      ? "red"
+      : existing.alertLevel ?? incoming.alertLevel;
+  const mergedThreatKind =
+    existing.threatKind === "missile" || incoming.threatKind === "missile"
+      ? "missile"
+      : existing.threatKind ?? incoming.threatKind;
   target.set(key, {
     ...existing,
     name: canonicalOblast ?? existing.name,
     startedAt: earliestStart,
     changedAt: existing.changedAt || incoming.changedAt,
-    updatedAt: Math.max(existing.updatedAt, incoming.updatedAt)
+    updatedAt: Math.max(existing.updatedAt, incoming.updatedAt),
+    alertLevel: mergedAlertLevel,
+    threatKind: mergedThreatKind
   });
 }
 
@@ -359,14 +376,27 @@ export class AlertsInUaSource {
         regionType: string;
         regionName: string;
         lastUpdate?: string;
-        activeAlerts?: Array<{ regionId: string; type?: string; lastUpdate?: string }>;
+        activeAlerts?: Array<{
+          regionId: string;
+          type?: string;
+          lastUpdate?: string;
+          activeAlertLevels?: Array<{ alertLevel?: string }>;
+        }>;
       }>;
       if (!Array.isArray(regionsRaw)) throw new Error("siren.pp.ua invalid payload");
       const regions: AlertRegion[] = [];
+      const resolveAlertLevel = (alertsArr: NonNullable<(typeof regionsRaw)[number]["activeAlerts"]>): "red" | "yellow" | undefined => {
+        for (const al of alertsArr) {
+          const lvlStr = al.activeAlertLevels?.map((x) => (x.alertLevel || "").toLowerCase()).join(" ") || "";
+          if (lvlStr.includes("red") || lvlStr.includes("critical") || lvlStr.includes("missile")) return "red";
+        }
+        return undefined;
+      };
       for (const reg of regionsRaw) {
         if (!reg?.regionName || !Array.isArray(reg.activeAlerts)) continue;
         const airAlerts = reg.activeAlerts.filter((al) => al.type === "AIR");
         if (airAlerts.length === 0) continue;
+        const sirenLevel = resolveAlertLevel(airAlerts);
 
         if (reg.regionType === "State") {
           regions.push({
@@ -376,7 +406,9 @@ export class AlertsInUaSource {
             type: reg.regionName.includes("область") ? "oblast" : "city",
             updatedAt: now,
             changedAt: reg.lastUpdate || undefined,
-            startedAt: parseChangedTimestamp(reg.lastUpdate)
+            startedAt: parseChangedTimestamp(reg.lastUpdate),
+            alertLevel: sirenLevel,
+            threatKind: sirenLevel === "red" ? "missile" : "air_raid"
           });
         } else if (reg.regionType === "District" || reg.regionType === "Community") {
           // Derive parent oblast for active (< 24h) district/community AIR alerts so long frontline
@@ -395,7 +427,9 @@ export class AlertsInUaSource {
                 type: "oblast",
                 updatedAt: now,
                 changedAt: reg.lastUpdate || undefined,
-                startedAt: freshestTs
+                startedAt: freshestTs,
+                alertLevel: sirenLevel,
+                threatKind: sirenLevel === "red" ? "missile" : "air_raid"
               });
             }
           }
@@ -552,6 +586,17 @@ export class AlertsInUaSource {
   getActiveAlertOblastNames(): string[] {
     return [...this.lastConfirmedAlerts.values()]
       .filter((a) => a.active)
+      .map((a) => a.name);
+  }
+
+  getMissileThreatOblasts(): string[] {
+    return [...this.lastConfirmedAlerts.values()]
+      .filter((a) => {
+        if (!a.active) return false;
+        const key = normalizeAlertKey(a.name);
+        if (STANDING_OCCUPIED_ALERT_KEYS.has(key)) return false;
+        return a.alertLevel === "red" || a.threatKind === "missile";
+      })
       .map((a) => a.name);
   }
 }

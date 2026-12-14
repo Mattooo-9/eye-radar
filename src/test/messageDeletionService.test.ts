@@ -1,15 +1,22 @@
 import { describe, expect, it } from 'vitest';
-import { MessageDeletionService, SIX_HOURS_MS } from '../server/bot/messageDeletionService.js';
+import {
+  DEFAULT_BOT_TTL_MS,
+  MessageDeletionService,
+  SIX_HOURS_MS,
+  THIRTY_MINUTES_MS,
+} from '../server/bot/messageDeletionService.js';
 import { resolve } from 'node:path';
 import { unlinkSync, existsSync } from 'node:fs';
 
-describe('MessageDeletionService (6-hour Auto-Deletion Queue)', () => {
-  it('schedules message deletion with default 6h TTL (21,600,000 ms)', async () => {
+describe('MessageDeletionService (30-minute Auto-Deletion Queue)', () => {
+  it('schedules message deletion with default 30m TTL (1,800,000 ms)', async () => {
     const testPath = resolve(process.cwd(), 'data', `test_del_1_${Date.now()}.json`);
     const service = new MessageDeletionService(testPath);
     await service.scheduleDeletion(1234567, 888999);
 
-    expect(SIX_HOURS_MS).toBe(6 * 60 * 60 * 1000);
+    expect(THIRTY_MINUTES_MS).toBe(30 * 60 * 1000);
+    expect(DEFAULT_BOT_TTL_MS).toBe(30 * 60 * 1000);
+    expect(SIX_HOURS_MS).toBe(30 * 60 * 1000);
     expect(service.getQueueSize()).toBe(1);
     if (existsSync(testPath)) unlinkSync(testPath);
   });

@@ -7,6 +7,7 @@ import {
   THIRTY_MINUTES_MS,
   sendBotMessage
 } from "./messageDeletionService.js";
+import { handlePreCheckoutQuery, handleSuccessfulPayment } from "./starsPaymentService.js";
 import { AiBriefingService } from "../core/aiBriefing.js";
 import { StorageManager } from "../core/storage.js";
 import { ThreatEngine } from "../core/threatEngine.js";
@@ -77,7 +78,7 @@ export class EyeRadarBotManager {
     }
   }
 
-  scheduleMessageDeletion(chatId: number, messageId: number, delayMs = SIX_HOURS_MS): void {
+  scheduleMessageDeletion(chatId: number, messageId: number, delayMs = THIRTY_MINUTES_MS): void {
     void messageDeletionService.scheduleDeletion(chatId, messageId, delayMs);
   }
 
@@ -199,16 +200,16 @@ export class EyeRadarBotManager {
           : { text: "🛰️ ВІДКРИТИ EYE RADAR", url: webAppUrl };
         const isSectorConfirmed = hasConfirmedSectorInUkraine(chatId);
         const footerNote = isSectorConfirmed
-          ? `_🔓 Локацію в Україні підтверджено. Повний доступ до всіх даних активовано._`
-          : `_📍 Для персональних сповіщень по вашому сектору підтвердіть локацію в додатку або командою /setlocation <Місто>._`;
+          ? `_🔓 Локацію в Україні підтверджено. Повний доступ активний (повідомлення очищуються через 30 хв, карта завжди доступна в меню «📡 Радар»)._`
+          : `_📍 Для персональних сповіщень підтвердіть локацію в додатку або командою /setlocation <Місто>._`;
 
-        // Permanent main menu: preserved across sessions and updated in-place via dedupKey="main_menu"
+        // Auto-deleted after 30 minutes per RETENTION_POLICY; permanent access remains via Telegram Menu Button
         await sendBotMessage(
           chatId,
           `🛰️ *EYE RADAR // СИСТЕМА ЦИВІЛЬНОГО ІНФОРМУВАННЯ*\n\n` +
-            `• Офіційні сигнали повітряної тривоги (alerts.in.ua · ДСНС / ОВА)\n` +
-            `• Класифіковані сектори загроз і зведення ПС ЗСУ у реальному часі\n` +
-            `• Відкриті спостереження військової авіації (ADS-B), термоточки FIRMS та лінія фронту\n\n` +
+            `• Офіційні сигнали повітряної тривоги та ракетної небезпеки (alerts.in.ua · ДСНС / ОВА)\n` +
+            `• Підтверджені зведення ПС ЗСУ у реальному часі без вигаданих координат\n` +
+            `• Спостереження авіації (ADS-B), термоточки FIRMS та лінія фронту\n\n` +
             footerNote,
           {
             parse_mode: "Markdown",
@@ -217,6 +218,8 @@ export class EyeRadarBotManager {
             },
             category: "main_menu",
             dedupKey: "main_menu",
+            ttlMs: THIRTY_MINUTES_MS,
+            holdUntilClear: false,
             forceNewMessage: true
           }
         );
@@ -249,11 +252,11 @@ export class EyeRadarBotManager {
       const briefingMsg = await ctx.reply(summary, {
         parse_mode: "Markdown",
         reply_markup: {
-          inline_keyboard: [[getRadarButton("🛰️ Відкрити 3D Радар")]]
+          inline_keyboard: [[getRadarButton("🛰️ Відкрити Радар")]]
         }
       });
       if (briefingMsg?.message_id) {
-        this.scheduleMessageDeletion(ctx.chat.id, briefingMsg.message_id, SIX_HOURS_MS);
+        this.scheduleMessageDeletion(ctx.chat.id, briefingMsg.message_id, THIRTY_MINUTES_MS);
       }
     };
 
@@ -547,6 +550,20 @@ export class EyeRadarBotManager {
       });
     });
 
+    bot.on("pre_checkout_query", async (ctx: any) => {
+      if (ctx.preCheckoutQuery) {
+        await handlePreCheckoutQuery(ctx.preCheckoutQuery);
+      }
+    });
+
+    bot.on("successful_payment", async (ctx: any) => {
+      const chatId = ctx.chat?.id;
+      const payment = ctx.message?.successful_payment;
+      if (chatId && payment) {
+        await handleSuccessfulPayment(chatId, payment);
+      }
+    });
+
     bot.command("report", async (ctx) => {
       if (!isUserVerifiedInUkraine(ctx.chat.id)) {
         await sendVerificationRequiredPrompt(ctx.chat.id);
@@ -690,32 +707,65 @@ export class EyeRadarBotManager {
     const alertMeta = this.alertsSource ? this.alertsSource.getMetadata(now) : null;
     const isAlertFeedFresh = alertMeta?.status === "fresh";
     const activeOblastNames = this.alertsSource ? this.alertsSource.getActiveAlertOblastNames() : [];
+    const missileOblastNames = this.alertsSource ? this.alertsSource.getMissileThreatOblasts() : [];
 
     for (const pref of preferences) {
       if (!pref.enabled || !isControlledUkraineLocation(pref.lat, pref.lon)) continue;
 
       const nearest = findNearestOblast(pref.lat, pref.lon);
       const userOblastKey = nearest.oblast.toLowerCase();
-      const isOblastAlarmed = activeOblastNames.some((o) => {
-        const lower = o.toLowerCase();
-        return (
-          lower.includes(userOblastKey) ||
-          userOblastKey.includes(lower.replace("область", "").trim())
-        );
-      });
+      const matchesOblast = (list: string[]): boolean =>
+        list.some((o) => {
+          const lower = o.toLowerCase();
+          return (
+            lower.includes(userOblastKey) ||
+            userOblastKey.includes(lower.replace("область", "").trim())
+          );
+        });
+      const isOblastAlarmed = matchesOblast(activeOblastNames);
+      const isOblastMissile = matchesOblast(missileOblastNames);
+      const targetAlertLevel: "none" | "air_raid" | "missile" = isOblastMissile
+        ? "missile"
+        : isOblastAlarmed
+        ? "air_raid"
+        : "none";
 
-      // 1. Regional Air Raid Alarm state change (Start / All-Clear)
+      // 1. Regional Air Raid & Missile Danger transitions (Start / Escalation / All-Clear)
       // Strictly evaluate transitions ONLY when official alert source is fresh (outage != all-clear!)
       if (isAlertFeedFresh) {
-        if (pref.lastAlertState === undefined) {
+        const prevLevel: "none" | "air_raid" | "missile" =
+          pref.lastAlertLevel ?? (pref.lastAlertState ? "air_raid" : pref.lastAlertState === false ? "none" : "none");
+        if (pref.lastAlertState === undefined && pref.lastAlertLevel === undefined) {
           pref.lastAlertState = isOblastAlarmed;
+          pref.lastAlertLevel = targetAlertLevel;
           this.storage.savePreference(pref);
-        } else if (isOblastAlarmed !== pref.lastAlertState) {
+        } else if (isOblastAlarmed !== pref.lastAlertState || targetAlertLevel !== prevLevel) {
           pref.lastAlertState = isOblastAlarmed;
+          pref.lastAlertLevel = targetAlertLevel;
           this.storage.savePreference(pref);
 
           try {
-            if (isOblastAlarmed) {
+            if (targetAlertLevel === "missile") {
+              const hasConfirmedMissileTrack = tracks.some(
+                (tr) =>
+                  tr.type === "munition" &&
+                  Math.hypot((tr.lat - pref.lat) * 111.1, (tr.lon - pref.lon) * 73) <= Math.max(85, pref.radiusKm)
+              );
+              await sendBotMessage(
+                pref.chatId,
+                `🚀 *РАКЕТНА НЕБЕЗПЕКА!*\n\n` +
+                  `📍 Сектор: *${pref.cityName || nearest.nameUk}* (${nearest.oblast} область)\n` +
+                  (hasConfirmedMissileTrack
+                    ? `🔴 У вашому секторі зафіксовано ракетну загрозу з високою швидкістю підльоту.`
+                    : `⚠️ Оголошено ракетну небезпеку. *Координати ракети наразі не підтверджено* — негайно прямуйте в капітальне укриття!`),
+                {
+                  parse_mode: "Markdown",
+                  category: "active_warning",
+                  dedupKey: `oblast_alert:${userOblastKey}`,
+                  holdUntilClear: true
+                }
+              );
+            } else if (targetAlertLevel === "air_raid") {
               // Active civil warning: preserved until official all-clear, updated in-place on repeats
               await sendBotMessage(
                 pref.chatId,
@@ -737,7 +787,7 @@ export class EyeRadarBotManager {
                 pref.chatId,
                 `🟢 *ВІДБІЙ ПОВІТРЯНОЇ ТРИВОГИ*\n\n` +
                   `📍 Сектор: *${pref.cityName || nearest.nameUk}* (${nearest.oblast} область)\n` +
-                  `🛡️ Офіційний сигнал тривоги скасовано. Пов'язані попередження буде автоматично видалено через 30 хвилин.`,
+                  `🛡️ Офіційний сигнал тривоги скасовано. Попередження буде автоматично видалено через 30 хвилин.`,
                 {
                   parse_mode: "Markdown",
                   ttlMs: THIRTY_MINUTES_MS,
@@ -837,7 +887,7 @@ export class EyeRadarBotManager {
         try {
           await this.bot.telegram.setWebhook(targetWebhookUrl, {
             drop_pending_updates: false,
-            allowed_updates: ["message", "callback_query"]
+            allowed_updates: ["message", "callback_query", "pre_checkout_query"]
           });
           if (this.webAppUrl.startsWith("https://")) {
             await this.bot.telegram.setChatMenuButton({

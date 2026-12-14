@@ -3137,13 +3137,28 @@ export const MapView = memo(({
 
             const resolveSubtypeColor = (t: string, m?: string): string => {
               const ms = String(m || "");
-              if (t === "munition" && /баліст|іскандер|кинджал|циркон|ballistic|iskander|kinzhal|zircon/i.test(ms)) return "#ff3b1f";
+              if (t === "munition" && /кинджал|циркон|аеробаліст|kinzhal|zircon|aeroballistic|х-47/i.test(ms)) return "#ff1e56";
+              if (t === "munition" && /баліст|іскандер|ballistic|iskander|kn-23/i.test(ms)) return "#ff3b1f";
               if (t === "uav" && /розвід|recon|orlan|zala|supercam|орлан|суперкам/i.test(ms)) return "#f59e0b";
               if (t === "uav" && /реактив|jet|238|герань-3/i.test(ms)) return "#f43f5e";
               return TARGET_COLORS[t] ?? "#7dd3fc";
             };
             const color = resolveSubtypeColor(type, packetModel);
             const speedKmh = Math.round(speed * 3.6);
+            const perimLabel =
+              type === "munition"
+                ? "РАКЕТА"
+                : type === "uav"
+                ? "БПЛА"
+                : type === "bomb"
+                ? "КАБ"
+                : type === "fpv"
+                ? "FPV"
+                : type === "aircraft"
+                ? "АВІА"
+                : type === "helicopter"
+                ? "ГЕЛІК"
+                : "НЕВІД.";
 
             perimeterItems.push({
               id,
@@ -3153,7 +3168,7 @@ export const MapView = memo(({
               angleRad,
               color,
               distKm,
-              shortName: type.toUpperCase(),
+              shortName: perimLabel,
               speedKmh,
               lat: curLat,
               lon: curLon,
@@ -3170,7 +3185,9 @@ export const MapView = memo(({
           const isSelected = Boolean(currentSelected && currentSelected[0] === id);
           const color = isCivil
             ? "#94a3b8"
-            : type === "munition" && /баліст|іскандер|кинджал|циркон|ballistic|iskander|kinzhal|zircon/i.test(String(packetModel || ""))
+            : type === "munition" && /кинджал|циркон|аеробаліст|kinzhal|zircon|aeroballistic|х-47/i.test(String(packetModel || ""))
+            ? "#ff1e56"
+            : type === "munition" && /баліст|іскандер|ballistic|iskander|kn-23/i.test(String(packetModel || ""))
             ? "#ff3b1f"
             : type === "uav" && /розвід|recon|orlan|zala|supercam|орлан|суперкам/i.test(String(packetModel || ""))
             ? "#f59e0b"
@@ -3219,7 +3236,7 @@ export const MapView = memo(({
 
           const isUnverified = type === "unknown";
           const shortName = isUnverified
-            ? "UNKNOWN"
+            ? "НЕВІДОМА ЦІЛЬ"
             : cleanModel || (
               type === "uav"
               ? "БПЛА"
@@ -3233,7 +3250,7 @@ export const MapView = memo(({
               ? "Гелікоптер"
               : type === "aircraft"
               ? (id.startsWith("adsb-") ? id.slice(5).toUpperCase() : (isCivil ? "Борт" : "Літак"))
-              : "UNKNOWN"
+              : "НЕВІДОМА ЦІЛЬ"
             );
 
           const rItem: RenderItem = {
@@ -3361,6 +3378,7 @@ export const MapView = memo(({
                   model: cItem.packetModel,
                   speedKmh: cItem.speedKmh,
                   isLowTier,
+                  zoom,
                   confidence: cItem.confidence,
                   timeMs: now
                 });
@@ -3397,6 +3415,7 @@ export const MapView = memo(({
                 model: cItem.packetModel,
                 speedKmh: cItem.speedKmh,
                 isLowTier,
+                zoom,
                 confidence: cItem.confidence,
                 timeMs: now
               });
@@ -3489,6 +3508,7 @@ export const MapView = memo(({
               model: item.packetModel,
               speedKmh: item.speedKmh,
               isLowTier: isLowTier || isCameraActive,
+              zoom,
               confidence: item.confidence,
               timeMs: now,
               hasDirection: itemHasDirection,
@@ -3543,6 +3563,7 @@ export const MapView = memo(({
               model: item.packetModel,
               speedKmh: item.speedKmh,
               isLowTier: isLowTier || isCameraActive,
+              zoom,
               confidence: item.confidence,
               timeMs: now,
               hasDirection: itemHasDirection2,

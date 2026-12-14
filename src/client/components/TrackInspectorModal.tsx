@@ -77,7 +77,7 @@ export const TrackInspectorModal = ({ targetId, onClose }: TrackInspectorModalPr
       try {
         const res = await fetch(`/api/tracks/${encodeURIComponent(targetId)}/diagnostic`);
         if (!res.ok) {
-          throw new Error(`Track diagnostic unavailable (${res.status})`);
+          throw new Error(`Діагностика треку недоступна (HTTP ${res.status})`);
         }
         const json = (await res.json()) as TrackDiagnosticData;
         if (active) {
@@ -121,7 +121,13 @@ export const TrackInspectorModal = ({ targetId, onClose }: TrackInspectorModalPr
                   borderColor: data?.lifecycle === "CONFIRMED" ? "#10b981" : "#f59e0b"
                 }}
               >
-                {data?.lifecycle ?? "TRACKING"}
+                {data?.lifecycle === "CONFIRMED"
+                  ? "ПІДТВЕРДЖЕНО"
+                  : data?.lifecycle === "COASTING"
+                  ? "ІНЕРЦІЙНИЙ ХІД"
+                  : data?.lifecycle === "STALE"
+                  ? "ЗАСТАРІЛИЙ"
+                  : "СУПРОВІД"}
               </span>
             </div>
             <h3 className="target-model-title">{data?.classification.model ?? targetId}</h3>
@@ -140,7 +146,7 @@ export const TrackInspectorModal = ({ targetId, onClose }: TrackInspectorModalPr
             {/* Kinematic Measurement vs Estimation */}
             <div style={{ background: "rgba(15, 23, 42, 0.7)", border: "1px solid rgba(56, 189, 248, 0.2)", borderRadius: "8px", padding: "12px" }}>
               <div style={{ fontSize: "11px", fontWeight: 800, color: "#38bdf8", marginBottom: "8px", textTransform: "uppercase" }}>
-                📐 Вимірювання (Measured) проти Оцінки (Estimated)
+                📐 Виміряні дані (Сенсор) та Оцінка фільтра
               </div>
               <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "8px", fontSize: "11px" }}>
                 <div>
@@ -176,7 +182,7 @@ export const TrackInspectorModal = ({ targetId, onClose }: TrackInspectorModalPr
             {/* IMM Filter Mode Probabilities */}
             <div style={{ background: "rgba(15, 23, 42, 0.7)", border: "1px solid rgba(56, 189, 248, 0.2)", borderRadius: "8px", padding: "12px" }}>
               <div style={{ fontSize: "11px", fontWeight: 800, color: "#38bdf8", marginBottom: "8px", textTransform: "uppercase" }}>
-                🔄 IMM-Фільтр кінематики (Active: {data.filter.immActiveModel})
+                🔄 IMM-Фільтр кінематики (Активна модель: {data.filter.immActiveModel})
               </div>
               <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
                 <div>

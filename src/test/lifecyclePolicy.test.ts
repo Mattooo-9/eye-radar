@@ -13,9 +13,13 @@ import { LifecycleCleanupService, RETENTION_POLICY } from "../server/core/lifecy
 
 describe("Unified Information Lifecycle & Self-Cleaning Policy", () => {
   it("enforces centralized retention constants across bot, map, and database", () => {
-    expect(SIX_HOURS_MS).toBe(6 * 60 * 60 * 1000);
     expect(THIRTY_MINUTES_MS).toBe(30 * 60 * 1000);
-    expect(EPHEMERAL_TTL_MS).toBe(15 * 60 * 1000);
+    expect(SIX_HOURS_MS).toBe(30 * 60 * 1000);
+    expect(EPHEMERAL_TTL_MS).toBe(30 * 60 * 1000);
+    expect(RETENTION_POLICY.BOT_STANDARD_NOTIFICATION_TTL_MS).toBe(30 * 60 * 1000);
+    expect(RETENTION_POLICY.BOT_MAIN_MENU_TTL_MS).toBe(30 * 60 * 1000);
+    expect(RETENTION_POLICY.BOT_POST_ALL_CLEAR_TTL_MS).toBe(30 * 60 * 1000);
+    expect(RETENTION_POLICY.BOT_EPHEMERAL_REPLY_TTL_MS).toBe(30 * 60 * 1000);
     expect(RETENTION_POLICY.DB_TEMP_RECORDS_RETENTION_MS).toBe(24 * 60 * 60 * 1000);
     expect(RETENTION_POLICY.DB_DIAGNOSTIC_LOGS_RETENTION_MS).toBe(7 * 24 * 60 * 60 * 1000);
     expect(RETENTION_POLICY.DB_OFFICIAL_ALERT_HISTORY_RETENTION_MS).toBe(30 * 24 * 60 * 60 * 1000);
@@ -70,7 +74,7 @@ describe("Unified Information Lifecycle & Self-Cleaning Policy", () => {
     if (existsSync(testPath)) unlinkSync(testPath);
   });
 
-  it("preserves permanent main_menu messages across periodic sweeps and chat purges", async () => {
+  it("keeps active main_menu briefly and auto-deletes it after 30 minutes", async () => {
     const testPath = resolve(process.cwd(), "data", `test_lc_menu_${Date.now()}.json`);
     const service = new MessageDeletionService(testPath);
     const chatId = 505002;
@@ -87,7 +91,7 @@ describe("Unified Information Lifecycle & Self-Cleaning Policy", () => {
     await service.scheduleDeletion(
       chatId,
       ephemeralMsgId,
-      { category: "ephemeral", ttlMs: EPHEMERAL_TTL_MS },
+      { category: "ephemeral", ttlMs: 15 * 60 * 1000 },
       t0
     );
 
@@ -98,14 +102,19 @@ describe("Unified Information Lifecycle & Self-Cleaning Policy", () => {
       }
     };
 
-    // After 20 minutes: ephemeral reply is deleted, permanent main menu stays
+    // After 20 minutes: shorter ephemeral reply is deleted, active main_menu still remains until 30m
     await service.processPendingDeletions(mockTg, t0 + 20 * 60 * 1000);
     expect(deletedIds).toEqual([ephemeralMsgId]);
     expect(await service.findPendingByDedupKey(chatId, "main_menu")).toBe(menuMsgId);
 
-    // User runs /clean: main_menu is still preserved
+    // Explicit non-forced /clean keeps active main_menu while within its 30m window
     await service.purgeChatMessages(chatId, mockTg, false);
     expect(await service.findPendingByDedupKey(chatId, "main_menu")).toBe(menuMsgId);
+
+    // After 31 minutes (> 30m TTL): main_menu auto-deletes cleanly
+    await service.processPendingDeletions(mockTg, t0 + 31 * 60 * 1000);
+    expect(deletedIds).toEqual([ephemeralMsgId, menuMsgId]);
+    expect(await service.findPendingByDedupKey(chatId, "main_menu")).toBeNull();
 
     if (existsSync(testPath)) unlinkSync(testPath);
   });

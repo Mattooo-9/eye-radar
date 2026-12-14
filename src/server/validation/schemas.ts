@@ -48,6 +48,12 @@ export const AlertSubscribeSchema = z.object({
   radiusKm: z.number().finite().min(5).max(150).optional().default(30)
 });
 
+/** POST /api/payments/stars/invoice — voluntary Telegram Stars support invoice */
+export const StarsInvoiceRequestSchema = z.object({
+  amountStars: z.coerce.number().int().min(1).max(2500),
+  userId: PositiveChatIdSchema.optional()
+});
+
 /** POST /api/ingest/osint — authenticated OSINT text or batch observation ingest */
 const RawObservationSchema = z.object({
   id: z.string().trim().min(1).max(120),

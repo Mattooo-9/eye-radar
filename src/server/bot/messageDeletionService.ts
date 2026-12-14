@@ -32,8 +32,9 @@ export interface ScheduleDeletionOptions {
   holdUntilClear?: boolean;
 }
 
-export const SIX_HOURS_MS = RETENTION_POLICY.BOT_STANDARD_NOTIFICATION_TTL_MS;
 export const THIRTY_MINUTES_MS = RETENTION_POLICY.BOT_POST_ALL_CLEAR_TTL_MS;
+export const DEFAULT_BOT_TTL_MS = RETENTION_POLICY.BOT_STANDARD_NOTIFICATION_TTL_MS;
+export const SIX_HOURS_MS = DEFAULT_BOT_TTL_MS;
 export const EPHEMERAL_TTL_MS = RETENTION_POLICY.BOT_EPHEMERAL_REPLY_TTL_MS;
 export const TEST_TTL_MS = RETENTION_POLICY.BOT_TEST_TTL_MS;
 
@@ -223,10 +224,11 @@ export class MessageDeletionService {
         ? RETENTION_POLICY.BOT_ACTIVE_WARNING_SAFETY_TTL_MS
         : category === "ephemeral"
         ? EPHEMERAL_TTL_MS
-        : SIX_HOURS_MS;
+        : category === "main_menu"
+        ? RETENTION_POLICY.BOT_MAIN_MENU_TTL_MS
+        : DEFAULT_BOT_TTL_MS;
     const ttlMs = opts.ttlMs ?? defaultTtl;
-    // Permanent main_menu messages use far-future sentinel unless explicitly superseded
-    const deleteAt = category === "main_menu" ? now + 365 * 24 * 60 * 60 * 1000 : now + ttlMs;
+    const deleteAt = now + ttlMs;
     const key = `${chatId}:${messageId}`;
 
     const job: DeletionJob = {
@@ -397,7 +399,6 @@ export class MessageDeletionService {
                     category, dedup_key as "dedupKey", hold_until_clear as "holdUntilClear"
              FROM bot_message_deletion_queue
              WHERE status = 'pending'
-               AND COALESCE(category, 'standard') <> 'main_menu'
                AND (
                  (COALESCE(hold_until_clear, false) = false AND delete_at <= $1)
                  OR created_at <= $2
@@ -428,7 +429,6 @@ export class MessageDeletionService {
       if (jobsToProcess.length === 0) {
         for (const job of this.localQueue.values()) {
           if (job.status !== "pending") continue;
-          if (job.category === "main_menu") continue;
           const isHeld = Boolean(job.holdUntilClear) && job.createdAt > safetyCutoff;
           if (!isHeld && job.deleteAt <= now) {
             jobsToProcess.push(job);
@@ -682,8 +682,8 @@ export interface SendBotMessageOptions {
  * Universal Telegram bot message dispatcher with centralized lifecycle policy:
  * - If `dedupKey` matches an active pending message in `chatId`, edits the existing message
  *   in-place (`editMessageText`) instead of creating duplicate notification spam.
- * - Schedules lifecycle retention according to `category` (`standard` 6h, `active_warning` held
- *   until official all-clear + 30m post-clear, `ephemeral` 15m, `main_menu` permanent).
+ * - Schedules lifecycle retention according to `RETENTION_POLICY` (`standard` 30m,
+ *   `active_warning` held until official all-clear + 30m post-clear, `ephemeral` 30m, `main_menu` 30m).
  */
 export async function sendBotMessage(
   chatId: number | string,

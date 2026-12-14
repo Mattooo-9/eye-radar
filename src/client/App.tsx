@@ -17,6 +17,7 @@ import { ImpactCard } from "./components/ImpactCard";
 import { TargetCard } from "./components/TargetCard";
 import { LocationCard } from "./components/LocationCard";
 import { LiveThreatDrawer } from "./components/LiveThreatDrawer";
+import { TacticalIcon } from "./components/TacticalIcon";
 import { type ImpactEvent, type TrackPacket, useWsRadar } from "./hooks/useWsRadar";
 import { haversineMeters } from "./lib/geo";
 import { soundEngine } from "./lib/sound";
@@ -34,6 +35,9 @@ const CitizenReportModal = lazy(() =>
 );
 const LocationSetupModal = lazy(() =>
   import("./components/LocationSetupModal").then((m) => ({ default: m.LocationSetupModal }))
+);
+const SupportDeveloperModal = lazy(() =>
+  import("./components/SupportDeveloperModal").then((m) => ({ default: m.SupportDeveloperModal }))
 );
 import { isControlledUkraineLocationClient } from "./lib/ukraineBorders";
 import { detectHardwareTier } from "./lib/hardwareBenchmark.js";
@@ -192,6 +196,7 @@ export const App = () => {
   const [followedTargetId, setFollowedTargetId] = useState<string | null>(null);
   const [alertsModalOpen, setAlertsModalOpen] = useState(false);
   const [reportOpen, setReportOpen] = useState(false);
+  const [supportOpen, setSupportOpen] = useState(false);
   const [timelineOffsetSec, setTimelineOffsetSec] = useState<number>(0);
   const [replayPackets, setReplayPackets] = useState<TrackPacket[]>([]);
   const [replayStatusText, setReplayStatusText] = useState<string | null>(null);
@@ -361,7 +366,15 @@ export const App = () => {
           stale?: boolean;
           lastConfirmedAt?: number | null;
           updatedAt?: number;
-          alerts?: Array<{ active: boolean; name: string; startedAt?: number; changedAt?: string }>;
+          alerts?: Array<{
+            active: boolean;
+            name: string;
+            startedAt?: number;
+            changedAt?: string;
+            alertLevel?: "red" | "yellow";
+            threatKind?: "missile" | "drone" | "artillery" | "air_raid";
+          }>;
+          missileThreatOblasts?: string[];
           history?: ClientAlertHistoryItem[];
         };
         if (unmounted) return;
@@ -375,12 +388,19 @@ export const App = () => {
             : null;
         const activeItems = Array.isArray(data.alerts) ? data.alerts.filter((a) => a.active) : [];
         const serverAlerts = activeItems.map((a) => a.name);
+        const missileOblasts = Array.isArray(data.missileThreatOblasts)
+          ? data.missileThreatOblasts
+          : activeItems
+              .filter((a) => a.alertLevel === "red" || a.threatKind === "missile")
+              .map((a) => a.name);
         const alertDetails: Record<string, ClientAlertDetail> = {};
         for (const item of activeItems) {
           alertDetails[item.name] = {
             name: item.name,
             startedAt: item.startedAt,
-            changedAt: item.changedAt
+            changedAt: item.changedAt,
+            alertLevel: item.alertLevel,
+            threatKind: item.threatKind
           };
         }
         const serverHistory = Array.isArray(data.history) ? data.history.slice(0, 20) : undefined;
@@ -404,6 +424,7 @@ export const App = () => {
           }
           const next: ClientAlertState = {
             activeAlerts: serverAlerts,
+            missileThreatOblasts: missileOblasts,
             alertDetails,
             history: serverHistory ?? prev.history,
             status: serverStatus,
@@ -716,6 +737,7 @@ export const App = () => {
         threatCount={threatCount}
         totalTracksCount={filteredPackets.length}
         activeAlertsCount={activeAlerts.length}
+        missileThreatCount={alertState.missileThreatOblasts?.length ?? 0}
         alertStatus={alertState.status}
         alertsUpdatedAt={alertState.lastConfirmedAt}
         uncertaintyCount={uncertaintyEvents.length}
@@ -828,6 +850,7 @@ export const App = () => {
         packets={displayedPackets}
         location={location}
         activeAlerts={activeAlerts}
+        missileThreatOblasts={alertState.missileThreatOblasts ?? []}
         selectedTargetId={selectedTarget?.[0] ?? null}
         onSelectTarget={(packet) => {
           setSelectedTarget(packet);
@@ -910,6 +933,7 @@ export const App = () => {
             }}
             onOpenBriefing={() => setBriefingOpen(true)}
             onOpenReport={() => setReportOpen(true)}
+            onOpenSupport={() => setSupportOpen(true)}
             activeAlerts={activeAlerts}
             alertStatus={alertState.status}
             alertsUpdatedAt={alertState.lastConfirmedAt}
@@ -1051,20 +1075,31 @@ export const App = () => {
                     .map((regionName) => {
                       const detail = alertState.alertDetails?.[regionName];
                       const durationLabel = formatAlertDuration(detail?.startedAt);
+                      const isMissileDanger =
+                        detail?.alertLevel === "red" ||
+                        detail?.threatKind === "missile" ||
+                        Boolean(alertState.missileThreatOblasts?.includes(regionName));
                       return (
                         <button
                           key={regionName}
                           type="button"
-                          className={`alert-region-chip ${alertState.status !== "fresh" ? "stale-chip" : ""}`}
+                          className={`alert-region-chip ${alertState.status !== "fresh" ? "stale-chip" : ""} ${isMissileDanger ? "missile-chip" : ""}`}
                           onClick={() => {
                             handleSelectOblastFromAlert(regionName);
                             setAlertsModalOpen(false);
                           }}
                         >
-                          <span className="alert-beacon-dot" />
+                          <TacticalIcon
+                            iconKey={isMissileDanger ? "warning_missile_unconfirmed" : "warning_air_raid"}
+                            size={16}
+                            title={isMissileDanger ? "Ракетна небезпека" : "Повітряна тривога"}
+                          />
                           <span className="alert-region-chip-body">
                             <span className="alert-region-text">{regionName}</span>
-                            {durationLabel && <span className="alert-region-duration">{durationLabel}</span>}
+                            <span className="alert-region-duration">
+                              {isMissileDanger ? "Ракетна небезпека" : "Повітряна тривога"}
+                              {durationLabel ? ` · ${durationLabel}` : ""}
+                            </span>
                           </span>
                         </button>
                       );
@@ -1147,6 +1182,15 @@ export const App = () => {
               setLocationSetupOpen(false);
             }}
             isFirstLaunch={!isConfirmed}
+          />
+        </Suspense>
+      )}
+      {supportOpen && (
+        <Suspense fallback={null}>
+          <SupportDeveloperModal
+            isOpen={supportOpen}
+            onClose={() => setSupportOpen(false)}
+            userId={userId}
           />
         </Suspense>
       )}

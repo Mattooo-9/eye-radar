@@ -5,8 +5,13 @@ import {
   messageDeletionService,
   sendBotMessage,
   SIX_HOURS_MS,
+  THIRTY_MINUTES_MS,
   TEST_TTL_MS
 } from "../../src/server/bot/messageDeletionService.js";
+import {
+  handlePreCheckoutQuery,
+  handleSuccessfulPayment
+} from "../../src/server/bot/starsPaymentService.js";
 import { getPool, query } from "../../src/server/db/pool.js";
 import {
   findCityInText,
@@ -135,7 +140,7 @@ async function sendFullAccessLaunchMessage(chatId: number, token: string, webApp
     `• Офіційні сигнали тривог ДСНС / ОВА та хвилі руху по районах у реальному часі\n` +
     `• Класифіковані спостереження військової авіації ADS-B (AWACS, ISR, танкери, транспорт)\n` +
     `• Жива лінія фронту DeepStateMap, супутникові термоточки NASA FIRMS та автоочищення повідомлень\n\n` +
-    `_🔓 Доступ для території України активний. Натисніть кнопку нижче, щоб відкрити карту._`;
+    `_🔓 Доступ для території України активний. Натисніть кнопку нижче або «📡 Радар» у меню (повідомлення видаляються автоматично через 30 хв)._`;
 
   const primaryBtn = {
     text: "🛰️ ВІДКРИТИ EYE RADAR",
@@ -230,13 +235,20 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
 
       console.log(`[Telegram Webhook] Processing update ${updateId}`);
 
+      // 0. Handle Telegram Stars pre_checkout_query immediately (< 10s requirement)
+      if (update.pre_checkout_query) {
+        await handlePreCheckoutQuery(update.pre_checkout_query);
+      }
+
       // 1. Handle incoming Messages
       if (update.message) {
         const msg = update.message;
         const chatId = msg.chat?.id;
         const text = (msg.text || "").trim();
 
-        if (chatId) {
+        if (chatId && msg.successful_payment) {
+          await handleSuccessfulPayment(chatId, msg.successful_payment);
+        } else if (chatId) {
           // 1a. Location verification via Telegram GPS message
           if (msg.location) {
             const loc = msg.location;
@@ -362,7 +374,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
                     `🟢 Живих сканерів: *${h.summary?.liveSources ?? 0}* · Стан: *${h.summary?.overallHealth ?? "UNKNOWN"}*\n` +
                     `🐘 Neon PostgreSQL: *${h.database?.ok ? `OK (${h.database.latencyMs} мс)` : "OFFLINE"}*\n` +
                     `💾 Пам'ять ядра: *${h.watchdog?.memoryMb ?? "?"} MB*\n` +
-                    `🗑️ Автовидалення повідомлень: *активне (15 хв / 6 год / /clean)*\n\n` +
+                    `🗑️ Автовидалення: *30 хв · тривоги: 30 хв після відбою*\n\n` +
                     `*Підключені сканери:*\n` +
                     (lines.join("\n") || "• немає даних");
                 }
@@ -509,7 +521,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
                   `⚙️ *Статус Eye Radar*\n` +
                   `📡 Цілей/секторів: *${h.tracks ?? 0}*\n` +
                   `🟢 Живих сканерів: *${h.summary?.liveSources ?? 0}* (${h.summary?.overallHealth ?? "OK"})\n` +
-                  `🗑️ Автовидалення: *активне (15 хв / 6 год / 🧹 Очистити чат)*`;
+                  `🗑️ Автовидалення: *30 хв · тривоги: 30 хв після відбою*`;
               }
             } catch {}
             await sendBotMessage(chatId, statusText, {

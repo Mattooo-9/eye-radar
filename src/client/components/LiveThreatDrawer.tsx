@@ -9,6 +9,8 @@ import {
   getPacketEpistemicState,
   type EpistemicState
 } from "../lib/uiTruthfulnessGuard";
+import { TacticalIcon } from "./TacticalIcon";
+import { getTacticalIconMeta, resolveTargetIconKey } from "../lib/tacticalSvgIcons";
 
 interface LiveThreatDrawerProps {
   packets: TrackPacket[];
@@ -17,6 +19,7 @@ interface LiveThreatDrawerProps {
   onSelectTarget: (packet: TrackPacket) => void;
   onFitAll: () => void;
   activeAlerts?: string[];
+  missileThreatOblasts?: string[];
 }
 
 const TYPE_PRIORITY: Record<string, number> = {
@@ -36,7 +39,7 @@ const TYPE_BADGE: Record<string, { label: string; cls: string }> = {
   fpv: { label: "FPV", cls: "type-fpv" },
   aircraft: { label: "ADS-B", cls: "type-aircraft" },
   helicopter: { label: "ГЕЛІК", cls: "type-helo" },
-  unknown: { label: "ТРИВОГА", cls: "type-unknown" }
+  unknown: { label: "НЕВІД.", cls: "type-unknown" }
 };
 
 function compassArrow(heading: number): string {
@@ -56,7 +59,8 @@ export const LiveThreatDrawer: React.FC<LiveThreatDrawerProps> = ({
   selectedTargetId,
   onSelectTarget,
   onFitAll,
-  activeAlerts = []
+  activeAlerts = [],
+  missileThreatOblasts = []
 }) => {
   const [expanded, setExpanded] = useState(false);
 
@@ -130,13 +134,11 @@ export const LiveThreatDrawer: React.FC<LiveThreatDrawerProps> = ({
 
   const renderRow = (item: (typeof enriched)[number]) => {
     const baseBadge = TYPE_BADGE[item.type] ?? TYPE_BADGE.unknown;
+    const iconKey = resolveTargetIconKey(item.type, item.model);
+    const iconMeta = getTacticalIconMeta(iconKey);
     const badge =
-      item.type === "munition" && /баліст|іскандер|кинджал|циркон|ballistic/i.test(item.model)
-        ? { label: "БАЛІСТ.", cls: "type-munition" }
-        : item.type === "uav" && /реактив|jet|238|герань-3/i.test(item.model)
-        ? { label: "РЕАКТ.", cls: "type-uav" }
-        : item.type === "uav" && /розвід|recon|orlan|zala|supercam/i.test(item.model)
-        ? { label: "РОЗВІД.", cls: "type-bomb" }
+      iconKey === "missile_aeroballistic" || iconKey === "missile_ballistic" || iconKey === "missile_cruise" || iconKey === "uav_jet" || iconKey === "uav_recon"
+        ? { label: iconMeta.shortBadgeUk, cls: iconKey === "uav_recon" ? "type-bomb" : iconKey.startsWith("missile") ? "type-munition" : "type-uav" }
         : baseBadge;
     const isSelected = selectedTargetId === item.id;
     return (
@@ -150,6 +152,7 @@ export const LiveThreatDrawer: React.FC<LiveThreatDrawerProps> = ({
         }}
       >
         <div className="threat-row-top">
+          <TacticalIcon iconKey={iconKey} size={18} title={iconMeta.labelUk} />
           <span className={`threat-type-pill ${badge.cls}`}>{badge.label}</span>
           <span className="threat-row-model">{item.model}</span>
           <span className="threat-row-speed">
@@ -204,7 +207,17 @@ export const LiveThreatDrawer: React.FC<LiveThreatDrawerProps> = ({
             </div>
           </div>
 
-          {enriched.length === 0 ? (
+          {missileThreatOblasts.length > 0 && confirmedOsintItems.every((i) => i.type !== "munition") && (
+            <div className="missile-unconfirmed-card">
+              <TacticalIcon iconKey="warning_missile_unconfirmed" size={20} />
+              <div className="missile-unconfirmed-text">
+                <strong>Ракетна небезпека (координати не підтверджено)</strong>
+                <span>{missileThreatOblasts.slice(0, 4).join(", ")}</span>
+              </div>
+            </div>
+          )}
+
+          {enriched.length === 0 && missileThreatOblasts.length === 0 ? (
             <div className="live-threat-empty">
               Активних повідомлень ППО та військових бортів зараз немає. Система продовжує моніторинг у реальному часі.
             </div>

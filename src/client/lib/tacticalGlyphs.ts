@@ -12,6 +12,7 @@ export interface GlyphRenderOptions {
   model?: string;
   speedKmh?: number;
   isLowTier?: boolean;
+  zoom?: number;
   confidence?: number;
   timeMs?: number;
   hasDirection?: boolean;
@@ -22,6 +23,7 @@ type GlyphVariant =
   | "shahed_prop"
   | "uav_jet"
   | "uav_recon"
+  | "missile_aeroballistic"
   | "missile_ballistic"
   | "missile_cruise"
   | "kab_bomb"
@@ -37,14 +39,17 @@ interface CachedSprite {
 }
 
 const SPRITE_CACHE = new Map<string, CachedSprite>();
-const MAX_SPRITE_CACHE = 72;
+const MAX_SPRITE_CACHE = 96;
 
 function resolveGlyphVariant(type: string, model: string): GlyphVariant {
   if (type === "aircraft") {
     return /E-3|E-7|SENTRY|AWACS|ДРЛВ/i.test(model) ? "aircraft_awacs" : "aircraft_fighter";
   }
   if (type === "munition") {
-    return /баліст|іскандер|кинджал|циркон|ballistic|iskander|kinzhal|zircon/i.test(model)
+    if (/кинджал|циркон|аеробаліст|kinzhal|zircon|aeroballistic|х-47/i.test(model)) {
+      return "missile_aeroballistic";
+    }
+    return /баліст|іскандер|ballistic|iskander|kn-23/i.test(model)
       ? "missile_ballistic"
       : "missile_cruise";
   }
@@ -63,7 +68,8 @@ function drawStaticAirframe(
   s: number,
   color: string,
   isSelected: boolean,
-  isLowTier: boolean
+  isLowTier: boolean,
+  isDetailed = false
 ): void {
   if (!isLowTier) {
     ctx.shadowColor = "rgba(0, 0, 0, 0.90)";
@@ -137,6 +143,57 @@ function drawStaticAirframe(
       ctx.beginPath();
       ctx.moveTo(-s * 0.25, s * 0.16);
       ctx.lineTo(s * 0.25, s * 0.16);
+      ctx.stroke();
+    }
+    return;
+  }
+
+  if (variant === "missile_aeroballistic") {
+    // Aeroballistic / Hypersonic missile (Кинджал / Циркон / Х-47М2):
+    // Razor-sleek crimson-magenta hypersonic lifting-body dart with double-swept tail fins
+    const grad = ctx.createLinearGradient(0, -s * 1.16, 0, s * 0.92);
+    grad.addColorStop(0, "#fff1f2");
+    grad.addColorStop(0.22, "#ff1e56");
+    grad.addColorStop(0.75, "#be123c");
+    grad.addColorStop(1, "#4c0519");
+    ctx.fillStyle = isLowTier ? "#ff1e56" : grad;
+    ctx.strokeStyle = isSelected ? "#ffffff" : "#ffe4e6";
+    ctx.lineWidth = 1.15;
+
+    ctx.beginPath();
+    ctx.moveTo(0, -s * 1.16);
+    ctx.lineTo(s * 0.14, -s * 0.56);
+    ctx.lineTo(s * 0.23, s * 0.32);
+    ctx.lineTo(s * 0.58, s * 0.78);
+    ctx.lineTo(s * 0.58, s * 0.94);
+    ctx.lineTo(s * 0.18, s * 0.80);
+    ctx.lineTo(0, s * 0.90);
+    ctx.lineTo(-s * 0.18, s * 0.80);
+    ctx.lineTo(-s * 0.58, s * 0.94);
+    ctx.lineTo(-s * 0.58, s * 0.78);
+    ctx.lineTo(-s * 0.23, s * 0.32);
+    ctx.lineTo(-s * 0.14, -s * 0.56);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.shadowColor = "transparent";
+    ctx.fillStyle = "#fff1f2";
+    ctx.beginPath();
+    ctx.moveTo(0, -s * 1.06);
+    ctx.lineTo(s * 0.08, -s * 0.58);
+    ctx.lineTo(-s * 0.08, -s * 0.58);
+    ctx.closePath();
+    ctx.fill();
+
+    if (isDetailed) {
+      ctx.strokeStyle = "rgba(255, 228, 230, 0.85)";
+      ctx.lineWidth = 0.85;
+      ctx.beginPath();
+      ctx.moveTo(0, -s * 0.55);
+      ctx.lineTo(0, s * 0.72);
+      ctx.moveTo(-s * 0.17, 0);
+      ctx.lineTo(s * 0.17, 0);
       ctx.stroke();
     }
     return;
@@ -499,6 +556,18 @@ function drawStaticAirframe(
   ctx.moveTo(-s * 0.24, s * 0.66);
   ctx.lineTo(s * 0.24, s * 0.66);
   ctx.stroke();
+
+  if (isDetailed) {
+    // High-zoom panel ribs & wingtip fin highlights
+    ctx.strokeStyle = "rgba(254, 202, 202, 0.55)";
+    ctx.lineWidth = 0.75;
+    ctx.beginPath();
+    ctx.moveTo(-s * 0.44, s * 0.05);
+    ctx.lineTo(-s * 0.76, s * 0.46);
+    ctx.moveTo(s * 0.44, s * 0.05);
+    ctx.lineTo(s * 0.76, s * 0.46);
+    ctx.stroke();
+  }
 }
 
 function getOrBakeSprite(
@@ -506,14 +575,15 @@ function getOrBakeSprite(
   quantizedSize: number,
   color: string,
   isSelected: boolean,
-  isLowTier: boolean
+  isLowTier: boolean,
+  isDetailed: boolean
 ): CachedSprite | null {
   if (typeof document === "undefined") return null;
-  const key = `${variant}:${quantizedSize}:${color}:${isSelected ? 1 : 0}:${isLowTier ? 1 : 0}`;
+  const key = `${variant}:${quantizedSize}:${color}:${isSelected ? 1 : 0}:${isLowTier ? 1 : 0}:${isDetailed ? "hi" : "std"}`;
   const hit = SPRITE_CACHE.get(key);
   if (hit) return hit;
 
-  const dpr = isLowTier ? 1.5 : 2;
+  const dpr = isLowTier ? 1.5 : isDetailed ? 2.5 : 2;
   const logicalHalf = Math.ceil(quantizedSize * 1.45 + 6);
   const pixelDim = Math.ceil(logicalHalf * 2 * dpr);
   const off = document.createElement("canvas");
@@ -523,7 +593,7 @@ function getOrBakeSprite(
   if (!octx) return null;
 
   octx.setTransform(dpr, 0, 0, dpr, logicalHalf * dpr, logicalHalf * dpr);
-  drawStaticAirframe(octx, variant, quantizedSize, color, isSelected, isLowTier);
+  drawStaticAirframe(octx, variant, quantizedSize, color, isSelected, isLowTier, isDetailed);
 
   if (SPRITE_CACHE.size >= MAX_SPRITE_CACHE) {
     const oldest = SPRITE_CACHE.keys().next().value;
@@ -549,12 +619,14 @@ export function renderTacticalGlyph(
     isSelected = false,
     model = "",
     isLowTier = false,
+    zoom = 6,
     timeMs = 0,
     hasDirection = true
   } = options;
 
   ctx.save();
 
+  const isDetailed = zoom >= 8.5 && !isLowTier;
   const s = Math.max(11, Math.min(20, size * 0.68));
   const quantizedS = Math.round(s * 2) / 2;
   const variant = resolveGlyphVariant(type, model);
@@ -621,7 +693,7 @@ export function renderTacticalGlyph(
   }
 
   // 3. Fast single-drawImage HiDPI cached silhouette blit (falls back to direct draw in non-DOM test env)
-  const sprite = getOrBakeSprite(variant, quantizedS, color, isSelected, isLowTier);
+  const sprite = getOrBakeSprite(variant, quantizedS, color, isSelected, isLowTier, isDetailed);
   if (sprite) {
     ctx.drawImage(
       sprite.canvas,
@@ -631,7 +703,7 @@ export function renderTacticalGlyph(
       sprite.logicalHalf * 2
     );
   } else {
-    drawStaticAirframe(ctx, variant, quantizedS, color, isSelected, isLowTier);
+    drawStaticAirframe(ctx, variant, quantizedS, color, isSelected, isLowTier, isDetailed);
   }
 
   // 4. Lightweight animated propulsion overlays (zero shadowBlur overhead!)
@@ -644,12 +716,12 @@ export function renderTacticalGlyph(
     ctx.lineTo(s * 0.12, s * 0.66);
     ctx.closePath();
     ctx.fill();
-  } else if (variant === "missile_ballistic") {
-    const flare = 1 + 0.22 * Math.sin(timeMs / 80);
-    ctx.fillStyle = "#fef08a";
+  } else if (variant === "missile_aeroballistic" || variant === "missile_ballistic") {
+    const flare = 1 + 0.24 * Math.sin(timeMs / 75);
+    ctx.fillStyle = variant === "missile_aeroballistic" ? "#fda4af" : "#fef08a";
     ctx.beginPath();
     ctx.moveTo(-s * 0.14, s * 0.84);
-    ctx.lineTo(0, s * (1.22 * flare));
+    ctx.lineTo(0, s * (1.26 * flare));
     ctx.lineTo(s * 0.14, s * 0.84);
     ctx.closePath();
     ctx.fill();

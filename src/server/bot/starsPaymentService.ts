@@ -1,0 +1,309 @@
+import crypto from "node:crypto";
+import { getPool, query } from "../db/pool.js";
+import { sendBotMessage, THIRTY_MINUTES_MS } from "./messageDeletionService.js";
+import { createLogger } from "../observability/logger.js";
+
+const log = createLogger("stars-payments");
+
+export const STARS_PRESET_AMOUNTS = [25, 50, 100, 250] as const;
+export const MIN_STARS = 1;
+export const MAX_STARS = 2500;
+
+export interface PreCheckoutQueryInput {
+  id: string;
+  from?: { id?: number };
+  currency?: string;
+  total_amount?: number;
+  invoice_payload?: string;
+}
+
+export interface SuccessfulPaymentInput {
+  currency?: string;
+  total_amount?: number;
+  invoice_payload?: string;
+  telegram_payment_charge_id?: string;
+  provider_payment_charge_id?: string;
+}
+
+const getBotToken = (): string =>
+  (process.env.BOT_TOKEN || process.env.TELEGRAM_BOT_TOKEN || "").trim();
+
+const getSigningSecret = (): string =>
+  (
+    process.env.STARS_HMAC_SECRET ||
+    process.env.ADMIN_API_KEY ||
+    process.env.BOT_TOKEN ||
+    process.env.TELEGRAM_BOT_TOKEN ||
+    "eye-radar-local-stars-test-key"
+  ).trim();
+
+const processedChargeIds = new Set<string>();
+const processedPayloads = new Set<string>();
+
+/**
+ * Generates an HMAC-SHA256 signed Telegram Stars invoice payload (<= 128 bytes).
+ */
+export function buildSignedStarsPayload(amountStars: number, chatId?: number): string {
+  const safeAmt = Math.trunc(amountStars);
+  const safeChat = typeof chatId === "number" && Number.isFinite(chatId) && chatId > 0 ? Math.trunc(chatId) : 0;
+  const nonce = crypto.randomBytes(6).toString("hex");
+  const ts = Date.now().toString(36);
+  const body = `er_stars:${safeAmt}:${safeChat}:${ts}:${nonce}`;
+  const sig = crypto
+    .createHmac("sha256", getSigningSecret())
+    .update(body)
+    .digest("hex")
+    .slice(0, 24);
+  return `${body}:${sig}`;
+}
+
+/**
+ * Verifies an HMAC-SHA256 signed Stars invoice payload using constant-time comparison.
+ */
+export function verifySignedStarsPayload(
+  payload: string,
+  expectedAmount?: number
+): { valid: boolean; amountStars?: number; chatId?: number; reason?: string } {
+  if (!payload || typeof payload !== "string") {
+    return { valid: false, reason: "Відсутні дані платіжного рахунку." };
+  }
+  const parts = payload.split(":");
+  if (parts.length !== 6 || parts[0] !== "er_stars") {
+    return { valid: false, reason: "Недійсний формат рахунку." };
+  }
+  const amountStars = Number.parseInt(parts[1], 10);
+  const chatId = Number.parseInt(parts[2], 10);
+  const sig = parts[5];
+  if (!Number.isFinite(amountStars) || amountStars < MIN_STARS || amountStars > MAX_STARS) {
+    return { valid: false, reason: "Некоректна сума у зірках." };
+  }
+  if (expectedAmount !== undefined && expectedAmount !== amountStars) {
+    return { valid: false, reason: "Сума оплати не відповідає рахунку." };
+  }
+  const body = parts.slice(0, 5).join(":");
+  const expectedSig = crypto
+    .createHmac("sha256", getSigningSecret())
+    .update(body)
+    .digest("hex")
+    .slice(0, 24);
+
+  const a = Buffer.from(sig, "utf8");
+  const b = Buffer.from(expectedSig, "utf8");
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+    return { valid: false, reason: "Невірний цифровий підпис рахунку." };
+  }
+  return { valid: true, amountStars, chatId: Number.isFinite(chatId) ? chatId : 0 };
+}
+
+async function isPayloadAlreadyCredited(payload: string, chargeId?: string): Promise<boolean> {
+  if (processedPayloads.has(payload)) return true;
+  if (chargeId && processedChargeIds.has(chargeId)) return true;
+  const pool = getPool();
+  if (!pool) return false;
+  try {
+    const res = await query(
+      `SELECT 1 FROM star_donations WHERE invoice_payload = $1 ${chargeId ? "OR telegram_payment_charge_id = $2" : ""} LIMIT 1`,
+      chargeId ? [payload, chargeId] : [payload]
+    );
+    return res.rows.length > 0;
+  } catch {
+    return false;
+  }
+}
+
+export async function createStarsInvoiceLink(params: {
+  amountStars: number;
+  chatId?: number;
+}): Promise<{ ok: true; invoiceUrl: string; payload: string; amountStars: number; currency: "XTR" } | { ok: false; error: string }> {
+  const amount = Math.trunc(params.amountStars);
+  if (!Number.isFinite(amount) || amount < MIN_STARS || amount > MAX_STARS) {
+    return { ok: false, error: `Оберіть кількість від ${MIN_STARS} до ${MAX_STARS} Telegram Stars.` };
+  }
+  const token = getBotToken();
+  if (!token) {
+    return { ok: false, error: "Платіжний модуль бота тимчасово не налаштовано на сервері." };
+  }
+
+  const payload = buildSignedStarsPayload(amount, params.chatId);
+  try {
+    const res = await fetch(`https://api.telegram.org/bot${token}/createInvoiceLink`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        title: "Підтримка розробника EYE RADAR",
+        description: "Добровільна підтримка серверів, карт та розвитку цивільного сервісу оповіщень EYE RADAR.",
+        payload,
+        provider_token: "",
+        currency: "XTR",
+        prices: [{ label: "Підтримка EYE RADAR", amount }]
+      }),
+      signal: AbortSignal.timeout(6000)
+    });
+    const data = (await res.json().catch(() => ({}))) as { ok?: boolean; result?: string; description?: string };
+    if (!res.ok || !data.ok || typeof data.result !== "string" || !data.result.startsWith("https://")) {
+      log.warn({ error: data.description || `HTTP ${res.status}` }, "Failed to create Telegram Stars invoice link");
+      return { ok: false, error: "Не вдалося створити рахунок Telegram Stars. Спробуйте пізніше." };
+    }
+    return {
+      ok: true,
+      invoiceUrl: data.result,
+      payload,
+      amountStars: amount,
+      currency: "XTR"
+    };
+  } catch (err) {
+    log.warn({ error: err instanceof Error ? err.message : String(err) }, "Stars createInvoiceLink network error");
+    return { ok: false, error: "Помилка з'єднання з Telegram для створення рахунку." };
+  }
+}
+
+async function answerPreCheckout(queryId: string, ok: boolean, errorMessage?: string): Promise<void> {
+  const token = getBotToken();
+  if (!token) return;
+  try {
+    await fetch(`https://api.telegram.org/bot${token}/answerPreCheckoutQuery`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        pre_checkout_query_id: queryId,
+        ok,
+        ...(ok ? {} : { error_message: errorMessage || "Платіж не пройшов перевірку." })
+      }),
+      signal: AbortSignal.timeout(5000)
+    });
+  } catch {}
+}
+
+export async function handlePreCheckoutQuery(
+  preCheckout: PreCheckoutQueryInput
+): Promise<{ ok: boolean; errorMessage?: string }> {
+  if (!preCheckout?.id) {
+    return { ok: false, errorMessage: "Некоректний запит підтвердження оплати." };
+  }
+
+  if (preCheckout.currency !== "XTR") {
+    const msg = "Підтримується лише оплата через Telegram Stars (XTR).";
+    await answerPreCheckout(preCheckout.id, false, msg);
+    return { ok: false, errorMessage: msg };
+  }
+
+  const amount = Number(preCheckout.total_amount);
+  const verified = verifySignedStarsPayload(preCheckout.invoice_payload || "", amount);
+  if (!verified.valid) {
+    const msg = verified.reason || "Помилка перевірки рахунку оплати.";
+    await answerPreCheckout(preCheckout.id, false, msg);
+    return { ok: false, errorMessage: msg };
+  }
+
+  if (await isPayloadAlreadyCredited(preCheckout.invoice_payload || "")) {
+    const msg = "Цей платіж уже був опрацьований раніше.";
+    await answerPreCheckout(preCheckout.id, false, msg);
+    return { ok: false, errorMessage: msg };
+  }
+
+  await answerPreCheckout(preCheckout.id, true);
+  return { ok: true };
+}
+
+export async function handleSuccessfulPayment(
+  chatId: number,
+  payment: SuccessfulPaymentInput
+): Promise<{ ok: boolean; credited: boolean; duplicate: boolean; amountStars?: number; error?: string }> {
+  const currency = payment.currency;
+  const amount = Number(payment.total_amount);
+  const chargeId = (payment.telegram_payment_charge_id || "").trim();
+  const payload = (payment.invoice_payload || "").trim();
+
+  if (currency !== "XTR" || !chargeId || !Number.isFinite(amount) || amount < MIN_STARS) {
+    return { ok: false, credited: false, duplicate: false, error: "Недійсні параметри платежу Telegram Stars." };
+  }
+
+  const verified = verifySignedStarsPayload(payload, amount);
+  if (!verified.valid) {
+    return { ok: false, credited: false, duplicate: false, error: verified.reason || "Підпис платежу недійсний." };
+  }
+
+  if (await isPayloadAlreadyCredited(payload, chargeId)) {
+    return { ok: true, credited: false, duplicate: true, amountStars: amount };
+  }
+
+  const pool = getPool();
+  if (pool) {
+    try {
+      const inserted = await query(
+        `INSERT INTO star_donations
+          (telegram_payment_charge_id, provider_payment_charge_id, invoice_payload, chat_id, amount_stars, currency, status, created_at)
+         VALUES ($1, $2, $3, $4, $5, 'XTR', 'completed', $6)
+         ON CONFLICT DO NOTHING
+         RETURNING telegram_payment_charge_id`,
+        [
+          chargeId.slice(0, 160),
+          (payment.provider_payment_charge_id || "").slice(0, 160) || null,
+          payload.slice(0, 160),
+          chatId,
+          Math.trunc(amount),
+          Date.now()
+        ]
+      );
+      if (inserted.rows.length === 0) {
+        processedChargeIds.add(chargeId);
+        processedPayloads.add(payload);
+        return { ok: true, credited: false, duplicate: true, amountStars: amount };
+      }
+    } catch (err) {
+      log.warn({ error: err instanceof Error ? err.message : String(err) }, "Failed to persist Telegram Stars donation");
+    }
+  }
+
+  processedChargeIds.add(chargeId);
+  processedPayloads.add(payload);
+  if (processedChargeIds.size > 2000) {
+    const firstC = processedChargeIds.values().next().value;
+    if (firstC) processedChargeIds.delete(firstC);
+  }
+  if (processedPayloads.size > 2000) {
+    const firstP = processedPayloads.values().next().value;
+    if (firstP) processedPayloads.delete(firstP);
+  }
+
+  if (getBotToken() && Number.isFinite(chatId) && chatId > 0) {
+    void sendBotMessage(
+      chatId,
+      `⭐ *Щиро дякуємо за підтримку EYE RADAR!*\n\n` +
+        `Зараховано добровільний внесок: *${Math.trunc(amount)} Telegram Stars*.\n` +
+        `Ваша допомога підтримує безперервну роботу серверів та розвиток цивільного оповіщення.\n\n` +
+        `_Квитанцію буде автоматично видалено з чату через 30 хвилин._`,
+      {
+        parse_mode: "Markdown",
+        ttlMs: THIRTY_MINUTES_MS,
+        category: "standard",
+        dedupKey: `stars_receipt:${chargeId.slice(0, 48)}`
+      }
+    ).catch(() => {});
+  }
+
+  return { ok: true, credited: true, duplicate: false, amountStars: amount };
+}
+
+export async function getDonationsSummary(): Promise<{ totalTransactions: number; totalStars: number }> {
+  const pool = getPool();
+  if (!pool) {
+    return { totalTransactions: processedChargeIds.size, totalStars: 0 };
+  }
+  try {
+    const res = await query(
+      `SELECT COUNT(*)::int as cnt, COALESCE(SUM(amount_stars), 0)::int as total FROM star_donations WHERE status = 'completed'`
+    );
+    return {
+      totalTransactions: Number(res.rows[0]?.cnt ?? 0),
+      totalStars: Number(res.rows[0]?.total ?? 0)
+    };
+  } catch {
+    return { totalTransactions: processedChargeIds.size, totalStars: 0 };
+  }
+}
+
+export function resetStarsMemoryCacheForTests(): void {
+  processedChargeIds.clear();
+  processedPayloads.clear();
+}

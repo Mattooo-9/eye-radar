@@ -2,6 +2,8 @@
 // Truthful, zero-fabrication display metadata for aerial observations & OSINT text reports.
 // Unknown parameters remain explicitly unknown; no synthetic airbases, military units, or template TTX are invented.
 
+import { resolveTargetIconKey, type TacticalIconKey } from "./tacticalSvgIcons";
+
 export type ClientDataCategory = "unverified_report" | "osint_message" | "sensor_observation";
 
 export interface TargetDisplayMeta {
@@ -11,6 +13,7 @@ export interface TargetDisplayMeta {
   dataCategoryBadge: string;
   threatLevel: "CRITICAL" | "HIGH" | "MEDIUM" | "LOW";
   color: string;
+  iconKey: TacticalIconKey;
   safetyNote: string;
 }
 
@@ -108,7 +111,11 @@ export function getTargetDisplayMeta(
   const isDistrictAlarm = id.startsWith("osint-dsns-");
   const isPrivateIntel = id.startsWith("priv-");
   const isThermalHotspot = type === "thermal" || id.startsWith("firms-");
-  const dataCategoryBadge = isThermalHotspot
+  const isTrainingDrill = id.startsWith("sim-") || id.startsWith("drill-");
+  const iconKey = resolveTargetIconKey(type, packetModel);
+  const dataCategoryBadge = isTrainingDrill
+    ? "НАВЧАЛЬНІ ДАНІ (ПОЗА РОБОТОЮ)"
+    : isThermalHotspot
     ? "СУПУТНИКОВИЙ СЕНСОР (NASA FIRMS)"
     : dataCategory === "unverified_report"
       ? "НЕПЕРЕВІРЕНЕ ПОВІДОМЛЕННЯ (ОЧЕВИДЕЦЬ)"
@@ -131,6 +138,7 @@ export function getTargetDisplayMeta(
       dataCategoryBadge,
       threatLevel: "LOW",
       color: "#f97316",
+      iconKey: "thermal_firms",
       safetyNote: "Інфрачервона теплова аномалія супутника NASA VIIRS (пожежа або промислове джерело тепла, не повітряна ціль)."
     };
   }
@@ -146,22 +154,32 @@ export function getTargetDisplayMeta(
       dataCategoryBadge,
       threatLevel: "HIGH",
       color: "#f59e0b",
+      iconKey: "warning_air_raid",
       safetyNote: "Офіційна повітряна тривога в районі. Точний тип цілі не підтверджено — перебувайте в безпечному місці."
     };
   }
 
   if (type === "munition") {
-    const isBallistic = /баліст|іскандер|кинджал|циркон|ballistic|iskander|kinzhal|zircon/i.test(cleanModel);
+    const isAeroballistic = iconKey === "missile_aeroballistic";
+    const isBallistic = iconKey === "missile_ballistic";
     return {
-      modelName: cleanModel || (isBallistic ? "Балістична ракета" : "Крилата ракета (тип не уточнено)"),
-      categoryLabel: isBallistic ? "Балістична / аеробалістична ракета" : "Крилата / керована ракета",
+      modelName:
+        cleanModel ||
+        (isAeroballistic ? "Аеробалістична ракета" : isBallistic ? "Балістична ракета" : "Крилата ракета (тип не уточнено)"),
+      categoryLabel: isAeroballistic
+        ? "Аеробалістична гіперзвукова ракета"
+        : isBallistic
+        ? "Балістична ракета"
+        : "Крилата / керована ракета",
       dataCategory,
       dataCategoryBadge,
       threatLevel: "CRITICAL",
-      color: isBallistic ? "#ff3b1f" : "#f97316",
-      safetyNote: isBallistic
-        ? "Надвисока швидкість підльоту. Негайно перейдіть у капітальне укриття!"
-        : "Підвищена небезпека. Перебувайте в укритті до офіційного відбою тривоги."
+      color: isAeroballistic ? "#ff1e56" : isBallistic ? "#ff3b1f" : "#f97316",
+      iconKey,
+      safetyNote:
+        isAeroballistic || isBallistic
+          ? "Надвисока швидкість підльоту. Негайно перейдіть у капітальне укриття!"
+          : "Підвищена небезпека. Перебувайте в укритті до офіційного відбою тривоги."
     };
   }
 
@@ -172,14 +190,15 @@ export function getTargetDisplayMeta(
       dataCategory,
       dataCategoryBadge,
       threatLevel: "CRITICAL",
-      color: "#f59e0b",
+      color: "#eab308",
+      iconKey: "kab_bomb",
       safetyNote: "Негайно перейдіть в укриття або захищене приміщення."
     };
   }
 
   if (type === "uav") {
-    const isJet = /реактив|jet|238|герань-3/i.test(cleanModel);
-    const isRecon = /розвід|recon|orlan|zala|supercam|орлан|суперкам/i.test(cleanModel);
+    const isJet = iconKey === "uav_jet";
+    const isRecon = iconKey === "uav_recon";
     return {
       modelName: cleanModel || "БпЛА (тип не уточнено)",
       categoryLabel: isJet
@@ -191,6 +210,7 @@ export function getTargetDisplayMeta(
       dataCategoryBadge,
       threatLevel: isRecon ? "MEDIUM" : "HIGH",
       color: isJet ? "#f43f5e" : isRecon ? "#f59e0b" : "#ef4444",
+      iconKey,
       safetyNote: isRecon
         ? "Можлива дорозвідка цілей перед ударом. Слідкуйте за офіційними сповіщеннями."
         : "Слідкуйте за офіційними сповіщеннями та тримайтесь подалі від вікон."
@@ -205,6 +225,7 @@ export function getTargetDisplayMeta(
       dataCategoryBadge,
       threatLevel: "HIGH",
       color: "#a855f7",
+      iconKey: "fpv_quad",
       safetyNote: "Загроза ближньої зони. Уникайте відкритих ділянок та перебувайте в укритті."
     };
   }
@@ -216,7 +237,8 @@ export function getTargetDisplayMeta(
       dataCategory,
       dataCategoryBadge,
       threatLevel: "LOW",
-      color: "#38bdf8",
+      color: iconKey === "aircraft_awacs" ? "#0ea5e9" : "#38bdf8",
+      iconKey,
       safetyNote: "Повітряне судно зафіксовано за відкритим транспондером ADS-B."
     };
   }
@@ -229,6 +251,7 @@ export function getTargetDisplayMeta(
       dataCategoryBadge,
       threatLevel: "LOW",
       color: "#10b981",
+      iconKey: "helicopter",
       safetyNote: "Гвинтокрил зафіксовано за відкритими даними спостереження."
     };
   }
@@ -240,6 +263,7 @@ export function getTargetDisplayMeta(
     dataCategoryBadge,
     threatLevel: "MEDIUM",
     color: "#94a3b8",
+    iconKey: "unknown_contact",
     safetyNote: "Дані про тип об'єкта не підтверджені незалежними джерелами."
   };
 }
