@@ -454,11 +454,34 @@ export const App = () => {
       }
     };
 
+    const handleAlertsWake = () => {
+      if (typeof document === "undefined" || document.visibilityState === "visible") {
+        void fetchAlerts();
+      }
+    };
+
     void fetchAlerts();
-    const interval = setInterval(fetchAlerts, 15_000);
+    const interval = setInterval(() => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      void fetchAlerts();
+    }, 15_000);
+
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", handleAlertsWake);
+    }
+    if (typeof window !== "undefined") {
+      window.addEventListener("online", handleAlertsWake);
+    }
+
     return () => {
       unmounted = true;
       clearInterval(interval);
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", handleAlertsWake);
+      }
+      if (typeof window !== "undefined") {
+        window.removeEventListener("online", handleAlertsWake);
+      }
     };
   }, []);
 

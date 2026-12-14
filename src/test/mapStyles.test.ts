@@ -1,6 +1,6 @@
 import { readFileSync, existsSync } from "node:fs";
 import { resolve } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { PMTiles } from "pmtiles";
 import {
   OPENFREEMAP_DARK_STYLE_URL,
@@ -15,8 +15,12 @@ import {
   ESRI_PLACEHOLDER_BYTE_LENGTH,
   ESRI_PLACEHOLDER_FNV1A,
   fnv1a32,
+  getEsriHdCacheStats,
+  getTargetSharpenSize,
   isEsriPlaceholderTile,
-  parseEsriHdTileUrl
+  parseEsriHdTileUrl,
+  resetEsriHdCachesForTests,
+  resolveEsriHdTile
 } from "../client/lib/esriHdProtocol.js";
 
 describe("Stage 4 — Protomaps / PMTiles Basemap Optimization", () => {
@@ -168,5 +172,52 @@ describe("Stage 4 — Protomaps / PMTiles Basemap Optimization", () => {
     expect(rightAfter - leftAfter).toBeGreaterThan(rightBefore - leftBefore);
     expect(leftAfter).toBeGreaterThanOrEqual(0);
     expect(rightAfter).toBeLessThanOrEqual(255);
+
+    // Scratch buffer grows seamlessly from 5x5 to larger grid without errors
+    const bigRgba = new Uint8ClampedArray(64 * 64 * 4).fill(120);
+    applyUnsharpMaskRgba(bigRgba, 64, 64, 0.35);
+    expect(bigRgba[0]).toBe(120);
+    expect(getTargetSharpenSize()).toBeGreaterThanOrEqual(256);
+  });
+
+  it("deduplicates concurrent in-flight parent fetches across sibling missing zoom quadrants", async () => {
+    resetEsriHdCachesForTests();
+    const origFetch = globalThis.fetch;
+    let parentFetchCount = 0;
+    const realParentBuf = new Uint8Array(6000).fill(77).buffer;
+
+    globalThis.fetch = vi.fn(async (url: any) => {
+      const s = String(url);
+      if (s.includes("/18/")) {
+        // Return HTTP 404 (or missing high-zoom tile) so all 4 z18 siblings climb to single z17 parent
+        return new Response(new ArrayBuffer(0), { status: 404 });
+      }
+      if (s.includes("/17/")) {
+        parentFetchCount++;
+        await new Promise((r) => setTimeout(r, 25));
+        return new Response(realParentBuf.slice(0), { status: 200 });
+      }
+      return new Response(new ArrayBuffer(0), { status: 404 });
+    }) as any;
+
+    try {
+      const siblings = [
+        resolveEsriHdTile("esri-hd://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/18/200/400"),
+        resolveEsriHdTile("esri-hd://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/18/200/401"),
+        resolveEsriHdTile("esri-hd://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/18/201/400"),
+        resolveEsriHdTile("esri-hd://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/18/201/401")
+      ];
+      const results = await Promise.all(siblings);
+      expect(results).toHaveLength(4);
+      for (const r of results) {
+        expect(r.data.byteLength).toBe(6000);
+      }
+      // All 4 concurrent z18 children share ONE z17 parent fetch!
+      expect(parentFetchCount).toBe(1);
+      expect(getEsriHdCacheStats().parentTilesCached).toBe(1);
+    } finally {
+      globalThis.fetch = origFetch;
+      resetEsriHdCachesForTests();
+    }
   });
 });
