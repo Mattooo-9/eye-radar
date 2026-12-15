@@ -6,6 +6,7 @@ import {
   type TacticalIconKey
 } from "../client/lib/tacticalSvgIcons.js";
 import { mergeAlertRegion, parseAlertsInUaSitrepOblasts } from "../server/sources/alertsInUa.js";
+import { parseAlertsInUaSitrep } from "../server/sources/alertsSitrepParser.js";
 import { interpolateWindVectorIDW } from "../server/sources/openMeteoWind.js";
 import {
   computeCorridorKinematics,
@@ -218,5 +219,51 @@ describe("Unified Tactical SVG Pictograms & Regional Alert Classification", () =
     expect(typeof derivedSpeed).toBe("number");
     expect(derivedSpeed!).toBeGreaterThan(120);
     expect(derivedSpeed!).toBeLessThan(150);
+
+    // 6. Sharp 120-deg maneuvering Shahed dogleg (P1 -> P2 -> P3) links continuously with curvature turn rate
+    const dogleg = correlateCorridorSequence([
+      { id: "shahed_p1", publishedAt: t0, lat: 49.50, lon: 31.00, trackType: "uav", isJet: false, heading: 0 },
+      { id: "shahed_p2", publishedAt: t0 + 10 * 60_000, lat: 49.70, lon: 31.00, trackType: "uav", isJet: false },
+      { id: "shahed_p3", publishedAt: t0 + 22 * 60_000, lat: 49.59, lon: 31.30, trackType: "uav", isJet: false }
+    ]);
+    expect(dogleg.supersededIds.size).toBe(2);
+    expect(dogleg.parentIdById.get("shahed_p2")).toBe("shahed_p1");
+    expect(dogleg.parentIdById.get("shahed_p3")).toBe("shahed_p2");
+    expect(dogleg.trailById.get("shahed_p3")?.length).toBe(3);
+    const doglegTurnRate = dogleg.derivedTurnRateDegPerSecById.get("shahed_p3");
+    expect(typeof doglegTurnRate).toBe("number");
+    expect(doglegTurnRate!).toBeGreaterThan(0);
+  });
+
+  it("extracts Ukrainian & English course-change and circling UAV maneuvers in SITREP parser", () => {
+    const now = new Date("2026-12-15T14:15:00+02:00").getTime();
+    const md = [
+      "## 4. THREAT ACTIVITY",
+      "- **14:10 — attack drones (1 tracked)** over Boryspil (Бориспіль) — 🛵 БпЛА біля Борисполя, летів на південь, але змінив курс на Київ",
+      "- **14:12 — attack drones (1 tracked)** over Kaniv (Канів) — 🛵 UAV near Kaniv changed course toward Cherkasy",
+      "- **14:14 — attack drones (1 tracked)** over Uman (Умань) — 🛵 БпЛА кружляє біля Умані",
+      "## 6. LAST THREAT MESSAGES"
+    ].join("\n");
+
+    const parsed = parseAlertsInUaSitrep(md, now);
+    const byCity = new Map(parsed.activeThreats.map((t) => [t.place.nameUk, t]));
+
+    const boryspil = byCity.get("Бориспіль");
+    expect(boryspil?.isManeuvering).toBe(true);
+    expect(boryspil?.isCircling).toBeFalsy();
+    expect(boryspil?.destinationPlace?.nameUk).toBe("Київ");
+    expect(boryspil?.heading).toBeGreaterThan(270);
+    expect(boryspil?.heading).toBeLessThan(320);
+
+    const kaniv = byCity.get("Канів");
+    expect(kaniv?.isManeuvering).toBe(true);
+    expect(kaniv?.destinationPlace?.nameUk).toBe("Черкаси");
+    expect(kaniv?.heading).toBeGreaterThan(120);
+    expect(kaniv?.heading).toBeLessThan(170);
+
+    const uman = byCity.get("Умань");
+    expect(uman?.isManeuvering).toBe(true);
+    expect(uman?.isCircling).toBe(true);
+    expect(uman?.heading).toBeUndefined();
   });
 });

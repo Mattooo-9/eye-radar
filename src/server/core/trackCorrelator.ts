@@ -153,7 +153,12 @@ export class TrackCorrelator {
       ) {
         const headingDiff = Math.abs(observation.heading - effectiveTrackHeading);
         const normalizedDiff = Math.min(headingDiff, 360 - headingDiff);
-        if (normalizedDiff > 70) {
+        const isManeuveringUavTurn =
+          (track.type === "uav" || observation.type === "uav") &&
+          timeDiffSec >= 4 &&
+          mahaDist < 1.8;
+        const maxAllowedHeadingDiff = isManeuveringUavTurn ? 115 : 70;
+        if (normalizedDiff > maxAllowedHeadingDiff) {
           // Divergent headings; likely separate crossing objects
           continue;
         }

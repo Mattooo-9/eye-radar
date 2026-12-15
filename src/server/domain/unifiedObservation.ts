@@ -68,6 +68,7 @@ export interface UnifiedObservation {
   isDegraded?: boolean;
   ewFlags?: string[];
   trailHistory?: Array<[number, number, number]>;
+  turnRateDegPerSec?: number;
 
   // Backward compatibility alias properties for legacy consumers
   id?: string;
@@ -171,6 +172,7 @@ export function createUnifiedObservation(partial: Partial<UnifiedObservation> & 
     isDegraded: partial.isDegraded ?? false,
     ewFlags: partial.ewFlags ?? [],
     trailHistory: partial.trailHistory,
+    turnRateDegPerSec: partial.turnRateDegPerSec,
 
     // Legacy backward-compatibility mirrors
     source_id: sourceId,
@@ -273,7 +275,8 @@ export function toObservation(u: UnifiedObservation): Observation {
       isSynthetic: u.isSynthetic ?? false,
       isDegraded: u.isDegraded ?? false,
       ewFlags: (u.ewFlags || []).join(","),
-      trailHistory: u.trailHistory
+      trailHistory: u.trailHistory,
+      turnRateDegPerSec: u.turnRateDegPerSec
     }
   };
 }

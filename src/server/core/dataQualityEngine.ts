@@ -586,6 +586,8 @@ export interface CorridorCorrelationOutcome {
   derivedHeadingById: Map<string, number>;
   derivedSpeedMsById: Map<string, number>;
   trailById: Map<string, Array<[number, number, number]>>;
+  parentIdById: Map<string, string>;
+  derivedTurnRateDegPerSecById: Map<string, number>;
 }
 
 function bearingDeg(lat1: number, lon1: number, lat2: number, lon2: number): number {
@@ -620,6 +622,8 @@ export function correlateCorridorSequence(candidates: CorridorPointCandidate[]):
   const derivedHeadingById = new Map<string, number>();
   const derivedSpeedMsById = new Map<string, number>();
   const trailById = new Map<string, Array<[number, number, number]>>();
+  const parentIdById = new Map<string, string>();
+  const derivedTurnRateDegPerSecById = new Map<string, number>();
 
   const sorted = [...candidates].sort((a, b) => a.publishedAt - b.publishedAt);
   const edges: CorridorCandidateEdge[] = [];
@@ -642,21 +646,25 @@ export function correlateCorridorSequence(candidates: CorridorPointCandidate[]):
         prev.trackType === "munition"
           ? [450, 1450]
           : prev.isJet
-          ? [190, 750]
-          : [85, 310];
+          ? [160, 750]
+          : [55, 310];
       if (speedKmh < minKmh || speedKmh > maxKmh) continue;
 
       const brg = Math.round(bearingDeg(prev.lat, prev.lon, curr.lat, curr.lon)) % 360;
-      const maxTurnPrev = distM <= 60_000 ? 100 : 60;
+      const maxTurnPrev = prev.trackType === "munition" ? 75 : distM <= 85_000 ? 155 : 110;
+      const maxTurnCurr = prev.trackType === "munition" ? 75 : 140;
       if (typeof prev.heading === "number" && angularDiffDeg(prev.heading, brg) > maxTurnPrev) {
         continue;
       }
-      if (typeof curr.heading === "number" && angularDiffDeg(curr.heading, brg) > 75) {
+      if (typeof curr.heading === "number" && angularDiffDeg(curr.heading, brg) > maxTurnCurr) {
         continue;
       }
 
       const nominalKmh = prev.trackType === "munition" ? 820 : prev.isJet ? 330 : 165;
-      const anglePenalty = typeof prev.heading === "number" ? angularDiffDeg(prev.heading, brg) / 35 : 0;
+      const anglePenalty =
+        typeof prev.heading === "number"
+          ? angularDiffDeg(prev.heading, brg) / (prev.trackType === "munition" ? 35 : 55)
+          : 0;
       const speedPenalty = Math.abs(speedKmh - nominalKmh) / nominalKmh;
       const cost = anglePenalty + speedPenalty + 0.5 * (distM / 80_000);
       const speedMs = Math.round((speedKmh / 3.6) * 10) / 10;
@@ -680,11 +688,25 @@ export function correlateCorridorSequence(candidates: CorridorPointCandidate[]):
   selectedEdges.sort((a, b) => a.prev.publishedAt - b.prev.publishedAt || a.curr.publishedAt - b.curr.publishedAt);
   for (const edge of selectedEdges) {
     supersededIds.add(edge.prev.id);
+    parentIdById.set(edge.curr.id, edge.prev.id);
     const prevTrail = trailById.get(edge.prev.id) ?? [[edge.prev.lat, edge.prev.lon, edge.prev.publishedAt]];
-    trailById.set(edge.curr.id, [
+    const fullTrail: Array<[number, number, number]> = [
       ...prevTrail,
       [edge.curr.lat, edge.curr.lon, edge.curr.publishedAt]
-    ]);
+    ];
+    trailById.set(edge.curr.id, fullTrail);
+    if (fullTrail.length >= 3) {
+      const p1 = fullTrail[fullTrail.length - 3];
+      const p2 = fullTrail[fullTrail.length - 2];
+      const p3 = fullTrail[fullTrail.length - 1];
+      const leg1Brg = bearingDeg(p1[0], p1[1], p2[0], p2[1]);
+      const leg2Brg = bearingDeg(p2[0], p2[1], p3[0], p3[1]);
+      let signedTurnDeg = ((leg2Brg - leg1Brg + 540) % 360) - 180;
+      if (signedTurnDeg > 180) signedTurnDeg -= 360;
+      const halfSpanSec = Math.max(15, (p3[2] - p1[2]) / 2000);
+      const clampedTurnRate = Math.max(-3.0, Math.min(3.0, signedTurnDeg / halfSpanSec));
+      derivedTurnRateDegPerSecById.set(edge.curr.id, Math.round(clampedTurnRate * 100) / 100);
+    }
     const prevDerivedSpeed = derivedSpeedMsById.get(edge.prev.id);
     const smoothedSpeedMs =
       typeof prevDerivedSpeed === "number" && prevDerivedSpeed > 0
@@ -696,7 +718,14 @@ export function correlateCorridorSequence(candidates: CorridorPointCandidate[]):
     }
   }
 
-  return { supersededIds, derivedHeadingById, derivedSpeedMsById, trailById };
+  return {
+    supersededIds,
+    derivedHeadingById,
+    derivedSpeedMsById,
+    trailById,
+    parentIdById,
+    derivedTurnRateDegPerSecById
+  };
 }
 
 /**
@@ -719,6 +748,8 @@ export function computeCorridorKinematics(params: {
   windVector?: { speedKmh: number; directionDeg: number } | null;
   isSubregionFallback?: boolean;
   hasCorridorVerification?: boolean;
+  isManeuvering?: boolean;
+  turnRateDegPerSec?: number;
   destLat?: number;
   destLon?: number;
 }): { lat: number; lon: number; liveSpeedMs: number; uncertaintyMeters: number } {
@@ -736,6 +767,7 @@ export function computeCorridorKinematics(params: {
     windVector,
     isSubregionFallback = false,
     hasCorridorVerification = false,
+    isManeuvering = false,
     destLat,
     destLon
   } = params;
@@ -817,7 +849,7 @@ export function computeCorridorKinematics(params: {
     : isJet
     ? 36_000
     : 28_000;
-  let capDistM = maxExcursionM;
+  let capDistM = isManeuvering ? maxExcursionM * 0.55 : maxExcursionM;
   if (typeof effectiveDestLat === "number" && typeof effectiveDestLon === "number") {
     const dToDest = haversineMeters(startLat, startLon, effectiveDestLat, effectiveDestLon);
     if (dToDest > 2_000) {
@@ -838,7 +870,7 @@ export function computeCorridorKinematics(params: {
   const nextLat = startLat + (advanceM * Math.cos(hRad)) / 111_139;
   const nextLon = startLon + (advanceM * Math.sin(hRad)) / (111_139 * startLatCos);
 
-  const alpha = hasCorridorVerification ? 0.2 : 0.28;
+  const alpha = (hasCorridorVerification ? 0.2 : 0.28) * (isManeuvering ? 1.45 : 1);
   const uncertaintyMeters = Math.round(
     Math.min(28_000, Math.hypot(sigma0, alpha * effectiveCruiseMs * Math.min(elapsedSec, 900)))
   );

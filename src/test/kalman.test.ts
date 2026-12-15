@@ -64,4 +64,51 @@ describe("ImmFilter2D (Bar-Shalom Pre-Update Likelihood & Tangent-Plane Velocity
     expect(res.activeModel).toBe("CV");
     expect(res.cvProbability).toBeGreaterThan(0.6);
   });
+
+  it("switches to CT model on a curved 90-deg Shahed turn and predicts curved arc", () => {
+    const imm = new ImmFilter2D();
+    const lat0 = 50.0;
+    const lon0 = 30.0;
+    const cosLat = Math.cos((lat0 * Math.PI) / 180);
+    const speedMs = 50;
+    const omegaRad = (3 * Math.PI) / 180; // +3 deg/s clockwise (North 0° -> East 90°)
+    const radiusM = speedMs / omegaRad;
+
+    // Straight lead-in (-6s..0s heading North) so initial velocity settles, then 90° clockwise curve over 30s
+    let res = imm.update(0, lat0 - (6 * speedMs) / 111_139, lon0, 35);
+    for (let t = 2; t <= 6; t += 2) {
+      res = imm.update(t * 1000, lat0 - ((6 - t) * speedMs) / 111_139, lon0, 35);
+    }
+    for (let t = 2; t <= 30; t += 2) {
+      const ang = omegaRad * t;
+      const xEastM = radiusM * (1 - Math.cos(ang));
+      const yNorthM = radiusM * Math.sin(ang);
+      const lat = lat0 + yNorthM / 111_139;
+      const lon = lon0 + xEastM / (111_139 * cosLat);
+      res = imm.update((6 + t) * 1000, lat, lon, 35);
+    }
+
+    expect(res.activeModel).toBe("CT");
+    expect(res.ctProbability).toBeGreaterThan(0.55);
+    expect(res.turnRateDegPerSec).toBeGreaterThan(0.8);
+    expect(res.headingDeg).toBeGreaterThan(75);
+    expect(res.headingDeg).toBeLessThan(105);
+
+    const pred = imm.predict(39_000);
+    expect(pred).not.toBeNull();
+    expect(pred!.lon).toBeGreaterThan(res.lon);
+    // Turning clockwise past 90° rotates velocity southwards (velocityLat < 0)
+    expect(pred!.velocityLat).toBeLessThan(res.velocityLat);
+  });
+
+  it("adapts spatial uncertainty radius accurately to measurementAccuracyMeters", () => {
+    const preciseImm = new ImmFilter2D();
+    const resPrecise = preciseImm.update(0, 50.2, 30.4, 50);
+
+    const wideImm = new ImmFilter2D();
+    const resWide = wideImm.update(0, 50.2, 30.4, 3500);
+
+    expect(resPrecise.uncertaintyRadiusMeters).toBeLessThan(500);
+    expect(resWide.uncertaintyRadiusMeters).toBeGreaterThan(2500);
+  });
 });

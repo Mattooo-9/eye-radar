@@ -125,6 +125,8 @@ export interface TrackState {
   evidence?: string[];
   evidenceFamilies?: string[];
   propulsion?: string;
+  turnRateDegPerSec?: number;
+  immActiveModel?: "CV" | "CT";
   isSynthetic?: boolean;
   isDegraded?: boolean;
   ewFlags?: string[];

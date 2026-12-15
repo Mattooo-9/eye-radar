@@ -453,7 +453,11 @@ export class TrackManager {
     if (!existing) {
       const isTextReport = sourceFamily === "osint" || sourceFamily === "manual" || sourceFamily === "alert";
       const filter = new ImmFilter2D();
-      const imm = filter.update(observation.timestamp, observation.lat, observation.lon);
+      const createObsAccuracy =
+        typeof observation.meta?.measurement_accuracy === "number"
+          ? (observation.meta.measurement_accuracy as number)
+          : observation.uncertaintyRadius;
+      const imm = filter.update(observation.timestamp, observation.lat, observation.lon, createObsAccuracy);
       const effectiveSpeed =
         typeof observation.speed === "number"
           ? observation.speed
@@ -565,6 +569,12 @@ export class TrackManager {
         evidence: classification.evidence,
         evidenceFamilies: [sourceFamily],
         propulsion: classification.propulsion,
+        turnRateDegPerSec: isTextReport
+          ? (typeof (observation.meta as any)?.turnRateDegPerSec === "number"
+              ? ((observation.meta as any).turnRateDegPerSec as number)
+              : undefined)
+          : imm.turnRateDegPerSec,
+        immActiveModel: imm.activeModel,
         isSynthetic,
         syntheticScenario,
         provenanceChain: [provenanceEntry]
@@ -611,7 +621,11 @@ export class TrackManager {
       return existing.state;
     }
 
-    const imm = existing.filter.update(observation.timestamp, observation.lat, observation.lon);
+    const explicitObsAccuracy =
+      typeof observation.meta?.measurement_accuracy === "number"
+        ? (observation.meta.measurement_accuracy as number)
+        : observation.uncertaintyRadius;
+    const imm = existing.filter.update(observation.timestamp, observation.lat, observation.lon, explicitObsAccuracy);
     existing.hitsCount += 1;
     existing.lastImmResult = imm;
     existing.lastMahalanobisDistance = correlation.mahalanobisDistance;
@@ -798,6 +812,12 @@ export class TrackManager {
       evidence: classification.evidence,
       evidenceFamilies: Array.from(mergedFamilies),
       propulsion: classification.propulsion,
+      turnRateDegPerSec: isTextReportUpdate
+        ? (typeof (observation.meta as any)?.turnRateDegPerSec === "number"
+            ? ((observation.meta as any).turnRateDegPerSec as number)
+            : previous.turnRateDegPerSec)
+        : imm.turnRateDegPerSec,
+      immActiveModel: imm.activeModel,
       isSynthetic: previous.isSynthetic || isSynthetic,
       isDegraded: isImpossibleJump || previous.isDegraded || false,
       ewFlags: isImpossibleJump ? Array.from(new Set([...(previous.ewFlags || []), "impossible_jump_rejected"])) : previous.ewFlags,
@@ -844,6 +864,11 @@ export class TrackManager {
         typeof entry.state.measuredHeading === "number" ||
         (!entry.state.evidenceFamilies?.includes("osint") && !entry.state.evidenceFamilies?.includes("manual"));
       if (entry.state.speed > 2 && entry.state.heading !== undefined && hasDirectionalVector) {
+        if (typeof entry.state.turnRateDegPerSec === "number" && Math.abs(entry.state.turnRateDegPerSec) > 0.05) {
+          entry.state.heading =
+            Math.round(((entry.state.heading + entry.state.turnRateDegPerSec * dt + 360) % 360) * 10) / 10;
+          entry.state.turnRateDegPerSec *= Math.exp(-dt / 12);
+        }
         const dist = entry.state.speed * dt;
         const nextPos = destinationPoint(entry.state.lat, entry.state.lon, entry.state.heading, dist);
         if (isInsideUkraineGeo(nextPos.lat, nextPos.lon)) {

@@ -206,14 +206,15 @@ interface UkraineAlarmRegionEntry {
 }
 
 function computeInwardThreatHeading(lat: number, lon: number, explicitHeading?: number): number {
+  const nearestFront = getNearestFrontlinePoint(lat, lon);
+  const nearRfBorder = lat > 49.0 && lon > 33.0 && nearestFront.distKm < 80;
   if (typeof explicitHeading === "number" && Number.isFinite(explicitHeading)) {
     const norm = ((Math.round(explicitHeading) % 360) + 360) % 360;
-    // Hostile targets in northern/eastern Ukraine never fly 20°..135° back into RF
-    if (!(lat > 48.5 && lon > 30.0 && norm >= 20 && norm <= 135)) {
+    // Hostile targets right along the NE RF border never fly 20°..135° back into RF
+    if (!(nearRfBorder && norm >= 20 && norm <= 135)) {
       return norm;
     }
   }
-  const nearestFront = getNearestFrontlinePoint(lat, lon);
   let heading: number;
   if (nearestFront.distKm < 145) {
     heading = calculateBearing(nearestFront.lat, nearestFront.lon, lat, lon);
@@ -224,7 +225,7 @@ function computeInwardThreatHeading(lat: number, lon: number, explicitHeading?: 
     // Southern / Central-West axis (from Crimea / Primorsko-Akhtarsk launch sector inward)
     heading = calculateBearing(45.65, 35.25, lat, lon);
   }
-  if (heading >= 20 && heading <= 135) {
+  if (nearRfBorder && heading >= 20 && heading <= 135) {
     heading = (heading + 180) % 360;
   }
   return Math.round(heading);
@@ -270,15 +271,14 @@ function computeEmpiricalWaveVector(
     const impliedSpeedMs = distM / dtSec;
     if (impliedSpeedMs < 22 || impliedSpeedMs > 250) continue; // 80..900 km/h aerial corridor
 
-    // Physical inward check: upstream district must be closer to (or at similar distance from) the frontline
+    // Relaxed frontline & angle bounds allow genuine curving multi-district UAV waves
     const prevFrontDistKm = getNearestFrontlinePoint(prev.place.lat, prev.place.lon).distKm;
-    if (prevFrontDistKm > currFrontDistKm + 18) {
+    if (prevFrontDistKm > currFrontDistKm + 45) {
       continue;
     }
 
     const bearing = Math.round(calculateBearing(prev.place.lat, prev.place.lon, current.place.lat, current.place.lon));
-    // Must stay within ±70° of true inward frontline vector — prevents cross-oblast backward arrows
-    if (shortestAngleDiffDeg(bearing, inwardHeading) > 70) {
+    if (shortestAngleDiffDeg(bearing, inwardHeading) > 115) {
       continue;
     }
 
@@ -368,6 +368,7 @@ export class PublicOsintFeedSource {
   private cachedSitrepActiveThreats: SitrepAirThreat[] = [];
   private cachedSitrepAirForceMessages: SitrepAirThreat[] = [];
   private lockedApproachHeadings = new Map<string, { heading: number; lockedAt: number }>();
+  private sitrepCanonicalIds = new Map<string, { objectId: string; updatedAt: number }>();
   private feedDiagnostics = new Map<string, PublicFeedDiagnostic>();
   private dynamicGeoLookupInFlight = false;
   private lastDynamicGeoLookupAt = 0;
@@ -1284,8 +1285,29 @@ export class PublicOsintFeedSource {
       // 2) Multi-sighting empirical corridor bearing P1(t1) -> P2(t2)
       // 3) Locked frontline/border inward approach axis ONLY for confirmed moving/inbound targets (NEVER recon/loiter fixes!),
       //    locked per dispatch so live DeepState frontline refreshes NEVER rotate and teleport targets mid-flight!
+      // Walk parentIdById chain to inherit canonical objectId across maneuvering sightings without splitting tracks
       const slug = st.place.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
-      const objId = `osint-sitrep-${slug}${st.trackType === "uav" ? "" : `-${st.trackType}`}`;
+      const defaultObjId = `osint-sitrep-${slug}${st.trackType === "uav" ? "" : `-${st.trackType}`}`;
+      let objId = defaultObjId;
+      let walkId: string | undefined = st.id;
+      const visitedChain = new Set<string>();
+      while (walkId && !visitedChain.has(walkId)) {
+        visitedChain.add(walkId);
+        const parentId = corridor.parentIdById.get(walkId);
+        if (!parentId) break;
+        const parentEntry = this.sitrepCanonicalIds.get(parentId);
+        if (parentEntry && !bestByKey.has(parentEntry.objectId)) {
+          objId = parentEntry.objectId;
+          break;
+        }
+        walkId = parentId;
+      }
+      this.sitrepCanonicalIds.set(st.id, { objectId: objId, updatedAt: now });
+      if (this.sitrepCanonicalIds.size > 300) {
+        for (const [k, v] of this.sitrepCanonicalIds.entries()) {
+          if (now - v.updatedAt > 60 * 60_000) this.sitrepCanonicalIds.delete(k);
+        }
+      }
       const corridorHeading = corridor.derivedHeadingById.get(st.id);
       const liveFront = this.getNearestLiveFrontline(st.place.lat, st.place.lon);
       const rawSectorInwardHeading =
@@ -1301,16 +1323,17 @@ export class PublicOsintFeedSource {
       const isReconLoiter =
         st.modelUk === "Розвідувальний БпЛА" ||
         /\bactivity\s+of\s+reconnaissance|\breconnaissance\s+uav|активність\s+розвід|розвідувальн/iu.test(st.rawText);
-      // Position-fix-only dispatches ("over the city", "at <Place>", "Activity of reconnaissance UAVs", "над містом / у районі")
+      // Position-fix-only dispatches ("over the city", "at <Place>", circling without target, recon loiter)
       // have NO stated flight course: stay truthfully anchored at that place with heading = undefined and speed = 0!
       const isPositionFixOnly =
-        typeof st.heading !== "number" &&
-        typeof corridorHeading !== "number" &&
-        !st.isInboundApproach &&
-        (isReconLoiter ||
-          /\bover\s+the\s+city\b|\b(?:at|over|near)\s+[A-Z][A-Za-z'’-]+\s*\.?\s*$|над\s+містом|у\s+районі\s+[А-ЯІЇЄҐ]|біля\s+[А-ЯІЇЄҐ]|над\s+[А-ЯІЇЄҐ]/iu.test(
-            noteTail
-          ));
+        Boolean(st.isCircling && typeof st.heading !== "number") ||
+        (typeof st.heading !== "number" &&
+          typeof corridorHeading !== "number" &&
+          !st.isInboundApproach &&
+          (isReconLoiter ||
+            /\bover\s+the\s+city\b|\b(?:at|over|near)\s+[A-Z][A-Za-z'’-]+\s*\.?\s*$|над\s+містом|у\s+районі\s+[А-ЯІЇЄҐ]|біля\s+[А-ЯІЇЄҐ]|над\s+[А-ЯІЇЄҐ]/iu.test(
+              noteTail
+            )));
 
       const isJet = /реактив|jet/i.test(st.modelUk) || /реактив|jet/i.test(st.rawText);
       const isBallistic =
@@ -1373,6 +1396,7 @@ export class PublicOsintFeedSource {
           : lockedInwardHeading;
       const windAtTarget = this.getWindAt(st.place.lat, st.place.lon);
       const hasCorridorSpeed = typeof corridor.derivedSpeedMsById.get(st.id) === "number";
+      const derivedTurnRateDegPerSec = corridor.derivedTurnRateDegPerSecById.get(st.id);
       const kinematics = computeCorridorKinematics({
         anchorLat: st.place.lat,
         anchorLon: st.place.lon,
@@ -1387,6 +1411,8 @@ export class PublicOsintFeedSource {
         windVector: windAtTarget,
         isSubregionFallback: Boolean(st.isSubregionFallback),
         hasCorridorVerification: hasCorridorSpeed || typeof corridorHeading === "number",
+        isManeuvering: Boolean(st.isManeuvering),
+        turnRateDegPerSec: derivedTurnRateDegPerSec,
         destLat: st.destinationPlace?.lat,
         destLon: st.destinationPlace?.lon
       });
@@ -1428,6 +1454,9 @@ export class PublicOsintFeedSource {
       if (rssMatches > 0) {
         headingEvidenceTokens.push("multi_source_rss_corroborated");
       }
+      if (st.isManeuvering) {
+        headingEvidenceTokens.push("maneuvering_uav");
+      }
       const baseConfidence = st.isSubregionFallback ? 0.78 : (trailHistory && trailHistory.length >= 2 ? 0.92 : 0.88);
       bestByKey.set(
         objId,
@@ -1452,6 +1481,7 @@ export class PublicOsintFeedSource {
           confidence: Math.min(0.97, baseConfidence + (rssMatches > 0 ? 0.04 : 0)),
           isSynthetic: false,
           trailHistory,
+          turnRateDegPerSec: derivedTurnRateDegPerSec,
           evidence: [
             "official_air_force_bulletin",
             "air_defense_osint",

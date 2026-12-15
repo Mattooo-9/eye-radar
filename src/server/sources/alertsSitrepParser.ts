@@ -202,6 +202,8 @@ export interface SitrepAirThreat {
   heading?: number;
   isTrackedTarget: boolean;
   isInboundApproach?: boolean;
+  isManeuvering?: boolean;
+  isCircling?: boolean;
   isSubregionFallback?: boolean;
   rawText: string;
   sourceLabel: string;
@@ -588,6 +590,40 @@ function slugOf(place: GeoPoint): string {
 }
 
 const GENERIC_MODELS = new Set(["Ударний БпЛА", "Повітряна ціль (ПС ЗСУ)"]);
+const COURSE_CHANGE_RE =
+  /(?:змінив|змінює|змінили|повернув|повернули|розвернув(?:ся|ся)?|changed\s+course|changing\s+course|altered\s+course|turned|turning)\s+(?:курс\s+)?(?:на|у\s+напрямку|в\s+напрямку|toward(?:s)?|to)\s+([^.;|➡️()]+)/iu;
+const MANEUVER_OR_CIRCLING_RE =
+  /кружляє|кружляють|маневрує|маневрують|нарізає\s+кола|змінює\s+напрямок|постійно\s+змінює|circling|maneuvering|manoeuvring|looping|weaving/iu;
+
+function extractCourseChangeOutcome(
+  text: string,
+  originPlace: GeoPoint,
+  oblastHint?: string
+): { isManeuvering: boolean; isCircling: boolean; turnHeading?: number; turnDestination?: GeoPoint } {
+  const clean = text.trim();
+  const turnMatch = clean.match(COURSE_CHANGE_RE);
+  const hasCirclingCue = MANEUVER_OR_CIRCLING_RE.test(clean);
+  const isManeuvering = Boolean(turnMatch) || hasCirclingCue;
+  if (!turnMatch) {
+    return { isManeuvering, isCircling: hasCirclingCue };
+  }
+  const postTurnClause = turnMatch[1].trim();
+  const turnHeading = parseEnglishAirForceDirection(`heading toward ${postTurnClause}`, originPlace, oblastHint);
+  const { destination, destinationIsOblast } = extractOriginAndDestination(
+    `heading toward ${postTurnClause}`,
+    oblastHint ?? originPlace.oblast?.toLowerCase()
+  );
+  const turnDestination =
+    !destinationIsOblast && destination && !destination.isRegion && destination.nameUk !== originPlace.nameUk
+      ? destination
+      : undefined;
+  return {
+    isManeuvering: true,
+    isCircling: hasCirclingCue && typeof turnHeading !== "number" && !turnDestination,
+    turnHeading,
+    turnDestination
+  };
+}
 function isApproachingPlaceDirectly(
   cleanText: string,
   place: GeoPoint,
@@ -758,6 +794,10 @@ export function parseAlertsInUaSitrep(markdown: string, now = Date.now()): Parse
     }
 
     for (const place of targetPlaces) {
+      const cleanSec6PlaceText = stripRegionPrefix(rawPlaceBody);
+      const sec6Maneuver = !isBareWaypointPair
+        ? extractCourseChangeOutcome(cleanSec6PlaceText, place, oblastHintSec6)
+        : { isManeuvering: false, isCircling: false, turnHeading: undefined, turnDestination: undefined };
       const heading = isBareWaypointPair
         ? Math.round(
             calculateBearing(
@@ -767,18 +807,29 @@ export function parseAlertsInUaSitrep(markdown: string, now = Date.now()): Parse
               place.lon
             )
           ) % 360
-        : parseEnglishAirForceDirection(placeText, place);
+        : (sec6Maneuver.turnHeading ?? parseEnglishAirForceDirection(placeText, place, oblastHintSec6));
 
-      const cleanSec6PlaceText = stripRegionPrefix(rawPlaceBody);
+      const resolvedSec6Dest =
+        sec6Maneuver.turnDestination ??
+        (!isBareWaypointPair &&
+        targetPlaces.length === 1 &&
+        !destinationIsOblast &&
+        destination &&
+        !destination.isRegion &&
+        destination.nameUk !== place.nameUk
+          ? destination
+          : undefined);
+      const isCirclingSec6 = sec6Maneuver.isCircling && typeof heading !== "number" && !resolvedSec6Dest;
       const isInboundSec6 =
         !isBareWaypointPair &&
+        !isCirclingSec6 &&
         targetPlaces.length === 1 &&
         INBOUND_APPROACH_RE.test(cleanSec6PlaceText) &&
         isApproachingPlaceDirectly(
           cleanSec6PlaceText,
           place,
           origin,
-          destinationIsOblast ? undefined : destination,
+          destinationIsOblast ? undefined : (sec6Maneuver.turnDestination ?? destination),
           false
         );
 
@@ -788,18 +839,12 @@ export function parseAlertsInUaSitrep(markdown: string, now = Date.now()): Parse
         trackType,
         modelUk,
         place,
-        destinationPlace:
-          !isBareWaypointPair &&
-          targetPlaces.length === 1 &&
-          !destinationIsOblast &&
-          destination &&
-          !destination.isRegion &&
-          destination.nameUk !== place.nameUk
-            ? destination
-            : undefined,
+        destinationPlace: resolvedSec6Dest,
         heading,
         isTrackedTarget: true,
         isInboundApproach: isInboundSec6,
+        isManeuvering: sec6Maneuver.isManeuvering,
+        isCircling: isCirclingSec6,
         rawText: `${timeStr} · ${sourceRaw}: ${body}`,
         sourceLabel: sourceRaw || "Повітряні сили ЗСУ",
         section: "air_force_dispatch"
@@ -1006,9 +1051,11 @@ export function parseAlertsInUaSitrep(markdown: string, now = Date.now()): Parse
       continue;
     }
 
-    let heading = parseEnglishAirForceDirection(cleanTargetedNote, place, oblastHintSec4);
+    const sec4Maneuver = extractCourseChangeOutcome(cleanTargetedNote, place, oblastHintSec4);
+    let heading = sec4Maneuver.turnHeading ?? parseEnglishAirForceDirection(cleanTargetedNote, place, oblastHintSec4);
     if (typeof heading !== "number" && targetedNote !== noteText) {
-      heading = parseEnglishAirForceDirection(stripRegionPrefix(noteText), place, oblastHintSec4);
+      const fullManeuver = extractCourseChangeOutcome(stripRegionPrefix(noteText), place, oblastHintSec4);
+      heading = fullManeuver.turnHeading ?? parseEnglishAirForceDirection(stripRegionPrefix(noteText), place, oblastHintSec4);
     }
     // Sea-to-shore approaches ("з акваторії Чорного моря, курсом на Одесу/Чорноморськ") fly inward from the sea (NW ~325°)
     if (isSeaApproach && typeof heading !== "number") {
@@ -1018,14 +1065,15 @@ export function parseAlertsInUaSitrep(markdown: string, now = Date.now()): Parse
     const { origin: parsedOrigin, destination: parsedDest, destinationIsOblast } =
       extractOriginAndDestination(cleanTargetedNote, oblastHintSec4);
     let destinationPlace: GeoPoint | undefined =
-      !isSeaApproach &&
+      sec4Maneuver.turnDestination ??
+      (!isSeaApproach &&
       !destinationIsOblast &&
       parsedDest &&
       !parsedDest.isRegion &&
       parsedDest.nameUk !== place.nameUk &&
       (!parsedOrigin || parsedOrigin.nameUk === place.nameUk)
         ? parsedDest
-        : undefined;
+        : undefined);
 
     const hasTrackedCount = /\(\d+\s+tracked\)/i.test(headText) || /\(\d+\s+tracked\)/i.test(clean);
     const isBoilerplateSiren = !hasTrackedCount && BOILERPLATE_THREAT_SIREN_RE.test(noteText);
@@ -1077,16 +1125,18 @@ export function parseAlertsInUaSitrep(markdown: string, now = Date.now()): Parse
       }
     }
 
+    const isCirclingSec4 = sec4Maneuver.isCircling && typeof heading !== "number" && !destinationPlace;
     const isInboundApproach =
       isTrackedTarget &&
       !isSubregionFallback &&
+      !isCirclingSec4 &&
       (isSeaApproach ||
         (INBOUND_APPROACH_RE.test(cleanTargetedNote) &&
           isApproachingPlaceDirectly(
             cleanTargetedNote,
             place,
             parsedOrigin,
-            destinationIsOblast ? undefined : parsedDest,
+            destinationIsOblast ? undefined : (sec4Maneuver.turnDestination ?? parsedDest),
             isSeaApproach
           )));
 
@@ -1100,6 +1150,8 @@ export function parseAlertsInUaSitrep(markdown: string, now = Date.now()): Parse
       heading,
       isTrackedTarget,
       isInboundApproach,
+      isManeuvering: sec4Maneuver.isManeuvering,
+      isCircling: isCirclingSec4,
       isSubregionFallback,
       rawText: `${timeMatch[1]} — ${body}`,
       sourceLabel: "ПС ЗСУ / alerts.in.ua",
