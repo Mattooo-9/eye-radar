@@ -852,14 +852,14 @@ export function computeCorridorKinematics(params: {
   }
 
   const maxExcursionM = isBallistic
-    ? 95_000
+    ? 220_000
     : trackType === "munition"
-    ? 58_000
+    ? 150_000
     : trackType === "bomb"
-    ? 28_000
+    ? 42_000
     : isJet
-    ? 36_000
-    : 28_000;
+    ? 110_000
+    : 65_000;
   let capDistM = isManeuvering ? maxExcursionM * 0.55 : maxExcursionM;
   if (typeof effectiveDestLat === "number" && typeof effectiveDestLon === "number") {
     const dToDest = haversineMeters(startLat, startLon, effectiveDestLat, effectiveDestLon);

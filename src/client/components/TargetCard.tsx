@@ -377,6 +377,21 @@ export const TargetCard = ({
           </div>
         </div>
 
+        {/* Reference Type Profile (explicitly non-measured hardware differences: Geran-4 vs Geran-5, missiles, decoys) */}
+        {meta.referenceProfileUk && (
+          <div className="target-safety-note" style={{ marginBottom: 8, background: "rgba(15, 23, 42, 0.72)", borderColor: "rgba(56, 189, 248, 0.28)" }}>
+            <div style={{ fontWeight: 700, fontSize: 12, color: "#e2e8f0", marginBottom: 3 }}>
+              📋 {meta.referenceProfileUk.title}
+            </div>
+            <div style={{ fontSize: 11.5, color: "#cbd5e1", lineHeight: 1.38 }}>
+              {meta.referenceProfileUk.summary}
+            </div>
+            <div style={{ fontSize: 11, color: "#94a3b8", marginTop: 4 }}>
+              Довідка класу: {meta.referenceProfileUk.typicalSpeedUk} · {meta.referenceProfileUk.warheadOrRoleUk}
+            </div>
+          </div>
+        )}
+
         {/* Concise Civil Safety Guidance */}
         <div className="target-safety-note">
           <span>ℹ️ {meta.safetyNote}</span>

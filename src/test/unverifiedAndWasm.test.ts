@@ -13,8 +13,10 @@ import {
   shortestAngleDeltaDeg
 } from "../common/fastGeoKernel.js";
 import { UKRAINE_BORDER_POLYGON } from "../server/domain/geo.js";
-import { parseAlertsInUaSitrep } from "../server/sources/alertsSitrepParser.js";
+import { classifySitrepWeapon, parseAlertsInUaSitrep } from "../server/sources/alertsSitrepParser.js";
 import { PublicOsintFeedSource } from "../server/sources/publicOsintFeed.js";
+import { computeCorridorKinematics } from "../server/core/dataQualityEngine.js";
+import { getTargetDisplayMeta } from "../client/lib/targetSpecs.js";
 import {
   getPacketEpistemicState,
   inspectPacketTruthfulness
@@ -154,5 +156,47 @@ describe("Compiled rustc wasm32 geo/IMM engine & unverified OSINT signals", () =
     expect(ids.has("web:ZPRZ.CITY (Запоріжжя)")).toBe(true);
     expect(ids.has("web:Вежа (Вінниця)")).toBe(true);
     expect(ids.has("web:Гречка (Кропивницький)")).toBe(true);
+  });
+
+  it("distinguishes Geran-2/3/4/5, decoys & missile models with truthful reference profiles and smooth live motion", () => {
+    expect(classifySitrepWeapon("БпЛА Герань-5 на Київ").modelUk).toBe("Герань-5 (реактивний БпЛА)");
+    expect(classifySitrepWeapon("Ударний дрон Герань-4 на Полтаву").modelUk).toBe("Герань-4 (ударний БпЛА)");
+    expect(classifySitrepWeapon("Герань-3 / Shahed-238 біля Дніпра").modelUk).toBe("Герань-3 / Shahed-238 (реактивний БпЛА)");
+    expect(classifySitrepWeapon("БпЛА Герань-2 курсом на Одесу").modelUk).toBe("Герань-2 / Shahed-136 (ударний БпЛА)");
+    expect(classifySitrepWeapon("БпЛА Гербера над Сумами").modelUk).toBe("Гербера (БпЛА / імітатор)");
+    expect(classifySitrepWeapon("Ракета Калібр курсом на Львів").modelUk).toBe("Калібр (крилата ракета)");
+    expect(classifySitrepWeapon("Звичайний БпЛА на Чернігів").modelUk).toBe("Ударний БпЛА");
+
+    const metaG4 = getTargetDisplayMeta("uav", "osint-sitrep-poltava", "Герань-4 (ударний БпЛА) · Полтава");
+    const metaG5 = getTargetDisplayMeta("uav", "osint-sitrep-kyiv", "Герань-5 (реактивний БпЛА) · Київ");
+    expect(metaG4.referenceProfileUk?.title).toContain("Герань-4");
+    expect(metaG5.referenceProfileUk?.title).toContain("Герань-5");
+    expect(metaG4.referenceProfileUk?.typicalSpeedUk).not.toBe(metaG5.referenceProfileUk?.typicalSpeedUk);
+    expect(metaG5.iconKey).toBe("uav_jet");
+    expect(metaG4.iconKey).toBe("shahed_prop");
+
+    // Verify targets maintain active smooth real-time motion rather than stalling prematurely
+    const now = Date.now();
+    const uav5m = computeCorridorKinematics({
+      anchorLat: 50.0,
+      anchorLon: 32.0,
+      publishedAt: now - 5 * 60_000,
+      now,
+      headingDeg: 270,
+      trackType: "uav",
+      isJet: false
+    });
+    expect(uav5m.liveSpeedMs).toBeGreaterThanOrEqual(35);
+
+    const jet8m = computeCorridorKinematics({
+      anchorLat: 49.0,
+      anchorLon: 31.0,
+      publishedAt: now - 8 * 60_000,
+      now,
+      headingDeg: 310,
+      trackType: "uav",
+      isJet: true
+    });
+    expect(jet8m.liveSpeedMs).toBeGreaterThanOrEqual(65);
   });
 });

@@ -3,7 +3,6 @@ import maplibregl, { type Map } from "maplibre-gl";
 import type { ImpactEvent, TrackPacket } from "../hooks/useWsRadar";
 import type { TrustedLocation } from "../location/useTrustedLocation";
 import { destinationPoint, haversineMeters } from "../lib/geo";
-import { getSubsolarPoint, getTerminatorCoordinates, getLocalSolarStatus } from "../lib/solarTerminator";
 import { findNearestLandmark } from "../lib/landmarks";
 import { getLiveWeatherRadarTileUrl } from "../lib/weatherRadar";
 import { calculateSatellitePositions, type SatelliteTrack } from "../lib/satelliteRecon";
@@ -2619,35 +2618,12 @@ export const MapView = memo(({
       }
     };
 
-    const computeSolarLightingTargets = (m: Map) => {
-      const center = m.getCenter();
-      const effectiveDate = new Date(Date.now() - (timelineOffsetRef.current || 0) * 1000);
-      const localSun = getLocalSolarStatus(center.lat, center.lng, effectiveDate);
+    const applyClearSatelliteLighting = (m: Map): number => {
       const mode = solarModeRef.current || "auto";
-      const elev =
-        mode === "day" ? 25 : mode === "night" ? -18 : localSun.elevationDeg;
-
       const isExplicitNight = mode === "night";
-      const minBrightness = isExplicitNight ? 0.52 : 0.80;
-      const minSaturation = isExplicitNight ? -0.24 : -0.04;
-      let targetBrightness = 0.98;
-      let targetSaturation = 0.02;
-      let targetContrast = 0.14;
-      if (elev <= -8) {
-        targetBrightness = minBrightness;
-        targetSaturation = minSaturation;
-        targetContrast = isExplicitNight ? 0.20 : 0.15;
-      } else if (elev < 5) {
-        const dayFactor = (elev + 8) / 13; // 0.0 at -8° (night) -> 1.0 at +5° (daylight)
-        targetBrightness = Number((minBrightness + dayFactor * (0.98 - minBrightness)).toFixed(2));
-        targetSaturation = Number((minSaturation + dayFactor * (0.02 - minSaturation)).toFixed(2));
-        targetContrast = Number((0.18 - dayFactor * 0.04).toFixed(2));
-      }
-      return { elev, effectiveDate, targetBrightness, targetSaturation, targetContrast };
-    };
-
-    const applyImmediateSolarLighting = (m: Map) => {
-      const { targetBrightness, targetSaturation, targetContrast } = computeSolarLightingTargets(m);
+      const targetBrightness = isExplicitNight ? 0.85 : 1.0;
+      const targetSaturation = isExplicitNight ? -0.08 : 0.04;
+      const targetContrast = 0.12;
       const satLayer = m.getLayer("satellite-tiles-layer")
         ? "satellite-tiles-layer"
         : m.getLayer("esri-satellite-layer")
@@ -2661,6 +2637,11 @@ export const MapView = memo(({
           m.setPaintProperty(satLayer, "raster-contrast", targetContrast);
         } catch {}
       }
+      return targetBrightness;
+    };
+
+    const applyImmediateSolarLighting = (m: Map) => {
+      applyClearSatelliteLighting(m);
       // Normalize name-based symbol layers on external vector styles to prefer Ukrainian names
       // without clobbering numeric/code layers like OSM house numbers (`ofm-housenumber-labels`) or road shields!
       try {
@@ -2789,6 +2770,7 @@ export const MapView = memo(({
     map.on("zoom", triggerInstantRedraw);
     map.on("rotate", triggerInstantRedraw);
     map.on("pitch", triggerInstantRedraw);
+    map.on("render", triggerInstantRedraw);
     map.on("click", handleMapClick);
     map.on("mousemove", handleMouseMove);
 
@@ -2807,6 +2789,7 @@ export const MapView = memo(({
       map.off("zoom", triggerInstantRedraw);
       map.off("rotate", triggerInstantRedraw);
       map.off("pitch", triggerInstantRedraw);
+      map.off("render", triggerInstantRedraw);
       if (canvas && canvasContainer && canvas.parentElement === canvasContainer) {
         canvasContainer.removeChild(canvas);
       }
@@ -2835,8 +2818,22 @@ export const MapView = memo(({
     });
     if (currentStyleKeyRef.current !== resolved.styleKey) {
       currentStyleKeyRef.current = resolved.styleKey;
-      map.setStyle(resolved.style);
-      map.once("styledata", () => {
+      const syncAllOverlays = () => {
+        const isExplicitNight = (solarModeRef.current || "auto") === "night";
+        const satLayer = map.getLayer("satellite-tiles-layer")
+          ? "satellite-tiles-layer"
+          : map.getLayer("esri-satellite-layer")
+          ? "esri-satellite-layer"
+          : null;
+        if (satLayer) {
+          const b = isExplicitNight ? 0.85 : 1.0;
+          lastAppliedBrightnessRef.current = b;
+          try {
+            map.setPaintProperty(satLayer, "raster-brightness-max", b);
+            map.setPaintProperty(satLayer, "raster-saturation", isExplicitNight ? -0.08 : 0.04);
+            map.setPaintProperty(satLayer, "raster-contrast", 0.12);
+          } catch {}
+        }
         syncUkraineBorders(map, showFrontlineRef.current !== false);
         syncUkraineAlerts(
           map,
@@ -2846,7 +2843,13 @@ export const MapView = memo(({
           missileThreatOblastsRef.current
         );
         void syncWeatherLayer(map, Boolean(showWeatherRef.current), performanceTierRef.current === "LOW");
-      });
+        if (renderRef.current) {
+          renderRef.current();
+        }
+      };
+      map.setStyle(resolved.style);
+      map.once("style.load", syncAllOverlays);
+      map.once("idle", syncAllOverlays);
     }
   }, [mapStyleUrl, pmtilesUrl, preferLocalPmtiles, performanceTier, visionMode]);
 
@@ -2983,73 +2986,13 @@ export const MapView = memo(({
         const currentFilters = filtersRef.current;
         const currentSelected = selectedTargetRef.current;
 
-        // B. Dynamic Planetary & Local Solar Illumination
-        // Physical raster tile brightness updates on ALL tiers (0 FPS cost), while full-screen Canvas2D gradient washes are skipped on LOW-tier smartphones!
+        // B. Full-clarity satellite map lighting (zero night darkening / vignette wash)
         if (showDayNightRef.current !== false && visionModeRef.current === "satellite") {
-          const center = map.getCenter();
-          const effectiveDate = new Date(now - (timelineOffsetRef.current || 0) * 1000);
-          const localSun = getLocalSolarStatus(center.lat, center.lng, effectiveDate);
           const mode = solarModeRef.current || "auto";
-          const elev = mode === "day" ? 25 : mode === "night" ? -18 : localSun.elevationDeg;
-
-          if (!isLowTierFast) {
-            ctx.save();
-            // Draw curved astronomical solar terminator line across overview zoom only (cached every 30s to eliminate 10,800 projections/sec!)
-            if (mode === "auto" && zoom <= 8.0) {
-              if (now - lastTerminatorCalcRef.current > 30_000 || cachedTerminatorRef.current.length === 0) {
-                lastTerminatorCalcRef.current = now;
-                cachedTerminatorRef.current = getTerminatorCoordinates(effectiveDate);
-              }
-              const termCoords = cachedTerminatorRef.current;
-              if (termCoords.length > 2) {
-                ctx.beginPath();
-                let started = false;
-                for (const [tLon, tLat] of termCoords) {
-                  const pt = map.project([tLon, tLat]);
-                  if (!started) {
-                    ctx.moveTo(pt.x, pt.y);
-                    started = true;
-                  } else {
-                    ctx.lineTo(pt.x, pt.y);
-                  }
-                }
-                ctx.strokeStyle = "rgba(251, 191, 36, 0.35)";
-                ctx.lineWidth = 1.5;
-                ctx.setLineDash([6, 4]);
-                ctx.stroke();
-                ctx.setLineDash([]);
-              }
-            }
-
-            if (elev < 0) {
-              // Keep realistic Esri satellite terrain crisp & legible at night (gentle tint on auto, deeper on manual night mode)
-              const nightFactor = Math.min(1, Math.max(0, -elev / 12));
-              const isExplicitNight = mode === "night";
-              const baseAlpha = (isExplicitNight ? 0.28 : 0.11) * nightFactor;
-
-              const nightGrad = ctx.createLinearGradient(0, 0, 0, height);
-              nightGrad.addColorStop(0, `rgba(4, 10, 26, ${baseAlpha + (isExplicitNight ? 0.08 : 0.03)})`);
-              nightGrad.addColorStop(1, `rgba(2, 6, 20, ${baseAlpha})`);
-              ctx.fillStyle = nightGrad;
-              ctx.fillRect(0, 0, width, height);
-
-              if (elev > -12) {
-                const twilightFactor = 1 - -elev / 12;
-                const twiGrad = ctx.createLinearGradient(0, height * 0.7, 0, height);
-                twiGrad.addColorStop(0, "rgba(217, 119, 6, 0)");
-                twiGrad.addColorStop(1, `rgba(217, 119, 6, ${0.14 * twilightFactor})`);
-                ctx.fillStyle = twiGrad;
-                ctx.fillRect(0, height * 0.7, width, height * 0.3);
-              }
-            } else if (elev < 10) {
-              const goldenFactor = (10 - elev) / 10;
-              ctx.fillStyle = `rgba(245, 158, 11, ${goldenFactor * 0.07})`;
-              ctx.fillRect(0, 0, width, height);
-            }
-            ctx.restore();
-          }
-
-          // Physical MapLibre satellite tile brightness synchronization (instant on mode change, 2s throttle otherwise)
+          const isExplicitNight = mode === "night";
+          const targetBrightness = isExplicitNight ? 0.85 : 1.0;
+          const targetSaturation = isExplicitNight ? -0.08 : 0.04;
+          const targetContrast = 0.12;
           if (now - lastBrightnessCheckRef.current > 2000 || lastAppliedBrightnessRef.current < 0) {
             lastBrightnessCheckRef.current = now;
             const satLayer = map.getLayer("satellite-tiles-layer")
@@ -3057,32 +3000,13 @@ export const MapView = memo(({
               : map.getLayer("esri-satellite-layer")
               ? "esri-satellite-layer"
               : null;
-            if (satLayer) {
-              const isExplicitNight = mode === "night";
-              const minBrightness = isExplicitNight ? 0.52 : 0.78;
-              const minSaturation = isExplicitNight ? -0.26 : -0.06;
-              let targetBrightness = 0.98;
-              let targetSaturation = 0.02;
-              let targetContrast = 0.14;
-              if (elev <= -8) {
-                targetBrightness = minBrightness;
-                targetSaturation = minSaturation;
-                targetContrast = isExplicitNight ? 0.20 : 0.15;
-              } else if (elev < 5) {
-                const dayFactor = (elev + 8) / 13;
-                targetBrightness = Number((minBrightness + dayFactor * (0.98 - minBrightness)).toFixed(2));
-                targetSaturation = Number((minSaturation + dayFactor * (0.02 - minSaturation)).toFixed(2));
-                targetContrast = Number((0.18 - dayFactor * 0.04).toFixed(2));
-              }
-
-              if (Math.abs(targetBrightness - lastAppliedBrightnessRef.current) > 0.01) {
-                lastAppliedBrightnessRef.current = targetBrightness;
-                try {
-                  map.setPaintProperty(satLayer, "raster-brightness-max", targetBrightness);
-                  map.setPaintProperty(satLayer, "raster-saturation", targetSaturation);
-                  map.setPaintProperty(satLayer, "raster-contrast", targetContrast);
-                } catch {}
-              }
+            if (satLayer && Math.abs(targetBrightness - lastAppliedBrightnessRef.current) > 0.01) {
+              lastAppliedBrightnessRef.current = targetBrightness;
+              try {
+                map.setPaintProperty(satLayer, "raster-brightness-max", targetBrightness);
+                map.setPaintProperty(satLayer, "raster-saturation", targetSaturation);
+                map.setPaintProperty(satLayer, "raster-contrast", targetContrast);
+              } catch {}
             }
           }
         }
@@ -3230,7 +3154,7 @@ export const MapView = memo(({
             const prev = targetInterpRef.current[id];
             const latCos = Math.cos((lat * Math.PI) / 180) || 1;
             const localReceivedAt = trackStore.getReceivedAt(id) ?? now;
-            const packetAgeSec = Math.max(0, Math.min(8.0, (now - localReceivedAt) / 1000));
+            const packetAgeSec = Math.max(0, Math.min(12.0, (now - localReceivedAt) / 1000));
 
             // Dead-reckoned true position calculated from latest packet timestamp along verified course
             const pHeadingRad = (effectiveHeading * Math.PI) / 180;

@@ -766,11 +766,12 @@ export class PublicOsintFeedSource {
    */
   private getLiveSitrepTargets(now: number): SitrepAirThreat[] {
     const getMaxAgeMs = (t: SitrepAirThreat, isSec6 = false): number => {
-      if (t.trackType === "bomb") return 8 * 60_000;
-      if (t.trackType === "munition") return 10 * 60_000;
-      // §6 Air Force dispatches stay active up to 22 min while the oblast's official air-raid siren remains active
-      // (superseded immediately on all-clear or newer corridor sightings); §4 `(N tracked)` rows stay active up to 38 min.
-      if (isSec6) return 22 * 60_000;
+      if (t.trackType === "bomb") return 10 * 60_000;
+      if (t.trackType === "munition") return 14 * 60_000;
+      const isJetThreat = /реактив|jet|герань-?3|герань-?5|geran-?3|geran-?5|shahed-?238/iu.test(
+        `${t.modelUk} ${t.rawText}`
+      );
+      if (isSec6) return isJetThreat ? 25 * 60_000 : 35 * 60_000;
       return 38 * 60_000;
     };
 
@@ -1373,7 +1374,7 @@ export class PublicOsintFeedSource {
         lat: t.place.lat,
         lon: t.place.lon,
         trackType: t.trackType,
-        isJet: /реактив|jet/i.test(t.modelUk) || /реактив|jet/i.test(t.rawText),
+        isJet: /реактив|jet|герань-?3|герань-?5|geran-?3|geran-?5|shahed-?238/i.test(t.modelUk) || /реактив|jet|герань-?3|герань-?5|geran-?3|geran-?5|shahed-?238/i.test(t.rawText),
         heading: t.heading
       }))
     );
@@ -1403,7 +1404,7 @@ export class PublicOsintFeedSource {
         text: st.rawText,
         publishedAt: st.publishedAt,
         now,
-        maxAgeMs: 35 * 60 * 1000,
+        maxAgeMs: 38 * 60 * 1000,
         lat: st.place.lat,
         lon: st.place.lon,
         targetType: st.trackType,
@@ -1479,7 +1480,7 @@ export class PublicOsintFeedSource {
               noteTail
             )));
 
-      const isJet = /реактив|jet/i.test(st.modelUk) || /реактив|jet/i.test(st.rawText);
+      const isJet = /реактив|jet|герань-?3|герань-?5|geran-?3|geran-?5|shahed-?238/i.test(st.modelUk) || /реактив|jet|герань-?3|герань-?5|geran-?3|geran-?5|shahed-?238/i.test(st.rawText);
       const isBallistic =
         st.trackType === "munition" &&
         /баліст|іскандер|кинджал|циркон|ballistic|iskander|kinzhal|zircon|kn-23/iu.test(
@@ -1821,12 +1822,14 @@ export class PublicOsintFeedSource {
           ? Math.round(newestItem.heading)
           : undefined;
       const cleanSourceName = newestItem.channel.replace(/^(?:web|gov):/, "");
-      const typeLabel =
-        newestItem.targetType === "munition"
-          ? `Ракета (неперевірене) · ${cluster.place.nameUk}`
-          : newestItem.targetType === "bomb"
-          ? `КАБ (неперевірене) · ${cluster.place.nameUk}`
-          : `БпЛА (неперевірене) · ${cluster.place.nameUk}`;
+      const explicitTypeBase = newestItem.model && !/не уточнено|повітряна ціль/i.test(newestItem.model)
+        ? newestItem.model
+        : newestItem.targetType === "munition"
+        ? "Ракета"
+        : newestItem.targetType === "bomb"
+        ? "КАБ"
+        : "БпЛА";
+      const typeLabel = `${explicitTypeBase} (неперевірене) · ${cluster.place.nameUk}`;
 
       bestByKey.set(
         objectId,
@@ -2180,7 +2183,25 @@ export class PublicOsintFeedSource {
               matchedFeedRecords += 1;
 
               const rssModel =
-                rssTargetType === "munition"
+                /геран[ьі]?\s*-?\s*5|geran\s*-?\s*5/i.test(combinedText)
+                  ? "Герань-5 (реактивний БпЛА)"
+                  : /геран[ьі]?\s*-?\s*4|geran\s*-?\s*4/i.test(combinedText)
+                  ? "Герань-4 (ударний БпЛА)"
+                  : /геран[ьі]?\s*-?\s*3|geran\s*-?\s*3|shahed\s*-?\s*238/i.test(combinedText)
+                  ? "Герань-3 / Shahed-238 (реактивний БпЛА)"
+                  : /геран[ьі]?\s*-?\s*2|geran\s*-?\s*2|shahed\s*-?\s*136|шахед|shahed/i.test(combinedText)
+                  ? "Герань-2 / Shahed-136 (ударний БпЛА)"
+                  : /гербер/i.test(combinedText)
+                  ? "Гербера (БпЛА / імітатор)"
+                  : /пароді/i.test(combinedText)
+                  ? "Пародія (БпЛА-імітатор)"
+                  : /італмас/i.test(combinedText)
+                  ? "Італмас (ударний БпЛА)"
+                  : /молні|молния/i.test(combinedText)
+                  ? "Молнія (ударний БпЛА)"
+                  : /ланцет/i.test(combinedText)
+                  ? "Ланцет (баражуючий боєприпас)"
+                  : rssTargetType === "munition"
                   ? "Ракетна загроза"
                   : rssTargetType === "bomb"
                   ? "КАБ / УМПК"
@@ -2188,7 +2209,7 @@ export class PublicOsintFeedSource {
                   ? "Реактивний БпЛА"
                   : /гербер|пароді|імітат|розвід|zala|supercam|орлан/i.test(combinedText)
                   ? "БпЛА-імітатор / розвідник"
-                  : "Активний БпЛА (зведення)";
+                  : "Ударний БпЛА";
 
               const parsedRss = parseOsintBulletin(combinedText, effectiveTs, now)[0];
               const exists = this.recentCorroboratingBulletins.some(

@@ -529,22 +529,91 @@ export function parseEnglishAirForceDirection(
 
 export function classifySitrepWeapon(text: string): { trackType: TrackType; modelUk: string } {
   const t = text.toLowerCase();
-  if (/ballistic|iskander|kinzhal|zircon|aeroballistic|баліст|іскандер|кинджал|циркон/i.test(t)) {
+  if (/кинджал|kinzhal|х-47/i.test(t)) {
+    return { trackType: "munition", modelUk: "Кинджал (аеробалістична ракета)" };
+  }
+  if (/циркон|zircon/i.test(t)) {
+    return { trackType: "munition", modelUk: "Циркон (гіперзвукова ракета)" };
+  }
+  if (/іскандер-?м|iskander-?m|kn-23/i.test(t)) {
+    return { trackType: "munition", modelUk: "Іскандер-М (балістична ракета)" };
+  }
+  if (/іскандер-?к|iskander-?k/i.test(t)) {
+    return { trackType: "munition", modelUk: "Іскандер-К (крилата ракета)" };
+  }
+  if (/ballistic|iskander|aeroballistic|баліст|іскандер|с-300|с-400/i.test(t)) {
     return { trackType: "munition", modelUk: "Балістична ракета" };
   }
-  if (text.includes("🚀") || /cruise missile|kalibr|kh-101|kh-59|kh-69|high-speed target|missile|ракет/i.test(t)) {
+  if (/калібр|kalibr/i.test(t)) {
+    return { trackType: "munition", modelUk: "Калібр (крилата ракета)" };
+  }
+  if (/х-101|х-555|kh-101|kh-555/i.test(t)) {
+    return { trackType: "munition", modelUk: "Х-101 / Х-555 (крилата ракета)" };
+  }
+  if (/х-59|х-69|kh-59|kh-69/i.test(t)) {
+    return { trackType: "munition", modelUk: "Х-59 / Х-69 (керована авіаракета)" };
+  }
+  if (/х-22|х-32|kh-22|kh-32/i.test(t)) {
+    return { trackType: "munition", modelUk: "Х-22 / Х-32 (надзвукова ракета)" };
+  }
+  if (/онікс|onyx/i.test(t)) {
+    return { trackType: "munition", modelUk: "Онікс (протикорабельна ракета)" };
+  }
+  if (text.includes("🚀") || /cruise missile|high-speed target|missile|ракет/i.test(t)) {
     return { trackType: "munition", modelUk: "Крилата ракета" };
   }
   if (text.includes("💣") || /guided aerial bomb|glide bomb|gliding bomb|\bkab\b|umpk|каб|умпк|авіабомб/i.test(t)) {
     return { trackType: "bomb", modelUk: "КАБ / УМПК" };
   }
+  if (/геран[ьі]?\s*-?\s*5|geran\s*-?\s*5/i.test(t)) {
+    return { trackType: "uav", modelUk: "Герань-5 (реактивний БпЛА)" };
+  }
+  if (/геран[ьі]?\s*-?\s*4|geran\s*-?\s*4/i.test(t)) {
+    return { trackType: "uav", modelUk: "Герань-4 (ударний БпЛА)" };
+  }
+  if (/геран[ьі]?\s*-?\s*3|geran\s*-?\s*3|shahed\s*-?\s*238|шахед\s*-?\s*238/i.test(t)) {
+    return { trackType: "uav", modelUk: "Герань-3 / Shahed-238 (реактивний БпЛА)" };
+  }
+  if (/геран[ьі]?\s*-?\s*2|geran\s*-?\s*2|shahed\s*-?\s*136|шахед\s*-?\s*136/i.test(t)) {
+    return { trackType: "uav", modelUk: "Герань-2 / Shahed-136 (ударний БпЛА)" };
+  }
+  if (/гербер|gerbera/i.test(t)) {
+    return { trackType: "uav", modelUk: "Гербера (БпЛА / імітатор)" };
+  }
+  if (/пароді|parodia/i.test(t)) {
+    return { trackType: "uav", modelUk: "Пародія (БпЛА-імітатор)" };
+  }
+  if (/італмас|italmas/i.test(t)) {
+    return { trackType: "uav", modelUk: "Італмас (ударний БпЛА)" };
+  }
+  if (/бм-?35|bm-?35/i.test(t)) {
+    return { trackType: "uav", modelUk: "БМ-35 (ударний БпЛА)" };
+  }
+  if (/молні|молния|molniya/i.test(t)) {
+    return { trackType: "uav", modelUk: "Молнія (ударний БпЛА)" };
+  }
+  if (/ланцет|lancet/i.test(t)) {
+    return { trackType: "uav", modelUk: "Ланцет (баражуючий боєприпас)" };
+  }
   if (text.includes("🏍") || /jet-powered|jet uav|jet drone|turbojet|реактив/i.test(t)) {
     return { trackType: "uav", modelUk: "Реактивний БпЛА" };
   }
-  if (text.includes("🛸") || /reconnaissance|recon\s+uav|recon\s+drone|orlan|zala|supercam|розвід/i.test(t)) {
+  if (/орлан|orlan/i.test(t)) {
+    return { trackType: "uav", modelUk: "Орлан-10 (розвідувальний БпЛА)" };
+  }
+  if (/supercam|суперкам/i.test(t)) {
+    return { trackType: "uav", modelUk: "Supercam (розвідувальний БпЛА)" };
+  }
+  if (/zala/i.test(t)) {
+    return { trackType: "uav", modelUk: "ZALA (розвідувальний БпЛА)" };
+  }
+  if (text.includes("🛸") || /reconnaissance|recon\s+uav|recon\s+drone|розвід/i.test(t)) {
     return { trackType: "uav", modelUk: "Розвідувальний БпЛА" };
   }
-  if (text.includes("🛵") || /attack drone|strike drone|\buav\b|drone|shahed|geran|бпла|дрон/i.test(t)) {
+  if (/шахед|shahed|геран[ьі]?|geran/i.test(t)) {
+    return { trackType: "uav", modelUk: "Ударний БпЛА типу Герань / Shahed" };
+  }
+  if (text.includes("🛵") || /attack drone|strike drone|\buav\b|drone|бпла|дрон/i.test(t)) {
     return { trackType: "uav", modelUk: "Ударний БпЛА" };
   }
   return { trackType: "uav", modelUk: "Повітряна ціль (ПС ЗСУ)" };

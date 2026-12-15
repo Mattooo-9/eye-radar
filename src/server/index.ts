@@ -1504,6 +1504,7 @@ const server = createServer(async (req, res) => {
         });
         return;
       }
+      void botManager.broadcastThreatAlerts(trackManager.snapshot(false));
       json(res, 200, {
         ok: true,
         saved: true,
@@ -1626,6 +1627,7 @@ const server = createServer(async (req, res) => {
         json(res, 403, { ok: false, error: "Доступ заблоковано: підписка неможлива." });
         return;
       }
+      void botManager.broadcastThreatAlerts(trackManager.snapshot(false));
       json(res, 200, { ok: true, subscribed: true, chatId, lat: minLat, lon: minLon, radiusKm });
     } catch {
       json(res, 400, { error: "Invalid payload" });

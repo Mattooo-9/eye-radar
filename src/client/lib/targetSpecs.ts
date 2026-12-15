@@ -6,6 +6,13 @@ import { resolveTargetIconKey, type TacticalIconKey } from "./tacticalSvgIcons";
 
 export type ClientDataCategory = "unverified_report" | "osint_message" | "sensor_observation";
 
+export interface TargetReferenceProfile {
+  title: string;
+  summary: string;
+  typicalSpeedUk: string;
+  warheadOrRoleUk: string;
+}
+
 export interface TargetDisplayMeta {
   modelName: string;
   categoryLabel: string;
@@ -15,6 +22,7 @@ export interface TargetDisplayMeta {
   color: string;
   iconKey: TacticalIconKey;
   safetyNote: string;
+  referenceProfileUk?: TargetReferenceProfile;
 }
 
 export interface AltitudeSummary {
@@ -97,6 +105,139 @@ export function getHeadingVectorDescription(
   };
 }
 
+function resolveReferenceProfileUk(type: string, cleanModel: string): TargetReferenceProfile | undefined {
+  const m = cleanModel.toLowerCase();
+  if (/геран[ьі]?\s*-?\s*5|geran\s*-?\s*5/i.test(m)) {
+    return {
+      title: "Герань-5 — реактивний далекобійний ударний БпЛА",
+      summary: "Модернізований турбореактивний дрон нового покоління (більша дальність, висока швидкість і подовжений фюзеляж у порівнянні з Герань-2/4).",
+      typicalSpeedUk: "орієнт. ~450–600 км/год (реактивна тяга)",
+      warheadOrRoleUk: "до ~90 кг БЧ · важко перехоплюється мобільними вогневими групами"
+    };
+  }
+  if (/геран[ьі]?\s*-?\s*4|geran\s*-?\s*4/i.test(m)) {
+    return {
+      title: "Герань-4 — оновлений ударний БпЛА типу «літаюче крило»",
+      summary: "Посилена версія ударного дрона з вищим корисним навантаженням, покращеною навігацією та захистом від РЕБ (відрізняється від турбореактивної Герань-5).",
+      typicalSpeedUk: "орієнт. ~180–220 км/год (поршневий / штовхаючий гвинт)",
+      warheadOrRoleUk: "посилена БЧ ~50–90 кг · тривале барражування та маневрування"
+    };
+  }
+  if (/геран[ьі]?\s*-?\s*3|geran\s*-?\s*3|shahed\s*-?\s*238|шахед\s*-?\s*238/i.test(m)) {
+    return {
+      title: "Герань-3 / Shahed-238 — реактивний ударний БпЛА",
+      summary: "Реактивна версія Shahed-136 у чорному радіопоглинальному корпусі з турбореактивним двигуном.",
+      typicalSpeedUk: "орієнт. ~450–550 км/год",
+      warheadOrRoleUk: "ударна БЧ ~40–50 кг · швидкий підліт по ППО"
+    };
+  }
+  if (/геран[ьі]?\s*-?\s*2|shahed\s*-?\s*136|шахед|shahed/i.test(m)) {
+    return {
+      title: "Герань-2 / Shahed-136 — ударний БпЛА-камікадзе",
+      summary: "Базовий баражуючий дрон з гвинтовим двигуном у типовій схемі «літаюче крило».",
+      typicalSpeedUk: "орієнт. ~150–185 км/год",
+      warheadOrRoleUk: "БЧ ~40–50 кг · характерний гучний звук двигуна («мопед»)"
+    };
+  }
+  if (/гербер|gerbera/i.test(m)) {
+    return {
+      title: "Гербера — легкий багатоцільовий БпЛА / хибна ціль",
+      summary: "Дешевий пінопластово-фанерний БпЛА для розвантаження ППО, оптико-електронної розвідки або як ретранслятор (рідше з невеликою БЧ).",
+      typicalSpeedUk: "орієнт. ~130–160 км/год",
+      warheadOrRoleUk: "імітатор / розвідник (перевантаження систем ППО)"
+    };
+  }
+  if (/пароді|parodia/i.test(m)) {
+    return {
+      title: "Пародія — безбойовий БпЛА-імітатор",
+      summary: "Легкий дрон-приманка з лінзою Люнеберга для імітації великої ЕПР на радарах ППО.",
+      typicalSpeedUk: "орієнт. ~120–150 км/год",
+      warheadOrRoleUk: "хибна ціль (зазвичай без бойової частини)"
+    };
+  }
+  if (/італмас|italmas/i.test(m)) {
+    return {
+      title: "Італмас (Виріб-54) — середньодальній ударний БпЛА",
+      summary: "Дрон-камікадзе з переднім тягнучим гвинтом і більшим паливним баком у крилах.",
+      typicalSpeedUk: "орієнт. ~140–170 км/год",
+      warheadOrRoleUk: "ударний дрон середньої дальності"
+    };
+  }
+  if (/молні|молния|molniya/i.test(m)) {
+    return {
+      title: "Молнія — легкий ударний БпЛА літакового типу",
+      summary: "Бюджетний ударний дрон ближньої/середньої дальності (переважно по прифронтових містах).",
+      typicalSpeedUk: "орієнт. ~100–130 км/год",
+      warheadOrRoleUk: "легка осколково-фугасна БЧ ~3–7 кг"
+    };
+  }
+  if (/ланцет|lancet/i.test(m)) {
+    return {
+      title: "Ланцет — тактичний баражуючий боєприпас",
+      summary: "Високоточний дрон з Х-подібним крилом для ударів у тактичному тилу.",
+      typicalSpeedUk: "орієнт. ~110 км/год (пікірування до ~300 км/год)",
+      warheadOrRoleUk: "кумулятивна / осколково-фугасна БЧ"
+    };
+  }
+  if (/орлан|orlan|zala|supercam|суперкам|розвід/i.test(m)) {
+    return {
+      title: cleanModel || "Розвідувальний БпЛА",
+      summary: "Високоплановий розвідник оптичної/РТР фіксації; часто передує ракетному чи дроновому удару.",
+      typicalSpeedUk: "орієнт. ~90–140 км/год",
+      warheadOrRoleUk: "коригування вогню та дорозвідка цілей"
+    };
+  }
+  if (/реактив|jet/i.test(m)) {
+    return {
+      title: cleanModel || "Реактивний БпЛА",
+      summary: "Дрон із турбореактивним двигуном та значно вищою швидкістю підльоту, ніж звичайні гвинтові БпЛА.",
+      typicalSpeedUk: "орієнт. ~400–550 км/год",
+      warheadOrRoleUk: "скорочений час реакції до підльоту"
+    };
+  }
+  if (type === "uav") {
+    return {
+      title: cleanModel || "Ударний БпЛА",
+      summary: "Зафіксований безпілотник без уточнення конкретної модифікації (Герань-2/4/5, Гербера тощо) у першоджерелі.",
+      typicalSpeedUk: "орієнт. ~140–190 км/год (за класом)",
+      warheadOrRoleUk: "повітряна загроза · точний тип не оприлюднено"
+    };
+  }
+  if (type === "munition") {
+    if (/кинджал|kinzhal|аеробаліст/i.test(m)) {
+      return {
+        title: "Кинджал (Х-47М2) — аеробалістична ракета",
+        summary: "Запускається з літаків МіГ-31К; рухається по квазібалістичній траєкторії з мінімальним часом підльоту.",
+        typicalSpeedUk: "гіперзвукова/висока на марші",
+        warheadOrRoleUk: "боєприпас високої руйнівної сили — негайне укриття"
+      };
+    }
+    if (/іскандер|баліст|ballistic|kn-23/i.test(m)) {
+      return {
+        title: cleanModel || "Балістична ракета",
+        summary: "Наземний оперативно-тактичний ракетний пуск по балістичній дузі (час підльоту 1–4 хв).",
+        typicalSpeedUk: "надзвукова / балістична траєкторія",
+        warheadOrRoleUk: "критична небезпека — капітальне укриття"
+      };
+    }
+    return {
+      title: cleanModel || "Крилата / керована ракета",
+      summary: "Низьковисотна крилата або авіаційна ракета зі зміною маршруту польоту.",
+      typicalSpeedUk: "орієнт. ~800–950 км/год",
+      warheadOrRoleUk: "боєприпас великої дальності — перебувайте в укритті"
+    };
+  }
+  if (type === "bomb") {
+    return {
+      title: cleanModel || "КАБ / УМПК (керована авіабомба)",
+      summary: "Скидається тактичною авіацією з великої висоти поблизу лінії фронту чи кордону.",
+      typicalSpeedUk: "плануючий політ ~500–800 км/год (час 1–3 хв)",
+      warheadOrRoleUk: "фугасна авіабомба 250–1500+ кг"
+    };
+  }
+  return undefined;
+}
+
 /**
  * Returns factual, source-grounded display metadata without fabricated military specs.
  */
@@ -130,6 +271,7 @@ export function getTargetDisplayMeta(
       : "РЕАЛЬНИЙ ТРАНСПОНДЕР (ADS-B)";
 
   const cleanModel = (packetModel || "").replace(/\s*\(OSINT\)/gi, "").trim();
+  const referenceProfileUk = resolveReferenceProfileUk(type, cleanModel);
   if (isThermalHotspot) {
     return {
       modelName: cleanModel || "Теплова аномалія NASA FIRMS (VIIRS)",
@@ -176,6 +318,7 @@ export function getTargetDisplayMeta(
       threatLevel: "CRITICAL",
       color: isAeroballistic ? "#ff1e56" : isBallistic ? "#ff3b1f" : "#f97316",
       iconKey,
+      referenceProfileUk,
       safetyNote:
         isAeroballistic || isBallistic
           ? "Надвисока швидкість підльоту. Негайно перейдіть у капітальне укриття!"
@@ -192,6 +335,7 @@ export function getTargetDisplayMeta(
       threatLevel: "CRITICAL",
       color: "#eab308",
       iconKey: "kab_bomb",
+      referenceProfileUk,
       safetyNote: "Негайно перейдіть в укриття або захищене приміщення."
     };
   }
@@ -211,6 +355,7 @@ export function getTargetDisplayMeta(
       threatLevel: isRecon ? "MEDIUM" : "HIGH",
       color: isJet ? "#f43f5e" : isRecon ? "#f59e0b" : "#ef4444",
       iconKey,
+      referenceProfileUk,
       safetyNote: isRecon
         ? "Можлива дорозвідка цілей перед ударом. Слідкуйте за офіційними сповіщеннями."
         : "Слідкуйте за офіційними сповіщеннями та тримайтесь подалі від вікон."

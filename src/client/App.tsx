@@ -466,7 +466,7 @@ export const App = () => {
     const interval = setInterval(() => {
       if (typeof document !== "undefined" && document.hidden) return;
       void fetchAlerts();
-    }, 15_000);
+    }, 8_000);
 
     if (typeof document !== "undefined") {
       document.addEventListener("visibilitychange", handleAlertsWake);

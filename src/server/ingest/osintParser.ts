@@ -151,8 +151,29 @@ function classifyKinematics(effectiveType: TrackType, text: string): {
     };
   }
 
-  // Truthful UAV descriptors: never upgrade generic "БпЛА" to specific hardware models unless stated in text,
-  // and never assign fake measured speeds to textual OSINT bulletins
+  if (effectiveType === "uav") {
+    if (/геран[ьі]?\s*-?\s*5|geran\s*-?\s*5/i.test(lower)) {
+      return { speed: 0, model: "Герань-5 (реактивний БпЛА)", maxAgeMs: 12 * 60 * 1000 };
+    }
+    if (/геран[ьі]?\s*-?\s*4|geran\s*-?\s*4/i.test(lower)) {
+      return { speed: 0, model: "Герань-4 (ударний БпЛА)", maxAgeMs: 12 * 60 * 1000 };
+    }
+    if (/геран[ьі]?\s*-?\s*3|shahed\s*-?\s*238|шахед\s*-?\s*238/i.test(lower)) {
+      return { speed: 0, model: "Герань-3 / Shahed-238 (реактивний БпЛА)", maxAgeMs: 12 * 60 * 1000 };
+    }
+    if (/геран[ьі]?\s*-?\s*2|shahed\s*-?\s*136|шахед\s*-?\s*136/i.test(lower)) {
+      return { speed: 0, model: "Герань-2 / Shahed-136 (ударний БпЛА)", maxAgeMs: 12 * 60 * 1000 };
+    }
+    if (lower.includes("гербера")) {
+      return { speed: 0, model: "Гербера (БпЛА / імітатор)", maxAgeMs: 12 * 60 * 1000 };
+    }
+    if (lower.includes("пародія")) {
+      return { speed: 0, model: "Пародія (БпЛА-імітатор)", maxAgeMs: 12 * 60 * 1000 };
+    }
+    if (lower.includes("італмас")) {
+      return { speed: 0, model: "Італмас (ударний БпЛА)", maxAgeMs: 12 * 60 * 1000 };
+    }
+  }
   if (isReactive) {
     return {
       speed: 0,
@@ -163,18 +184,21 @@ function classifyKinematics(effectiveType: TrackType, text: string): {
   if (isRecon) {
     return {
       speed: 0,
-      model: "Розвідувальний БпЛА",
+      model: lower.includes("орлан")
+        ? "Орлан-10 (розвідувальний БпЛА)"
+        : lower.includes("supercam")
+        ? "Supercam (розвідувальний БпЛА)"
+        : lower.includes("zala")
+        ? "ZALA (розвідувальний БпЛА)"
+        : "Розвідувальний БпЛА",
       maxAgeMs: 12 * 60 * 1000
     };
   }
   if (isExplicitShahed) {
-    const isDecoy = lower.includes("гербера") || lower.includes("пародія") || lower.includes("імітат");
     const literallyNamedShahed = lower.includes("шахед") || lower.includes("shahed");
     return {
       speed: 0,
-      model: isDecoy
-        ? "БпЛА-імітатор (Гербера / Пародія)"
-        : literallyNamedShahed
+      model: literallyNamedShahed
         ? "Ударний БпЛА (Герань / Shahed)"
         : "Ударний БпЛА (Герань / Італмас)",
       maxAgeMs: 12 * 60 * 1000

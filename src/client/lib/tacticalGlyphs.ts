@@ -21,7 +21,10 @@ export interface GlyphRenderOptions {
 
 type GlyphVariant =
   | "shahed_prop"
+  | "uav_geran4"
+  | "uav_geran5"
   | "uav_jet"
+  | "uav_decoy"
   | "uav_recon"
   | "missile_aeroballistic"
   | "missile_ballistic"
@@ -57,6 +60,9 @@ function resolveGlyphVariant(type: string, model: string): GlyphVariant {
   if (type === "fpv") return "fpv_quad";
   if (type === "helicopter") return "helicopter";
   if (type === "unknown") return "unknown_contact";
+  if (/геран[ьі]?\s*-?\s*5|geran\s*-?\s*5/i.test(model)) return "uav_geran5";
+  if (/геран[ьі]?\s*-?\s*4|geran\s*-?\s*4/i.test(model)) return "uav_geran4";
+  if (/гербер|пароді|імітат|молні|молния/i.test(model)) return "uav_decoy";
   if (/розвід|recon|orlan|zala|supercam|орлан|суперкам/i.test(model)) return "uav_recon";
   if (/реактив|jet|238|герань-3|geran-3/i.test(model)) return "uav_jet";
   return "shahed_prop";
@@ -541,6 +547,117 @@ function drawStaticAirframe(
     return;
   }
 
+  if (variant === "uav_geran5") {
+    // Geran-5: elongated streamlined dark graphite jet-strike fuselage with swept wings & V-tail stabilizers
+    const g5Grad = ctx.createLinearGradient(-s * 0.75, -s * 1.0, s * 0.75, s * 0.8);
+    g5Grad.addColorStop(0, "#64748b");
+    g5Grad.addColorStop(0.3, "#1f2937");
+    g5Grad.addColorStop(0.75, "#0f172a");
+    g5Grad.addColorStop(1, "#030712");
+    ctx.fillStyle = isLowTier ? "#111827" : g5Grad;
+    ctx.strokeStyle = isSelected ? "#ffffff" : "rgba(244, 63, 94, 0.70)";
+    ctx.lineWidth = isSelected ? 1.45 : 0.85;
+
+    ctx.beginPath();
+    ctx.moveTo(0, -s * 1.12);
+    ctx.bezierCurveTo(s * 0.08, -s * 0.82, s * 0.11, -s * 0.42, s * 0.14, -s * 0.08);
+    ctx.lineTo(s * 0.90, s * 0.34);
+    ctx.lineTo(s * 0.88, s * 0.50);
+    ctx.lineTo(s * 0.14, s * 0.32);
+    ctx.lineTo(s * 0.14, s * 0.60);
+    ctx.lineTo(s * 0.40, s * 0.82);
+    ctx.lineTo(s * 0.36, s * 0.92);
+    ctx.lineTo(s * 0.10, s * 0.76);
+    ctx.lineTo(-s * 0.10, s * 0.76);
+    ctx.lineTo(-s * 0.36, s * 0.92);
+    ctx.lineTo(-s * 0.40, s * 0.82);
+    ctx.lineTo(-s * 0.14, s * 0.60);
+    ctx.lineTo(-s * 0.14, s * 0.32);
+    ctx.lineTo(-s * 0.88, s * 0.50);
+    ctx.lineTo(-s * 0.90, s * 0.34);
+    ctx.lineTo(-s * 0.14, -s * 0.08);
+    ctx.bezierCurveTo(-s * 0.11, -s * 0.42, -s * 0.08, -s * 0.82, 0, -s * 1.12);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.shadowColor = "transparent";
+    ctx.strokeStyle = "rgba(248, 250, 252, 0.55)";
+    ctx.lineWidth = 0.85;
+    ctx.beginPath();
+    ctx.moveTo(0, -s * 0.96);
+    ctx.lineTo(0, s * 0.72);
+    ctx.stroke();
+    return;
+  }
+
+  if (variant === "uav_geran4") {
+    // Geran-4: widened heavy composite delta with olive-charcoal armored nose, dual pod wingtips & pusher cowling
+    const g4Grad = ctx.createLinearGradient(-s * 0.8, -s * 0.95, s * 0.8, s * 0.7);
+    g4Grad.addColorStop(0, "#78716c");
+    g4Grad.addColorStop(0.32, "#44403c");
+    g4Grad.addColorStop(0.75, "#292524");
+    g4Grad.addColorStop(1, "#1c1917");
+    ctx.fillStyle = isLowTier ? "#44403c" : g4Grad;
+    ctx.strokeStyle = isSelected ? "#ffffff" : "rgba(251, 146, 60, 0.55)";
+    ctx.lineWidth = isSelected ? 1.45 : 0.85;
+
+    ctx.beginPath();
+    ctx.moveTo(0, -s * 1.05);
+    ctx.bezierCurveTo(s * 0.13, -s * 0.74, s * 0.19, -s * 0.46, s * 0.25, -s * 0.22);
+    ctx.quadraticCurveTo(s * 0.52, s * 0.02, s * 0.94, s * 0.38);
+    ctx.lineTo(s * 0.94, s * 0.70);
+    ctx.lineTo(s * 0.76, s * 0.70);
+    ctx.lineTo(s * 0.74, s * 0.50);
+    ctx.lineTo(s * 0.22, s * 0.48);
+    ctx.lineTo(s * 0.14, s * 0.66);
+    ctx.lineTo(-s * 0.14, s * 0.66);
+    ctx.lineTo(-s * 0.22, s * 0.48);
+    ctx.lineTo(-s * 0.74, s * 0.50);
+    ctx.lineTo(-s * 0.76, s * 0.70);
+    ctx.lineTo(-s * 0.94, s * 0.70);
+    ctx.lineTo(-s * 0.94, s * 0.38);
+    ctx.quadraticCurveTo(-s * 0.52, s * 0.02, -s * 0.25, -s * 0.22);
+    ctx.bezierCurveTo(-s * 0.19, -s * 0.46, -s * 0.13, -s * 0.74, 0, -s * 1.05);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.shadowColor = "transparent";
+    ctx.fillStyle = "#f97316";
+    ctx.fillRect(-s * 0.88, s * 0.42, s * 0.06, s * 0.22);
+    ctx.fillRect(s * 0.82, s * 0.42, s * 0.06, s * 0.22);
+    return;
+  }
+
+  if (variant === "uav_decoy") {
+    // Gerbera / Parodiya / Molniya: lightweight light-gray slender fuselage with swept mid-wings
+    ctx.fillStyle = "#cbd5e1";
+    ctx.strokeStyle = isSelected ? "#ffffff" : "rgba(100, 116, 139, 0.75)";
+    ctx.lineWidth = isSelected ? 1.4 : 0.8;
+
+    ctx.beginPath();
+    ctx.moveTo(0, -s * 0.96);
+    ctx.lineTo(s * 0.09, -s * 0.32);
+    ctx.lineTo(s * 0.96, s * 0.14);
+    ctx.lineTo(s * 0.94, s * 0.28);
+    ctx.lineTo(s * 0.08, s * 0.16);
+    ctx.lineTo(s * 0.07, s * 0.68);
+    ctx.lineTo(s * 0.30, s * 0.78);
+    ctx.lineTo(s * 0.28, s * 0.86);
+    ctx.lineTo(-s * 0.28, s * 0.86);
+    ctx.lineTo(-s * 0.30, s * 0.78);
+    ctx.lineTo(-s * 0.07, s * 0.68);
+    ctx.lineTo(-s * 0.08, s * 0.16);
+    ctx.lineTo(-s * 0.94, s * 0.28);
+    ctx.lineTo(-s * 0.96, s * 0.14);
+    ctx.lineTo(-s * 0.09, -s * 0.32);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    return;
+  }
+
   if (variant === "uav_jet") {
     // Jet-powered Strike UAV (Shahed-238 / Geran-3):
     // Realistic matte obsidian stealth carbon blended delta + curved ogive nose + side ducts + metallic exhaust cowl
@@ -846,8 +963,8 @@ export function renderTacticalGlyph(
   }
 
   // Lightweight animated spinning props, blurred rotor discs & subtle Mach-diamond plumes
-  if (variant === "shahed_prop" || variant === "uav_recon") {
-    const propY = s * (variant === "shahed_prop" ? 0.65 : -0.92);
+  if (variant === "shahed_prop" || variant === "uav_geran4" || variant === "uav_recon" || variant === "uav_decoy") {
+    const propY = s * (variant === "uav_recon" ? -0.92 : variant === "uav_decoy" ? 0.88 : 0.66);
     const bladeLen = s * (0.28 + 0.03 * Math.sin(timeMs / 26));
     // Translucent spinning propeller blur ellipse + rotating 2-blade strobe
     ctx.fillStyle = "rgba(226, 232, 240, 0.18)";
@@ -860,18 +977,19 @@ export function renderTacticalGlyph(
     ctx.moveTo(-bladeLen, propY);
     ctx.lineTo(bladeLen, propY);
     ctx.stroke();
-  } else if (variant === "uav_jet") {
+  } else if (variant === "uav_jet" || variant === "uav_geran5") {
+    const baseTailY = variant === "uav_geran5" ? s * 0.78 : s * 0.67;
     const flicker = 1 + 0.16 * Math.sin(timeMs / 95);
     ctx.fillStyle = "rgba(251, 146, 60, 0.78)";
     ctx.beginPath();
-    ctx.moveTo(-s * 0.10, s * 0.67);
-    ctx.quadraticCurveTo(0, s * (1.08 * flicker), s * 0.10, s * 0.67);
+    ctx.moveTo(-s * 0.10, baseTailY);
+    ctx.quadraticCurveTo(0, baseTailY + s * (0.42 * flicker), s * 0.10, baseTailY);
     ctx.closePath();
     ctx.fill();
     ctx.fillStyle = "rgba(186, 230, 253, 0.88)";
     ctx.beginPath();
-    ctx.moveTo(-s * 0.05, s * 0.67);
-    ctx.quadraticCurveTo(0, s * (0.88 * flicker), s * 0.05, s * 0.67);
+    ctx.moveTo(-s * 0.05, baseTailY);
+    ctx.quadraticCurveTo(0, baseTailY + s * (0.22 * flicker), s * 0.05, baseTailY);
     ctx.closePath();
     ctx.fill();
   } else if (variant === "missile_aeroballistic" || variant === "missile_ballistic") {

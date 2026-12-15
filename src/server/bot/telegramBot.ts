@@ -782,6 +782,10 @@ export class EyeRadarBotManager {
       existing.radiusKm === radiusKm &&
       existing.cityName === resolvedCity;
 
+    const locationMoved =
+      !existing ||
+      Math.hypot((existing.lat - lat) * 111.1, (existing.lon - lon) * 73) > 10;
+
     const now = Date.now();
     const pref: UserAlertPreference = {
       chatId,
@@ -790,9 +794,9 @@ export class EyeRadarBotManager {
       radiusKm,
       enabled: true,
       cityName: resolvedCity,
-      lastAlertState: existing?.lastAlertState,
-      lastAlertLevel: existing?.lastAlertLevel,
-      lastNotified: existing?.lastNotified,
+      lastAlertState: locationMoved ? undefined : existing?.lastAlertState,
+      lastAlertLevel: locationMoved ? undefined : existing?.lastAlertLevel,
+      lastNotified: locationMoved ? undefined : existing?.lastNotified,
       updatedAt: now
     };
     this.storage.savePreference(pref);
@@ -877,7 +881,7 @@ export class EyeRadarBotManager {
         const prevLevel: "none" | "air_raid" | "missile" =
           pref.lastAlertLevel ?? (pref.lastAlertState ? "air_raid" : pref.lastAlertState === false ? "none" : "none");
         const shouldSendInitialActive =
-          isFirstCheck && targetAlertLevel !== "none" && now - (pref.lastNotified ?? 0) > 10 * 60_000;
+          isFirstCheck && targetAlertLevel !== "none" && now - (pref.lastNotified ?? 0) > 3 * 60_000;
 
         if (isFirstCheck && !shouldSendInitialActive) {
           pref.lastAlertState = isOblastAlarmed;
@@ -968,7 +972,12 @@ export class EyeRadarBotManager {
               this.storage.savePreference(pref);
 
               const isOsint = track.dataCategory === "osint_message" || track.evidenceFamilies?.includes("osint");
-              const sourceLine = isOsint
+              const isUnverifiedTrack =
+                track.id.startsWith("osint-unverified-") ||
+                /неперевірен|неофіційн/i.test(track.callsign || "");
+              const sourceLine = isUnverifiedTrack
+                ? `⚠️ Джерело: неперевірене повідомлення (${track.callsign || "OSINT"}, ±${Math.round((track.uncertaintyRadius || 5500) / 1000)} км)\n`
+                : isOsint
                 ? `📡 Джерело: текстове повідомлення ППО (${track.callsign || "OSINT"}, точність ~±${Math.round((track.uncertaintyRadius || 6500) / 1000)} км)\n`
                 : `📡 Джерело: фактичне спостереження сенсора (${track.callsign || "ADS-B"})\n`;
               const measuredKinematicsLine =
