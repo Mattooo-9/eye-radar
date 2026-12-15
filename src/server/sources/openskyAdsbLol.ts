@@ -98,25 +98,26 @@ export class OpenskyAdsbLolSource {
 
     const aircraftList = [...(data.aircraft ?? data.ac ?? [])];
 
-    // Supplemental best-effort fetch of LADD restricted/military transponders on adsb.lol.
+    // Supplemental best-effort concurrent fetch of LADD + PIA restricted/privacy transponders on adsb.lol.
     // Never blocks or fails primary /v2/mil observations if rate-limited or unreachable.
-    try {
-      const laddRes = await fetch("https://api.adsb.lol/v2/ladd", {
-        headers: {
-          "User-Agent": "EyeRadar/2.0 (Civil Airspace Monitor)",
-          Accept: "application/json"
-        },
-        signal: AbortSignal.timeout(4_000)
-      });
-      if (laddRes.ok) {
-        const laddJson = (await laddRes.json()) as AdsbResponse;
-        const laddList = laddJson.aircraft ?? laddJson.ac ?? [];
-        if (laddList.length > 0) {
-          aircraftList.push(...laddList);
-        }
+    const extraOutcomes = await Promise.allSettled(
+      ["https://api.adsb.lol/v2/ladd", "https://api.adsb.lol/v2/pia"].map(async (extraUrl) => {
+        const res = await fetch(extraUrl, {
+          headers: {
+            "User-Agent": "EyeRadar/2.0 (Civil Airspace Monitor)",
+            Accept: "application/json"
+          },
+          signal: AbortSignal.timeout(4_000)
+        });
+        if (!res.ok) return [] as AdsbAircraft[];
+        const j = (await res.json()) as AdsbResponse;
+        return j.aircraft ?? j.ac ?? [];
+      })
+    );
+    for (const outcome of extraOutcomes) {
+      if (outcome.status === "fulfilled" && outcome.value.length > 0) {
+        aircraftList.push(...outcome.value);
       }
-    } catch {
-      // Tolerated gracefully
     }
     for (const a of aircraftList) {
       if (

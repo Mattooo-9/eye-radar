@@ -224,6 +224,31 @@ const OFFICIAL_WEB_RSS_FEEDS: NonTelegramWebFeed[] = [
     id: "web:МОСТ (Херсон)",
     label: "МОСТ (Херсонський регіон)",
     url: "https://most.ks.ua/feed/"
+  },
+  {
+    id: "web:Kolo.news (Полтава)",
+    label: "Kolo.news (Полтавський регіон)",
+    url: "https://kolo.news/rss"
+  },
+  {
+    id: "web:Є (Хмельницький)",
+    label: "Є (Хмельницький регіон)",
+    url: "https://ye.ua/rss"
+  },
+  {
+    id: "web:ZPRZ.CITY (Запоріжжя)",
+    label: "ZPRZ.CITY (Запорізький регіон)",
+    url: "https://zprz.city/rss"
+  },
+  {
+    id: "web:Вежа (Вінниця)",
+    label: "Вежа (Вінницький регіон)",
+    url: "https://vezha.ua/feed/"
+  },
+  {
+    id: "web:Гречка (Кропивницький)",
+    label: "Гречка (Кіровоградський регіон)",
+    url: "https://gre4ka.info/feed/"
   }
 ];
 

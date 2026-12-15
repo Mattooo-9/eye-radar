@@ -20,3 +20,4 @@ data/
 .npmrc.local
 credentials.local.json
 secrets.local.json
+native/geo_kernel/target/

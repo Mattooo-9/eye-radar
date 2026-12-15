@@ -13,7 +13,7 @@ import { getTierConfig } from "../lib/hardwareBenchmark.js";
 import { trackStore, isCivilAviation, type ClientUncertaintyEvent } from "../lib/trackStore.js";
 import { isConfirmedAirTargetPacket } from "../lib/uiTruthfulnessGuard.js";
 import { renderTacticalGlyph } from "../lib/tacticalGlyphs.js";
-import { lerpAngleDeg } from "../../common/fastGeoKernel.js";
+import { aerodynamicSmoothStepWasm } from "../../common/fastGeoKernel.js";
 import { LOCATIONS } from "./CitySelector";
 import { computeAdaptiveMapConfig, ensurePmtilesProtocol, resolveMapStyle } from "../lib/mapStyles";
 import { ensureEsriHdProtocol } from "../lib/esriHdProtocol";
@@ -3246,22 +3246,22 @@ export const MapView = memo(({
             } else {
               const dtSec = Math.min(0.08, Math.max(0.001, (now - prev.lastTime) / 1000));
 
-              // 1. Snappy aerodynamic nose alignment strictly along real velocity vector via compiled WASM kernel
-              const turnAlpha = 1 - Math.exp(-9.0 * dtSec);
-              curHeading = lerpAngleDeg(prev.heading, effectiveHeading, turnAlpha);
-
-              // 2. Continuous aerodynamic forward glide along velocity-aligned nose heading
-              const moveHeadingRad = (curHeading * Math.PI) / 180;
-              const moveDistM = hasKnownHeading ? speed * dtSec : 0;
-              const forwardLat = prev.lat + (moveDistM * Math.cos(moveHeadingRad)) / 111139;
-              const forwardLon = prev.lon + (moveDistM * Math.sin(moveHeadingRad)) / (111139 * latCos);
-
-              // 3. Smoothly absorb position discrepancy relative to current measurement
-              const dLatErr = targetLatNow - forwardLat;
-              const dLonErr = targetLonNow - forwardLon;
-              const posAlpha = 1 - Math.exp(-2.8 * dtSec); // Smoothly glides along true track without snap jitter
-              curLat = forwardLat + dLatErr * posAlpha;
-              curLon = forwardLon + dLonErr * posAlpha;
+              // 1..3. Compiled Rust WASM aerodynamic nose alignment, forward glide & position absorption
+              const smooth = aerodynamicSmoothStepWasm(
+                prev.lat,
+                prev.lon,
+                prev.heading,
+                targetLatNow,
+                targetLonNow,
+                effectiveHeading,
+                speed,
+                dtSec,
+                latCos,
+                hasKnownHeading
+              );
+              curLat = smooth.lat;
+              curLon = smooth.lon;
+              curHeading = smooth.heading;
             }
 
             targetInterpRef.current[id] = {

@@ -1,4 +1,5 @@
 import type { FilterResult } from "./kalman.js";
+import { immPredictAndUpdateWasm } from "../../common/fastGeoKernel.js";
 
 export interface ImmResult {
   lat: number;
@@ -356,24 +357,27 @@ export class ImmFilter2D {
     const mixedCv = mixModelState(muCvGivenCv, muCtGivenCv, this.xCv, this.pCv, this.xCt, this.pCt);
     const mixedCt = mixModelState(muCvGivenCt, muCtGivenCt, this.xCv, this.pCv, this.xCt, this.pCt);
 
-    // 2. Model-Conditioned Prediction & Filtering
-    const stepCv = predictCvState(mixedCv.xMixed, dt);
-    const qMatCv = processNoiseQ(this.qCv, dt);
-    const pPredCv = symmetrize4(
-      matMul4TransposeB(matMul4(stepCv.F, mixedCv.pMixed), stepCv.F).map((row, i) =>
-        row.map((val, j) => val + qMatCv[i][j])
-      )
-    );
-    const updCv = kalmanUpdateEnu(stepCv.xPred, pPredCv, zx, zy, rAxisSq);
+    // 2. Model-Conditioned Prediction & Filtering via compiled Rust WASM engine (with exact JS fallback)
+    const runModelStep = (
+      xMixed: number[],
+      pMixed: number[][],
+      omega: number,
+      qDensity: number
+    ): { xPost: number[]; pPost: number[][]; mahaSq: number; sqrtDet: number } => {
+      const wasmStep = immPredictAndUpdateWasm(xMixed, pMixed, dt, omega, qDensity, zx, zy, rAxisSq);
+      if (wasmStep) return wasmStep;
+      const step = Math.abs(omega * dt) < 1e-4 ? predictCvState(xMixed, dt) : predictCtState(xMixed, dt, omega);
+      const qMat = processNoiseQ(qDensity, dt);
+      const pPred = symmetrize4(
+        matMul4TransposeB(matMul4(step.F, pMixed), step.F).map((row, i) =>
+          row.map((val, j) => val + qMat[i][j])
+        )
+      );
+      return kalmanUpdateEnu(step.xPred, pPred, zx, zy, rAxisSq);
+    };
 
-    const stepCt = predictCtState(mixedCt.xMixed, dt, this.omegaRadS);
-    const qMatCt = processNoiseQ(this.qCt, dt);
-    const pPredCt = symmetrize4(
-      matMul4TransposeB(matMul4(stepCt.F, mixedCt.pMixed), stepCt.F).map((row, i) =>
-        row.map((val, j) => val + qMatCt[i][j])
-      )
-    );
-    const updCt = kalmanUpdateEnu(stepCt.xPred, pPredCt, zx, zy, rAxisSq);
+    const updCv = runModelStep(mixedCv.xMixed, mixedCv.pMixed, 0, this.qCv);
+    const updCt = runModelStep(mixedCt.xMixed, mixedCt.pMixed, this.omegaRadS, this.qCt);
 
     // 3. Critically damped online turn-rate omega estimation across pre-mixing CT headings
     const postSpeedCt = Math.hypot(updCt.xPost[2], updCt.xPost[3]);

@@ -1,170 +1,199 @@
 // src/common/fastGeoKernel.ts
-// Zero-dependency compiled WebAssembly hot-path kernel mirroring `native/geo_kernel/src/lib.rs`.
-// Compiles once at module load into native machine code via V8 WebAssembly with zero runtime allocations
-// and falls back transparently to pure JS if WebAssembly is disabled by host CSP.
+// Real `rustc`-compiled WebAssembly (wasm32-unknown-unknown) geo, polygon, IMM Kalman & 60fps flight engine.
+// Built deterministically from `native/geo_kernel/src/lib.rs` via `npm run build:wasm` into `./rustWasmBinary.ts`.
+// Includes an automatic pure-JS fallback solely for environments where WebAssembly is blocked by CSP.
 
-const F64_TYPE = 0x7c;
+import {
+  RUST_WASM_BASE64,
+  RUST_WASM_BYTE_LENGTH,
+  RUST_WASM_COMPILER,
+  RUST_WASM_SHA256
+} from "./rustWasmBinary.js";
 
-function pushF64Const(bytes: number[], val: number): void {
-  bytes.push(0x44);
-  const buf = new ArrayBuffer(8);
-  new DataView(buf).setFloat64(0, val, true);
-  const view = new Uint8Array(buf);
-  for (let i = 0; i < 8; i++) bytes.push(view[i]);
+const EARTH_RADIUS_M = 6_371_000;
+const METERS_PER_DEG_LAT = 111_139;
+
+interface RustGeoWasmExports {
+  memory: WebAssembly.Memory;
+  wasm_scratch_ptr(): number;
+  haversine_meters(lat1: number, lon1: number, lat2: number, lon2: number): number;
+  bearing_degrees(lat1: number, lon1: number, lat2: number, lon2: number): number;
+  destination_point(lat: number, lon: number, headingDeg: number, distM: number): void;
+  fast_flat_dist_sq_m(lat1: number, lon1: number, lat2: number, lon2: number, cosLat: number): number;
+  shortest_angle_delta_deg(fromDeg: number, toDeg: number): number;
+  lerp_angle_deg(fromDeg: number, toDeg: number, alpha: number): number;
+  point_in_polygon(lat: number, lon: number, vertexCount: number): number;
+  imm_predict_and_update(
+    dt: number,
+    omega: number,
+    qDensity: number,
+    zx: number,
+    zy: number,
+    rAxisSq: number
+  ): void;
+  aerodynamic_smooth_step(
+    prevLat: number,
+    prevLon: number,
+    prevHeading: number,
+    targetLat: number,
+    targetLon: number,
+    targetHeading: number,
+    speedMs: number,
+    dtSec: number,
+    latCos: number,
+    hasKnownHeading: number
+  ): void;
 }
 
-function pushU32Leb(bytes: number[], n: number): void {
-  let v = n >>> 0;
-  do {
-    let b = v & 0x7f;
-    v >>>= 7;
-    if (v !== 0) b |= 0x80;
-    bytes.push(b);
-  } while (v !== 0);
+export interface RustWasmEngineInfo {
+  active: boolean;
+  engine: "rustc-wasm32" | "js-fallback";
+  compiler: string;
+  bytes: number;
+  sha256: string;
+  exportsCount: number;
 }
 
-function pushStr(bytes: number[], s: string): void {
-  const enc = new TextEncoder().encode(s);
-  pushU32Leb(bytes, enc.length);
-  for (let i = 0; i < enc.length; i++) bytes.push(enc[i]);
-}
-
-function makeSection(id: number, payload: number[]): number[] {
-  const out = [id];
-  pushU32Leb(out, payload.length);
-  for (let i = 0; i < payload.length; i++) out.push(payload[i]);
+function decodeBase64Bytes(b64: string): Uint8Array {
+  if (typeof Buffer !== "undefined") {
+    return new Uint8Array(Buffer.from(b64, "base64"));
+  }
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) {
+    out[i] = bin.charCodeAt(i);
+  }
   return out;
 }
 
-function buildFastGeoWasmBytes(): Uint8Array {
-  // Section 1: Type section (3 function signatures)
-  const typePayload: number[] = [];
-  pushU32Leb(typePayload, 3);
-  // Type 0: (f64, f64, f64, f64, f64) -> (f64)
-  typePayload.push(0x60, 5, F64_TYPE, F64_TYPE, F64_TYPE, F64_TYPE, F64_TYPE, 1, F64_TYPE);
-  // Type 1: (f64, f64) -> (f64)
-  typePayload.push(0x60, 2, F64_TYPE, F64_TYPE, 1, F64_TYPE);
-  // Type 2: (f64, f64, f64) -> (f64)
-  typePayload.push(0x60, 3, F64_TYPE, F64_TYPE, F64_TYPE, 1, F64_TYPE);
-
-  // Section 3: Function section
-  const funcPayload = [3, 0, 1, 2];
-
-  // Section 7: Export section
-  const exportPayload: number[] = [];
-  pushU32Leb(exportPayload, 3);
-  pushStr(exportPayload, "fastFlatDistSqM");
-  exportPayload.push(0x00, 0);
-  pushStr(exportPayload, "shortestAngleDeltaDeg");
-  exportPayload.push(0x00, 1);
-  pushStr(exportPayload, "lerpAngleDeg");
-  exportPayload.push(0x00, 2);
-
-  // Function 0 body: fastFlatDistSqM(lat1, lon1, lat2, lon2, cosLat)
-  // locals: 2 x f64 (idx 5 = dLat, idx 6 = dLon)
-  const f0: number[] = [0x01, 0x02, F64_TYPE];
-  f0.push(0x20, 0x02, 0x20, 0x00, 0xa1); // lat2 - lat1
-  pushF64Const(f0, 111_139.0);
-  f0.push(0xa2, 0x21, 0x05); // mul, local.set 5
-  f0.push(0x20, 0x03, 0x20, 0x01, 0xa1); // lon2 - lon1
-  pushF64Const(f0, 111_139.0);
-  f0.push(0xa2, 0x20, 0x04, 0xa2, 0x21, 0x06); // mul cosLat, local.set 6
-  f0.push(0x20, 0x05, 0x20, 0x05, 0xa2); // dLat * dLat
-  f0.push(0x20, 0x06, 0x20, 0x06, 0xa2); // dLon * dLon
-  f0.push(0xa0, 0x0b); // add, end
-
-  // Function 1 body: shortestAngleDeltaDeg(fromDeg, toDeg)
-  // locals: 1 x f64 (idx 2 = diff)
-  const f1: number[] = [0x01, 0x01, F64_TYPE];
-  f1.push(0x20, 0x01, 0x20, 0x00, 0xa1); // toDeg - fromDeg
-  pushF64Const(f1, 180.0);
-  f1.push(0xa0, 0x22, 0x02); // add, local.tee 2 (diff)
-  f1.push(0x20, 0x02);
-  pushF64Const(f1, 360.0);
-  f1.push(0xa3, 0x9c); // div, f64.floor
-  pushF64Const(f1, 360.0);
-  f1.push(0xa2, 0xa1); // mul, diff - ...
-  pushF64Const(f1, 180.0);
-  f1.push(0xa1, 0x0b); // sub 180.0, end
-
-  // Function 2 body: lerpAngleDeg(fromDeg, toDeg, alpha)
-  // locals: 1 x f64 (idx 3 = raw)
-  const f2: number[] = [0x01, 0x01, F64_TYPE];
-  f2.push(0x20, 0x00); // fromDeg
-  f2.push(0x20, 0x00, 0x20, 0x01, 0x10, 0x01); // call shortestAngleDeltaDeg(fromDeg, toDeg)
-  f2.push(0x20, 0x02, 0xa2, 0xa0, 0x22, 0x03); // * alpha + fromDeg -> local.tee 3 (raw)
-  f2.push(0x20, 0x03);
-  pushF64Const(f2, 360.0);
-  f2.push(0xa3, 0x9c); // div, f64.floor
-  pushF64Const(f2, 360.0);
-  f2.push(0xa2, 0xa1, 0x0b); // mul, sub, end
-
-  // Section 10: Code section
-  const codePayload: number[] = [];
-  pushU32Leb(codePayload, 3);
-  for (const fnBody of [f0, f1, f2]) {
-    pushU32Leb(codePayload, fnBody.length);
-    for (let i = 0; i < fnBody.length; i++) codePayload.push(fnBody[i]);
-  }
-
-  return new Uint8Array([
-    0x00, 0x61, 0x73, 0x6d, // "\0asm"
-    0x01, 0x00, 0x00, 0x00, // version 1
-    ...makeSection(1, typePayload),
-    ...makeSection(3, funcPayload),
-    ...makeSection(7, exportPayload),
-    ...makeSection(10, codePayload)
-  ]);
-}
-
-interface FastGeoExports {
-  fastFlatDistSqM(lat1: number, lon1: number, lat2: number, lon2: number, cosLat: number): number;
-  shortestAngleDeltaDeg(fromDeg: number, toDeg: number): number;
-  lerpAngleDeg(fromDeg: number, toDeg: number, alpha: number): number;
-}
-
-const jsFallback: FastGeoExports = {
-  fastFlatDistSqM(lat1, lon1, lat2, lon2, cosLat) {
-    const dLat = (lat2 - lat1) * 111_139;
-    const dLon = (lon2 - lon1) * 111_139 * cosLat;
-    return dLat * dLat + dLon * dLon;
-  },
-  shortestAngleDeltaDeg(fromDeg, toDeg) {
-    const diff = toDeg - fromDeg + 180;
-    return diff - 360 * Math.floor(diff / 360) - 180;
-  },
-  lerpAngleDeg(fromDeg, toDeg, alpha) {
-    const raw = fromDeg + jsFallback.shortestAngleDeltaDeg(fromDeg, toDeg) * alpha;
-    return raw - 360 * Math.floor(raw / 360);
-  }
-};
-
-let wasmExports: FastGeoExports | null = null;
+let wasmExports: RustGeoWasmExports | null = null;
+let scratchPtrByteOffset = 0;
+let scratchF64: Float64Array | null = null;
 let wasmActive = false;
+let exportsCount = 0;
 
 try {
   if (typeof WebAssembly !== "undefined" && typeof WebAssembly.Module === "function") {
-    const mod = new WebAssembly.Module(buildFastGeoWasmBytes() as BufferSource);
+    const bytes = decodeBase64Bytes(RUST_WASM_BASE64);
+    const mod = new WebAssembly.Module(bytes as BufferSource);
     const inst = new WebAssembly.Instance(mod, {});
-    const exp = inst.exports as unknown as FastGeoExports;
+    const exp = inst.exports as unknown as RustGeoWasmExports;
     if (
-      typeof exp.fastFlatDistSqM === "function" &&
-      typeof exp.shortestAngleDeltaDeg === "function" &&
-      typeof exp.lerpAngleDeg === "function"
+      exp.memory instanceof WebAssembly.Memory &&
+      typeof exp.wasm_scratch_ptr === "function" &&
+      typeof exp.haversine_meters === "function" &&
+      typeof exp.imm_predict_and_update === "function" &&
+      typeof exp.aerodynamic_smooth_step === "function"
     ) {
       wasmExports = exp;
+      scratchPtrByteOffset = exp.wasm_scratch_ptr() >>> 0;
+      scratchF64 = new Float64Array(exp.memory.buffer, scratchPtrByteOffset, 1024);
+      exportsCount = Object.keys(inst.exports).filter(
+        (k) => typeof (inst.exports as Record<string, unknown>)[k] === "function"
+      ).length;
       wasmActive = true;
     }
   }
 } catch {
   wasmExports = null;
+  scratchF64 = null;
   wasmActive = false;
 }
 
-const activeKernel: FastGeoExports = wasmExports ?? jsFallback;
+function getScratch(): Float64Array | null {
+  if (!wasmExports) return null;
+  if (!scratchF64 || scratchF64.buffer !== wasmExports.memory.buffer) {
+    scratchPtrByteOffset = wasmExports.wasm_scratch_ptr() >>> 0;
+    scratchF64 = new Float64Array(wasmExports.memory.buffer, scratchPtrByteOffset, 1024);
+  }
+  return scratchF64;
+}
+
+const toRad = (deg: number): number => (deg * Math.PI) / 180;
+const toDeg = (rad: number): number => (rad * 180) / Math.PI;
+const wrap360 = (deg: number): number => {
+  const w = deg % 360;
+  return w >= 0 ? (w >= 360 ? 0 : w) : w + 360;
+};
 
 export function isFastGeoWasmActive(): boolean {
   return wasmActive;
+}
+
+export function getRustWasmInfo(): RustWasmEngineInfo {
+  return {
+    active: wasmActive,
+    engine: wasmActive ? "rustc-wasm32" : "js-fallback",
+    compiler: RUST_WASM_COMPILER,
+    bytes: RUST_WASM_BYTE_LENGTH,
+    sha256: RUST_WASM_SHA256,
+    exportsCount
+  };
+}
+
+export function haversineMetersWasm(
+  lat1: number,
+  lon1: number,
+  lat2: number,
+  lon2: number
+): number {
+  if (wasmExports) {
+    return wasmExports.haversine_meters(lat1, lon1, lat2, lon2);
+  }
+  const dLat = toRad(lat2 - lat1);
+  const dLon = toRad(lon2 - lon1);
+  const lat1Rad = toRad(lat1);
+  const lat2Rad = toRad(lat2);
+  const a = Math.max(
+    0,
+    Math.min(1, Math.sin(dLat / 2) ** 2 + Math.cos(lat1Rad) * Math.cos(lat2Rad) * Math.sin(dLon / 2) ** 2)
+  );
+  return 2 * EARTH_RADIUS_M * Math.asin(Math.sqrt(a));
+}
+
+export function bearingDegreesWasm(
+  lat1: number,
+  lon1: number,
+  lat2: number,
+  lon2: number
+): number {
+  if (wasmExports) {
+    return wasmExports.bearing_degrees(lat1, lon1, lat2, lon2);
+  }
+  const lat1Rad = toRad(lat1);
+  const lat2Rad = toRad(lat2);
+  const dLon = toRad(lon2 - lon1);
+  const y = Math.sin(dLon) * Math.cos(lat2Rad);
+  const x =
+    Math.cos(lat1Rad) * Math.sin(lat2Rad) -
+    Math.sin(lat1Rad) * Math.cos(lat2Rad) * Math.cos(dLon);
+  return wrap360(toDeg(Math.atan2(y, x)));
+}
+
+export function destinationPointWasm(
+  lat: number,
+  lon: number,
+  headingDeg: number,
+  distanceMeters: number
+): { lat: number; lon: number } {
+  const s = getScratch();
+  if (wasmExports && s) {
+    wasmExports.destination_point(lat, lon, headingDeg, distanceMeters);
+    return { lat: s[0], lon: s[1] };
+  }
+  const angDist = distanceMeters / EARTH_RADIUS_M;
+  const headingRad = toRad(headingDeg);
+  const latRad = toRad(lat);
+  const lonRad = toRad(lon);
+  const sinLat = Math.sin(latRad);
+  const cosLat = Math.cos(latRad);
+  const sinDist = Math.sin(angDist);
+  const cosDist = Math.cos(angDist);
+  const nextLat = Math.asin(Math.max(-1, Math.min(1, sinLat * cosDist + cosLat * sinDist * Math.cos(headingRad))));
+  const nextLon =
+    lonRad +
+    Math.atan2(Math.sin(headingRad) * sinDist * cosLat, cosDist - sinLat * Math.sin(nextLat));
+  return { lat: toDeg(nextLat), lon: toDeg(nextLon) };
 }
 
 export function fastFlatDistSqM(
@@ -174,13 +203,133 @@ export function fastFlatDistSqM(
   lon2: number,
   cosLat = Math.cos(((lat1 + lat2) * 0.5 * Math.PI) / 180)
 ): number {
-  return activeKernel.fastFlatDistSqM(lat1, lon1, lat2, lon2, cosLat);
+  if (wasmExports) {
+    return wasmExports.fast_flat_dist_sq_m(lat1, lon1, lat2, lon2, cosLat);
+  }
+  const dLat = (lat2 - lat1) * METERS_PER_DEG_LAT;
+  const dLon = (lon2 - lon1) * METERS_PER_DEG_LAT * cosLat;
+  return dLat * dLat + dLon * dLon;
 }
 
-export function shortestAngleDeltaDeg(fromDeg: number, toDeg: number): number {
-  return activeKernel.shortestAngleDeltaDeg(fromDeg, toDeg);
+export function shortestAngleDeltaDeg(fromDeg: number, toDegVal: number): number {
+  if (wasmExports) {
+    return wasmExports.shortest_angle_delta_deg(fromDeg, toDegVal);
+  }
+  const diff = toDegVal - fromDeg + 180;
+  return diff - 360 * Math.floor(diff / 360) - 180;
 }
 
-export function lerpAngleDeg(fromDeg: number, toDeg: number, alpha: number): number {
-  return activeKernel.lerpAngleDeg(fromDeg, toDeg, alpha);
+export function lerpAngleDeg(fromDeg: number, toDegVal: number, alpha: number): number {
+  if (wasmExports) {
+    return wasmExports.lerp_angle_deg(fromDeg, toDegVal, alpha);
+  }
+  const raw = fromDeg + shortestAngleDeltaDeg(fromDeg, toDegVal) * alpha;
+  return raw - 360 * Math.floor(raw / 360);
+}
+
+export function pointInPolygonWasm(
+  lat: number,
+  lon: number,
+  polygon: Array<[number, number]>
+): boolean {
+  const s = getScratch();
+  if (wasmExports && s && polygon.length >= 3 && polygon.length <= 512) {
+    for (let i = 0; i < polygon.length; i++) {
+      s[i * 2] = polygon[i][0];
+      s[i * 2 + 1] = polygon[i][1];
+    }
+    return wasmExports.point_in_polygon(lat, lon, polygon.length) === 1;
+  }
+  let inside = false;
+  for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
+    const [latI, lonI] = polygon[i];
+    const [latJ, lonJ] = polygon[j];
+    const intersect =
+      latI > lat !== latJ > lat &&
+      lon < ((lonJ - lonI) * (lat - latI)) / (latJ - latI) + lonI;
+    if (intersect) inside = !inside;
+  }
+  return inside;
+}
+
+export function immPredictAndUpdateWasm(
+  xMixed: number[],
+  pMixed: number[][],
+  dt: number,
+  omega: number,
+  qDensity: number,
+  zx: number,
+  zy: number,
+  rAxisSq: number
+): { xPost: number[]; pPost: number[][]; mahaSq: number; sqrtDet: number } | null {
+  const s = getScratch();
+  if (!wasmExports || !s) return null;
+
+  s[0] = xMixed[0];
+  s[1] = xMixed[1];
+  s[2] = xMixed[2];
+  s[3] = xMixed[3];
+  for (let i = 0; i < 4; i++) {
+    const row = pMixed[i];
+    s[4 + i * 4] = row[0];
+    s[4 + i * 4 + 1] = row[1];
+    s[4 + i * 4 + 2] = row[2];
+    s[4 + i * 4 + 3] = row[3];
+  }
+
+  wasmExports.imm_predict_and_update(dt, omega, qDensity, zx, zy, rAxisSq);
+
+  return {
+    xPost: [s[20], s[21], s[22], s[23]],
+    pPost: [
+      [s[24], s[25], s[26], s[27]],
+      [s[28], s[29], s[30], s[31]],
+      [s[32], s[33], s[34], s[35]],
+      [s[36], s[37], s[38], s[39]]
+    ],
+    mahaSq: s[40],
+    sqrtDet: s[41]
+  };
+}
+
+export function aerodynamicSmoothStepWasm(
+  prevLat: number,
+  prevLon: number,
+  prevHeading: number,
+  targetLat: number,
+  targetLon: number,
+  targetHeading: number,
+  speedMs: number,
+  dtSec: number,
+  latCos: number,
+  hasKnownHeading: boolean
+): { lat: number; lon: number; heading: number } {
+  const s = getScratch();
+  if (wasmExports && s) {
+    wasmExports.aerodynamic_smooth_step(
+      prevLat,
+      prevLon,
+      prevHeading,
+      targetLat,
+      targetLon,
+      targetHeading,
+      speedMs,
+      dtSec,
+      latCos,
+      hasKnownHeading ? 1 : 0
+    );
+    return { lat: s[48], lon: s[49], heading: s[50] };
+  }
+  const turnAlpha = 1 - Math.exp(-9.0 * dtSec);
+  const curHeading = lerpAngleDeg(prevHeading, targetHeading, turnAlpha);
+  const moveRad = (curHeading * Math.PI) / 180;
+  const moveDistM = hasKnownHeading ? speedMs * dtSec : 0;
+  const forwardLat = prevLat + (moveDistM * Math.cos(moveRad)) / METERS_PER_DEG_LAT;
+  const forwardLon = prevLon + (moveDistM * Math.sin(moveRad)) / (METERS_PER_DEG_LAT * (latCos || 1));
+  const posAlpha = 1 - Math.exp(-2.8 * dtSec);
+  return {
+    lat: forwardLat + (targetLat - forwardLat) * posAlpha,
+    lon: forwardLon + (targetLon - forwardLon) * posAlpha,
+    heading: curHeading
+  };
 }

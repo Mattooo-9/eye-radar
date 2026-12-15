@@ -1,11 +1,18 @@
 import { describe, expect, it } from "vitest";
 import {
+  aerodynamicSmoothStepWasm,
+  bearingDegreesWasm,
+  destinationPointWasm,
   fastFlatDistSqM,
+  getRustWasmInfo,
+  haversineMetersWasm,
+  immPredictAndUpdateWasm,
   isFastGeoWasmActive,
   lerpAngleDeg,
+  pointInPolygonWasm,
   shortestAngleDeltaDeg
 } from "../common/fastGeoKernel.js";
-import { haversineMeters } from "../server/domain/geo.js";
+import { UKRAINE_BORDER_POLYGON } from "../server/domain/geo.js";
 import { parseAlertsInUaSitrep } from "../server/sources/alertsSitrepParser.js";
 import { PublicOsintFeedSource } from "../server/sources/publicOsintFeed.js";
 import {
@@ -14,20 +21,65 @@ import {
 } from "../client/lib/uiTruthfulnessGuard.js";
 import type { TrackPacket } from "../client/hooks/useWsRadar.js";
 
-describe("Native WebAssembly geo kernel & unverified OSINT signals", () => {
-  it("runs compiled WebAssembly f64 kernel with accurate geo/angle math", () => {
+describe("Compiled rustc wasm32 geo/IMM engine & unverified OSINT signals", () => {
+  it("runs genuine rustc-compiled wasm32 binary with exact geodesy, polygon, IMM Kalman & 60fps flight math", () => {
+    const info = getRustWasmInfo();
     expect(isFastGeoWasmActive()).toBe(true);
+    expect(info.active).toBe(true);
+    expect(info.engine).toBe("rustc-wasm32");
+    expect(info.compiler.startsWith("rustc ")).toBe(true);
+    expect(info.bytes).toBeGreaterThan(500);
+    expect(info.exportsCount).toBeGreaterThanOrEqual(10);
 
-    const exactDist = haversineMeters(50.4501, 30.5234, 46.4825, 30.7233);
-    const wasmDist = Math.sqrt(fastFlatDistSqM(50.4501, 30.5234, 46.4825, 30.7233));
-    const relErr = Math.abs(wasmDist - exactDist) / exactDist;
-    expect(relErr).toBeLessThan(0.005);
+    // 1. Geodesy (Haversine, bearing, destinationPoint, flat-dist prefilter)
+    const exactDist = haversineMetersWasm(50.4501, 30.5234, 46.4825, 30.7233);
+    expect(exactDist).toBeGreaterThan(441_000);
+    expect(exactDist).toBeLessThan(442_500);
+    const flatDist = Math.sqrt(fastFlatDistSqM(50.4501, 30.5234, 46.4825, 30.7233));
+    expect(Math.abs(flatDist - exactDist) / exactDist).toBeLessThan(0.005);
 
+    const bEast = bearingDegreesWasm(50.45, 30.52, 50.45, 31.52);
+    expect(Math.abs(bEast - 89.6)).toBeLessThan(1.0);
+
+    const dest = destinationPointWasm(50.0, 30.0, 0, 111_195);
+    expect(dest.lat).toBeCloseTo(51.0, 1);
+    expect(dest.lon).toBeCloseTo(30.0, 4);
+
+    // 2. Angular shortest delta & circular interpolation
     expect(shortestAngleDeltaDeg(350, 10)).toBeCloseTo(20, 6);
     expect(shortestAngleDeltaDeg(10, 350)).toBeCloseTo(-20, 6);
     expect(Math.abs(shortestAngleDeltaDeg(0, 180))).toBeCloseTo(180, 6);
     expect(lerpAngleDeg(350, 10, 0.5)).toBeCloseTo(0, 6);
     expect(lerpAngleDeg(350, 10, 0.25)).toBeCloseTo(355, 6);
+
+    // 3. National border polygon check inside WASM linear memory
+    expect(pointInPolygonWasm(50.4501, 30.5234, UKRAINE_BORDER_POLYGON)).toBe(true);
+    expect(pointInPolygonWasm(52.2297, 21.0122, UKRAINE_BORDER_POLYGON)).toBe(false); // Warsaw
+    expect(pointInPolygonWasm(55.7558, 37.6173, UKRAINE_BORDER_POLYGON)).toBe(false); // Moscow
+
+    // 4. Bar-Shalom 4x4 ENU Kalman CV & CT steps in compiled Rust WASM
+    const pInit = [
+      [2500, 0, 0, 0],
+      [0, 2500, 0, 0],
+      [0, 0, 2500, 0],
+      [0, 0, 0, 2500]
+    ];
+    const cv = immPredictAndUpdateWasm([0, 0, 100, 50], pInit, 1.0, 0.0, 0.12, 102, 49, 2500);
+    expect(cv).not.toBeNull();
+    expect(cv!.xPost[0]).toBeGreaterThan(99);
+    expect(cv!.xPost[0]).toBeLessThan(103);
+    expect(cv!.pPost[0][1]).toBeCloseTo(cv!.pPost[1][0], 9); // symmetric PSD
+    expect(cv!.mahaSq).toBeLessThan(1.0);
+
+    const ct = immPredictAndUpdateWasm([0, 0, 100, 50], pInit, 1.0, 0.08, 1.8, 103, 45, 2500);
+    expect(ct).not.toBeNull();
+    expect(ct!.sqrtDet).toBeGreaterThan(5000);
+
+    // 5. 60fps Canvas aerodynamic smooth step in compiled Rust WASM (clockwise from 355° -> 15°)
+    const smooth = aerodynamicSmoothStepWasm(50.0, 30.0, 355, 50.002, 30.001, 15, 50, 0.016, Math.cos((50 * Math.PI) / 180), true);
+    expect(smooth.lat).toBeGreaterThan(50.0);
+    expect(smooth.heading).toBeGreaterThan(355);
+    expect(smooth.heading).toBeLessThan(360);
   });
 
   it("tags unofficial SITREP §6 community monitors distinctly from official bulletins", () => {
@@ -87,15 +139,20 @@ describe("Native WebAssembly geo kernel & unverified OSINT signals", () => {
     expect(inspectPacketTruthfulness(unofficialMonitorPacket, now)).toEqual({ valid: true });
   });
 
-  it("registers all 37 verified public feeds including newly added independent outlets", () => {
+  it("registers all 42 verified public feeds including regional Poltava, Khmelnytskyi, Vinnytsia, Kropyvnytskyi, Zaporizhzhia outlets", () => {
     const source = new PublicOsintFeedSource();
     const diags = source.getFeedDiagnostics();
     const ids = new Set(diags.map((d) => d.id));
 
-    expect(diags.length).toBeGreaterThanOrEqual(37);
+    expect(diags.length).toBeGreaterThanOrEqual(42);
     expect(ids.has("web:Обозреватель")).toBe(true);
     expect(ids.has("web:Новинарня")).toBe(true);
     expect(ids.has("web:Факти ICTV")).toBe(true);
     expect(ids.has("web:МОСТ (Херсон)")).toBe(true);
+    expect(ids.has("web:Kolo.news (Полтава)")).toBe(true);
+    expect(ids.has("web:Є (Хмельницький)")).toBe(true);
+    expect(ids.has("web:ZPRZ.CITY (Запоріжжя)")).toBe(true);
+    expect(ids.has("web:Вежа (Вінниця)")).toBe(true);
+    expect(ids.has("web:Гречка (Кропивницький)")).toBe(true);
   });
 });

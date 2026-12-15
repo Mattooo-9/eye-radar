@@ -55,6 +55,11 @@ jobs:
         with:
           node-version: 20
           cache: npm
+      - name: Verify Rust crate & compile wasm32 kernel
+        run: |
+          rustup target add wasm32-unknown-unknown
+          cargo test --manifest-path native/geo_kernel/Cargo.toml
+          npm run build:wasm
       - run: npm ci
       - run: npm run acceptance
 

@@ -11,6 +11,7 @@
     "dev:server": "tsx watch src/server/index.ts",
     "dev:client": "vite",
     "build": "npm run build:client && npm run build:server",
+    "build:wasm": "node scripts/build-rust-wasm.mjs",
     "build:client": "vite build",
     "build:server": "tsup src/server/index.ts --format esm --target node20 --out-dir dist/server --clean",
     "check": "tsc --noEmit",

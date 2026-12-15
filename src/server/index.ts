@@ -31,7 +31,7 @@ import { AlertsInUaSource } from "./sources/alertsInUa.js";
 import { FirmsThermalSource } from "./sources/firmsThermal.js";
 import { DeepStateFrontlineSource } from "./sources/deepstateFrontline.js";
 import { OpenMeteoWindSource } from "./sources/openMeteoWind.js";
-import { isFastGeoWasmActive } from "../common/fastGeoKernel.js";
+import { getRustWasmInfo } from "../common/fastGeoKernel.js";
 import { SourceHealthTracker } from "./sources/sourceHealth.js";
 import { AdsbUnifiedSource } from "./sources/adsbUnifiedSource.js";
 import { OpenSkyLiveSource } from "./sources/openskyLive.js";
@@ -873,7 +873,7 @@ const server = createServer(async (req, res) => {
       uptime: process.uptime(),
       tracks: trackManager.snapshot(false).length,
       realDataOnly: true,
-      wasmGeoKernel: isFastGeoWasmActive(),
+      wasmGeoKernel: getRustWasmInfo(),
       wsClients: hub.getClientCount(),
       summary: {
         ...audit.summary,
