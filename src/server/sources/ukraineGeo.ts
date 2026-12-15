@@ -800,9 +800,50 @@ interface MatchedMention {
   termLen: number;
 }
 
-const ALL_CITY_ENTRIES = Object.entries(UKRAINE_CITIES);
+interface PrecomputedCityEntry {
+  key: string;
+  point: GeoPoint;
+  terms: Array<{ len: number; needle: string }>;
+  enRegex?: RegExp;
+}
+
+function buildNormalizedCityTerms(point: GeoPoint): Array<{ len: number; needle: string }> {
+  const termSet = new Set<string>();
+  const nameLower = normalizeUkText(point.nameUk);
+  if (nameLower) {
+    termSet.add(nameLower);
+    if (nameLower.length > 4 && /[аяеоиуію]$/.test(nameLower)) {
+      termSet.add(nameLower.slice(0, -1));
+    }
+    // Ukrainian locative/dative consonant alternation: -ка -> -ці, -га -> -зі, -ха -> -сі
+    if (nameLower.length > 4 && nameLower.endsWith("ка")) {
+      termSet.add(`${nameLower.slice(0, -2)}ці`);
+    } else if (nameLower.length > 4 && nameLower.endsWith("га")) {
+      termSet.add(`${nameLower.slice(0, -2)}зі`);
+    } else if (nameLower.length > 4 && nameLower.endsWith("ха")) {
+      termSet.add(`${nameLower.slice(0, -2)}сі`);
+    }
+  }
+  for (const a of point.aliases ?? []) {
+    const normA = normalizeUkText(a);
+    if (normA) termSet.add(normA);
+  }
+  const compiled: Array<{ len: number; needle: string }> = [];
+  for (const term of termSet) {
+    if (term.length >= 3) {
+      compiled.push({ len: term.length, needle: ` ${term}` });
+    }
+  }
+  return compiled;
+}
+
+const PRECOMPUTED_CITY_ENTRIES: PrecomputedCityEntry[] = Object.entries(UKRAINE_CITIES).map(([key, point]) => ({
+  key,
+  point,
+  terms: buildNormalizedCityTerms(point)
+}));
 const MAX_DYNAMIC_CITIES = 400;
-const DYNAMIC_CITIES = new Map<string, GeoPoint>();
+const DYNAMIC_CITY_ENTRIES = new Map<string, PrecomputedCityEntry>();
 
 /**
  * Registers a dynamically resolved Ukrainian settlement into the in-memory gazetteer
@@ -812,11 +853,17 @@ export function registerDynamicCity(key: string, point: GeoPoint): boolean {
   if (!key || !point?.name || !point?.nameUk) return false;
   if (!isControlledUkraineLocation(point.lat, point.lon)) return false;
   const normKey = key.toLowerCase().replace(/[^a-z0-9_-]+/g, "_");
-  if (!DYNAMIC_CITIES.has(normKey) && DYNAMIC_CITIES.size >= MAX_DYNAMIC_CITIES) {
-    const oldestKey = DYNAMIC_CITIES.keys().next().value;
-    if (oldestKey) DYNAMIC_CITIES.delete(oldestKey);
+  if (!DYNAMIC_CITY_ENTRIES.has(normKey) && DYNAMIC_CITY_ENTRIES.size >= MAX_DYNAMIC_CITIES) {
+    const oldestKey = DYNAMIC_CITY_ENTRIES.keys().next().value;
+    if (oldestKey) DYNAMIC_CITY_ENTRIES.delete(oldestKey);
   }
-  DYNAMIC_CITIES.set(normKey, point);
+  const esc = point.name.length >= 3 ? point.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") : "";
+  DYNAMIC_CITY_ENTRIES.set(normKey, {
+    key: normKey,
+    point,
+    terms: buildNormalizedCityTerms(point),
+    enRegex: esc && !point.isRegion ? new RegExp(`\\b${esc}\\b`, "i") : undefined
+  });
   return true;
 }
 
@@ -824,14 +871,13 @@ export function registerDynamicCity(key: string, point: GeoPoint): boolean {
  * Searches dynamically registered settlements by exact English word boundary.
  */
 export function findDynamicEnglishPlace(text: string): GeoPoint | null {
-  if (DYNAMIC_CITIES.size === 0 || !text) return null;
+  if (DYNAMIC_CITY_ENTRIES.size === 0 || !text) return null;
   let best: { point: GeoPoint; idx: number; len: number } | null = null;
-  for (const point of DYNAMIC_CITIES.values()) {
-    if (!point.name || point.name.length < 3 || point.isRegion) continue;
-    const esc = point.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const m = new RegExp(`\\b${esc}\\b`, "i").exec(text);
-    if (m && (!best || m.index < best.idx || (m.index === best.idx && point.name.length > best.len))) {
-      best = { point, idx: m.index, len: point.name.length };
+  for (const entry of DYNAMIC_CITY_ENTRIES.values()) {
+    if (!entry.enRegex) continue;
+    const m = entry.enRegex.exec(text);
+    if (m && (!best || m.index < best.idx || (m.index === best.idx && entry.point.name.length > best.len))) {
+      best = { point: entry.point, idx: m.index, len: entry.point.name.length };
     }
   }
   return best ? best.point : null;
@@ -841,45 +887,26 @@ function findAllMentionsInNormalized(normalized: string): MatchedMention[] {
   const padded = ` ${normalized} `;
   const found: MatchedMention[] = [];
 
-  const combinedEntries: Array<[string, GeoPoint]> =
-    DYNAMIC_CITIES.size > 0
-      ? [...ALL_CITY_ENTRIES, ...Array.from(DYNAMIC_CITIES.entries())]
-      : ALL_CITY_ENTRIES;
+  const combinedEntries =
+    DYNAMIC_CITY_ENTRIES.size > 0
+      ? [...PRECOMPUTED_CITY_ENTRIES, ...Array.from(DYNAMIC_CITY_ENTRIES.values())]
+      : PRECOMPUTED_CITY_ENTRIES;
 
-  for (const [key, point] of combinedEntries) {
-    const terms = new Set<string>();
-    const nameLower = normalizeUkText(point.nameUk);
-    terms.add(nameLower);
-    if (nameLower.length > 4 && /[аяеоиуію]$/.test(nameLower)) {
-      terms.add(nameLower.slice(0, -1));
-    }
-    // Ukrainian locative/dative consonant alternation: -ка -> -ці, -га -> -зі, -ха -> -сі (e.g. Затока -> Затоці, Охтирка -> Охтирці)
-    if (nameLower.length > 4 && nameLower.endsWith("ка")) {
-      terms.add(`${nameLower.slice(0, -2)}ці`);
-    } else if (nameLower.length > 4 && nameLower.endsWith("га")) {
-      terms.add(`${nameLower.slice(0, -2)}зі`);
-    } else if (nameLower.length > 4 && nameLower.endsWith("ха")) {
-      terms.add(`${nameLower.slice(0, -2)}сі`);
-    }
-    for (const a of point.aliases ?? []) {
-      terms.add(normalizeUkText(a));
-    }
-
+  for (const { key, point, terms } of combinedEntries) {
     let bestPos = Infinity;
     let bestTermLen = 0;
-    for (const term of terms) {
-      if (term.length < 3) continue;
+    for (const { len, needle } of terms) {
       // Match whole-token prefix (space before term) so substrings inside unrelated words don't trigger
-      const idx = padded.indexOf(` ${term}`);
+      const idx = padded.indexOf(needle);
       if (idx !== -1) {
-        const afterChar = padded[idx + 1 + term.length];
+        const afterChar = padded[idx + 1 + len];
         // Ensure full word match or Cyrillic inflection (<= 3 extra letters for noun case endings)
         const nextSpace = padded.indexOf(" ", idx + 1);
-        const wordLen = nextSpace === -1 ? term.length : nextSpace - (idx + 1);
-        if (wordLen <= term.length + 3 || afterChar === " ") {
-          if (idx < bestPos || (idx === bestPos && term.length > bestTermLen)) {
+        const wordLen = nextSpace === -1 ? len : nextSpace - (idx + 1);
+        if (wordLen <= len + 3 || afterChar === " ") {
+          if (idx < bestPos || (idx === bestPos && len > bestTermLen)) {
             bestPos = idx;
-            bestTermLen = term.length;
+            bestTermLen = len;
           }
         }
       }
