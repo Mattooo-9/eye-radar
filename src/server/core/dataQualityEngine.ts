@@ -629,12 +629,13 @@ export function correlateCorridorSequence(candidates: CorridorPointCandidate[]):
     for (let j = i + 1; j < sorted.length; j++) {
       const curr = sorted[j];
       if (curr.trackType !== prev.trackType || curr.isJet !== prev.isJet) continue;
+      const isFastLongRange = prev.trackType === "munition" || prev.isJet;
       const dtSec = Math.max(25, (curr.publishedAt - prev.publishedAt) / 1000);
       const dtHours = dtSec / 3600;
-      if (dtSec > 48 * 60) continue;
+      if (dtSec > (isFastLongRange ? 65 * 60 : 48 * 60)) continue;
 
       const distM = haversineMeters(prev.lat, prev.lon, curr.lat, curr.lon);
-      if (distM < 2_200 || distM > 220_000) continue;
+      if (distM < 2_200 || distM > (isFastLongRange ? 360_000 : 220_000)) continue;
 
       const speedKmh = distM / 1000 / dtHours;
       const [minKmh, maxKmh] =
@@ -751,20 +752,20 @@ export function computeCorridorKinematics(params: {
     : trackType === "bomb"
     ? 200
     : isJet
-    ? 112
+    ? 155
     : 68;
   const baseCruiseMs =
     typeof empiricalSpeedMs === "number" && empiricalSpeedMs > 15
       ? Math.min(maxEmpiricalCapMs, empiricalSpeedMs)
       : isBallistic
-      ? 460
+      ? 480
       : trackType === "munition"
-      ? 215
+      ? 230
       : trackType === "bomb"
-      ? 165
+      ? 175
       : isJet
-      ? 84
-      : 46;
+      ? 122
+      : 50;
 
   const hRad = (headingDeg * Math.PI) / 180;
   let effectiveCruiseMs = baseCruiseMs;
@@ -793,14 +794,14 @@ export function computeCorridorKinematics(params: {
   let effectiveDestLon = destLon;
   if (isInboundApproach && effectiveDestLat === undefined && effectiveDestLon === undefined) {
     const leadDistM = isBallistic
-      ? 42_000
+      ? 32_000
       : trackType === "munition"
-      ? 26_000
+      ? 20_000
       : trackType === "bomb"
-      ? 14_000
+      ? 11_000
       : isJet
-      ? 18_000
-      : 12_500;
+      ? 12_000
+      : 8_500;
     startLat = anchorLat - (leadDistM * Math.cos(hRad)) / 111_139;
     startLon = anchorLon - (leadDistM * Math.sin(hRad)) / (111_139 * latCos);
     effectiveDestLat = anchorLat;
@@ -825,11 +826,13 @@ export function computeCorridorKinematics(params: {
     }
   }
 
-  const tauSec = Math.max(220, capDistM / effectiveCruiseMs);
   const elapsedSec = Math.max(0, (now - publishedAt) / 1000);
-  const advanceM = capDistM * (1 - Math.exp(-elapsedSec / tauSec));
-  const rawInstMs = (capDistM / tauSec) * Math.exp(-elapsedSec / tauSec);
-  const instantaneousMs = rawInstMs >= 1.2 ? Math.round(rawInstMs * 10) / 10 : 0;
+  const safeCapM = Math.max(1, capDistM);
+  const u = (effectiveCruiseMs * elapsedSec) / safeCapM;
+  const denom = Math.sqrt(1 + u * u);
+  const advanceM = capDistM * (u / denom);
+  const rawInstMs = effectiveCruiseMs / (denom * denom * denom);
+  const instantaneousMs = rawInstMs >= 0.15 ? Math.round(rawInstMs * 10) / 10 : 0;
 
   const startLatCos = Math.cos((startLat * Math.PI) / 180) || 1;
   const nextLat = startLat + (advanceM * Math.cos(hRad)) / 111_139;

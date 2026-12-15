@@ -1,6 +1,7 @@
 // src/client/lib/tacticalGlyphs.ts
 // Realistic top-down aerospace silhouettes oriented strictly nose-forward (-Y = 0°),
-// backed by a 2x HiDPI offscreen sprite cache for silky 60/120 FPS rendering on budget phones.
+// backed by a 3x HiDPI offscreen sprite cache with projected ground shadows and sunlit bevels
+// for silky 60/120 FPS rendering on budget phones and high-DPI desktops.
 // Zero sticking-out arrows, zero generic diamond markers, zero dark circular button boxes.
 
 export interface GlyphRenderOptions {
@@ -73,10 +74,10 @@ function drawStaticAirframe(
 ): void {
   if (!isLowTier) {
     // Ground drop shadow under aerial vehicle over satellite imagery
-    ctx.shadowColor = "rgba(0, 0, 0, 0.72)";
-    ctx.shadowBlur = 5.0;
-    ctx.shadowOffsetX = 2.2;
-    ctx.shadowOffsetY = 3.2;
+    ctx.shadowColor = "rgba(2, 6, 23, 0.72)";
+    ctx.shadowBlur = isDetailed ? 6.5 : 4.8;
+    ctx.shadowOffsetX = s * 0.14;
+    ctx.shadowOffsetY = s * 0.22;
   }
 
   ctx.lineJoin = "round";
@@ -138,7 +139,23 @@ function drawStaticAirframe(
     ctx.ellipse(-s * 0.015, -s * 0.56, s * 0.025, s * 0.11, 0, 0, Math.PI * 2);
     ctx.fill();
 
-    // Twin vertical tail spine highlights & wingtip nav lights (red port / green starboard)
+    // Sunlit upper-left fuselage bevel, twin intake cowls, vertical tail spines, and control-surface seams
+    if (!isLowTier) {
+      ctx.strokeStyle = "rgba(241, 245, 249, 0.55)";
+      ctx.lineWidth = 0.8;
+      ctx.beginPath();
+      ctx.moveTo(-s * 0.11, -s * 0.42);
+      ctx.lineTo(-s * 0.92, s * 0.15);
+      ctx.moveTo(-s * 0.04, -s * 0.28);
+      ctx.lineTo(-s * 0.04, s * 0.68);
+      ctx.stroke();
+      // Twin dark engine intake shoulders & exhaust nozzles
+      ctx.fillStyle = "#0f172a";
+      ctx.beginPath();
+      ctx.rect(-s * 0.21, -s * 0.22, s * 0.08, s * 0.16);
+      ctx.rect(s * 0.13, -s * 0.22, s * 0.08, s * 0.16);
+      ctx.fill();
+    }
     ctx.strokeStyle = "rgba(226, 232, 240, 0.65)";
     ctx.lineWidth = 0.9;
     ctx.beginPath();
@@ -199,6 +216,7 @@ function drawStaticAirframe(
     ctx.stroke();
 
     ctx.shadowColor = "transparent";
+    // Nose thermal-coated tip + sunlit upper-left lifting-body bevel + optical ridge
     ctx.fillStyle = "#f8fafc";
     ctx.beginPath();
     ctx.moveTo(0, -s * 1.08);
@@ -207,14 +225,20 @@ function drawStaticAirframe(
     ctx.closePath();
     ctx.fill();
 
-    if (isDetailed) {
-      ctx.strokeStyle = "rgba(255, 228, 230, 0.75)";
-      ctx.lineWidth = 0.85;
+    if (!isLowTier) {
+      ctx.strokeStyle = "rgba(255, 228, 230, 0.80)";
+      ctx.lineWidth = 0.9;
       ctx.beginPath();
-      ctx.moveTo(0, -s * 0.55);
-      ctx.lineTo(0, s * 0.72);
+      ctx.moveTo(-s * 0.05, -s * 0.58);
+      ctx.lineTo(-s * 0.05, s * 0.74);
+      ctx.stroke();
+      ctx.strokeStyle = "rgba(244, 63, 94, 0.65)";
+      ctx.lineWidth = 0.8;
+      ctx.beginPath();
       ctx.moveTo(-s * 0.16, 0);
       ctx.lineTo(s * 0.16, 0);
+      ctx.moveTo(-s * 0.17, s * 0.28);
+      ctx.lineTo(s * 0.17, s * 0.28);
       ctx.stroke();
     }
     return;
@@ -303,7 +327,21 @@ function drawStaticAirframe(
     ctx.stroke();
 
     ctx.shadowColor = "transparent";
-    // Nose sensor window & fuselage ridge
+    // Nose seeker lens, upper-left fuselage ridge highlight & swept wing trailing elevon seams
+    if (!isLowTier) {
+      ctx.fillStyle = "#0f172a";
+      ctx.beginPath();
+      ctx.arc(0, -s * 0.78, s * 0.055, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = "rgba(251, 146, 60, 0.55)";
+      ctx.lineWidth = 0.75;
+      ctx.beginPath();
+      ctx.moveTo(-s * 0.20, s * 0.06);
+      ctx.lineTo(-s * 0.78, s * 0.30);
+      ctx.moveTo(s * 0.20, s * 0.06);
+      ctx.lineTo(s * 0.78, s * 0.30);
+      ctx.stroke();
+    }
     ctx.strokeStyle = "#f8fafc";
     ctx.lineWidth = 0.95;
     ctx.beginPath();
@@ -431,10 +469,25 @@ function drawStaticAirframe(
     ctx.stroke();
 
     ctx.shadowColor = "transparent";
-    ctx.fillStyle = "#0f172a";
+    // Dual-layer sunlit tinted helicopter cockpit canopy + twin overhead turbine cowlings
+    ctx.fillStyle = "#0c4a6e";
     ctx.beginPath();
-    ctx.ellipse(0, -s * 0.37, s * 0.14, s * 0.15, 0, 0, Math.PI * 2);
+    ctx.ellipse(0, -s * 0.37, s * 0.15, s * 0.16, 0, 0, Math.PI * 2);
     ctx.fill();
+    if (!isLowTier) {
+      ctx.fillStyle = "rgba(186, 230, 253, 0.65)";
+      ctx.beginPath();
+      ctx.ellipse(-s * 0.04, -s * 0.41, s * 0.055, s * 0.09, -0.18, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = "#1f2937";
+      ctx.strokeStyle = "rgba(148, 163, 184, 0.55)";
+      ctx.lineWidth = 0.75;
+      ctx.beginPath();
+      ctx.roundRect(-s * 0.14, -s * 0.14, s * 0.11, s * 0.22, s * 0.04);
+      ctx.roundRect(s * 0.03, -s * 0.14, s * 0.11, s * 0.22, s * 0.04);
+      ctx.fill();
+      ctx.stroke();
+    }
     return;
   }
 
@@ -473,10 +526,23 @@ function drawStaticAirframe(
     ctx.stroke();
 
     ctx.shadowColor = "transparent";
+    // EO/IR reconnaissance turret with sunlit upper-left glass glint & wing leading-edge bevel
     ctx.fillStyle = "#0f172a";
     ctx.beginPath();
-    ctx.arc(0, -s * 0.56, s * 0.08, 0, Math.PI * 2);
+    ctx.arc(0, -s * 0.56, s * 0.085, 0, Math.PI * 2);
     ctx.fill();
+    if (!isLowTier) {
+      ctx.fillStyle = "rgba(186, 230, 253, 0.72)";
+      ctx.beginPath();
+      ctx.arc(-s * 0.025, -s * 0.585, s * 0.028, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.60)";
+      ctx.lineWidth = 0.8;
+      ctx.beginPath();
+      ctx.moveTo(-s * 0.98, -s * 0.08);
+      ctx.lineTo(s * 0.98, -s * 0.08);
+      ctx.stroke();
+    }
     return;
   }
 
@@ -512,16 +578,35 @@ function drawStaticAirframe(
     ctx.stroke();
 
     ctx.shadowColor = "transparent";
-    ctx.strokeStyle = "rgba(148, 163, 184, 0.75)";
+    // Sunlit upper-left composite spine bevel, twin NACA side intakes, dorsal engine cowl & wing seams
+    ctx.strokeStyle = "rgba(226, 232, 240, 0.70)";
     ctx.lineWidth = 1.0;
     ctx.beginPath();
-    ctx.moveTo(0, -s * 0.90);
-    ctx.lineTo(0, s * 0.50);
+    ctx.moveTo(-s * 0.03, -s * 0.90);
+    ctx.lineTo(-s * 0.03, s * 0.52);
     ctx.stroke();
+    if (!isLowTier) {
+      ctx.strokeStyle = "rgba(244, 63, 94, 0.50)";
+      ctx.lineWidth = 0.8;
+      ctx.beginPath();
+      ctx.moveTo(-s * 0.34, s * 0.08);
+      ctx.lineTo(-s * 0.78, s * 0.48);
+      ctx.moveTo(s * 0.34, s * 0.08);
+      ctx.lineTo(s * 0.78, s * 0.48);
+      ctx.stroke();
+      ctx.fillStyle = "#0f172a";
+      ctx.beginPath();
+      ctx.roundRect(-s * 0.25, -s * 0.08, s * 0.08, s * 0.20, s * 0.03);
+      ctx.roundRect(s * 0.17, -s * 0.08, s * 0.08, s * 0.20, s * 0.03);
+      ctx.fill();
+    }
     ctx.fillStyle = "#020617";
+    ctx.strokeStyle = "rgba(148, 163, 184, 0.65)";
+    ctx.lineWidth = 0.8;
     ctx.beginPath();
-    ctx.ellipse(0, s * 0.12, s * 0.08, s * 0.14, 0, 0, Math.PI * 2);
+    ctx.ellipse(0, s * 0.14, s * 0.09, s * 0.16, 0, 0, Math.PI * 2);
     ctx.fill();
+    ctx.stroke();
     return;
   }
 
@@ -566,22 +651,41 @@ function drawStaticAirframe(
   ctx.closePath();
   ctx.fill();
 
-  ctx.strokeStyle = "rgba(226, 232, 240, 0.55)";
+  ctx.strokeStyle = "rgba(226, 232, 240, 0.62)";
   ctx.lineWidth = 1.0;
   ctx.beginPath();
-  ctx.moveTo(0, -s * 0.68);
-  ctx.lineTo(0, s * 0.46);
+  ctx.moveTo(-s * 0.02, -s * 0.68);
+  ctx.lineTo(-s * 0.02, s * 0.46);
   ctx.stroke();
 
+  if (!isLowTier) {
+    // Sunlit upper-left wing leading bevel + rear pusher cowling housing + control-surface seams
+    ctx.strokeStyle = "rgba(241, 245, 249, 0.45)";
+    ctx.lineWidth = 0.85;
+    ctx.beginPath();
+    ctx.moveTo(-s * 0.16, -s * 0.42);
+    ctx.lineTo(-s * 0.80, s * 0.39);
+    ctx.stroke();
+    ctx.fillStyle = "#0f172a";
+    ctx.strokeStyle = "rgba(148, 163, 184, 0.60)";
+    ctx.lineWidth = 0.8;
+    ctx.beginPath();
+    ctx.roundRect(-s * 0.09, s * 0.48, s * 0.18, s * 0.14, s * 0.03);
+    ctx.fill();
+    ctx.stroke();
+  }
+
   if (isDetailed) {
-    // Wing structural panel seams
-    ctx.strokeStyle = "rgba(203, 213, 225, 0.45)";
+    // Wing structural panel seams & warhead collar band
+    ctx.strokeStyle = "rgba(203, 213, 225, 0.48)";
     ctx.lineWidth = 0.75;
     ctx.beginPath();
     ctx.moveTo(-s * 0.44, s * 0.05);
     ctx.lineTo(-s * 0.76, s * 0.46);
     ctx.moveTo(s * 0.44, s * 0.05);
     ctx.lineTo(s * 0.76, s * 0.46);
+    ctx.moveTo(-s * 0.13, -s * 0.56);
+    ctx.lineTo(s * 0.13, -s * 0.56);
     ctx.stroke();
   }
 }
@@ -599,14 +703,35 @@ function getOrBakeSprite(
   const hit = SPRITE_CACHE.get(key);
   if (hit) return hit;
 
-  const dpr = isLowTier ? 1.5 : isDetailed ? 2.5 : 2;
-  const logicalHalf = Math.ceil(quantizedSize * 1.45 + 6);
+  const dpr = isLowTier ? 1.5 : isDetailed ? 3 : 2.5;
+  const logicalHalf = Math.ceil(quantizedSize * 1.6 + 8);
   const pixelDim = Math.ceil(logicalHalf * 2 * dpr);
   const off = document.createElement("canvas");
   off.width = pixelDim;
   off.height = pixelDim;
   const octx = off.getContext("2d");
   if (!octx) return null;
+
+  // Projected semi-transparent offset ground silhouette pass under aerial airframes on non-low-tier devices
+  if (!isLowTier) {
+    const silCanvas = document.createElement("canvas");
+    silCanvas.width = pixelDim;
+    silCanvas.height = pixelDim;
+    const sctx = silCanvas.getContext("2d");
+    if (sctx) {
+      sctx.setTransform(dpr, 0, 0, dpr, logicalHalf * dpr, logicalHalf * dpr);
+      drawStaticAirframe(sctx, variant, quantizedSize, color, isSelected, true, false);
+      sctx.setTransform(1, 0, 0, 1, 0, 0);
+      sctx.globalCompositeOperation = "source-in";
+      sctx.fillStyle = "rgba(2, 6, 23, 0.36)";
+      sctx.fillRect(0, 0, pixelDim, pixelDim);
+
+      octx.save();
+      octx.setTransform(1, 0, 0, 1, 0, 0);
+      octx.drawImage(silCanvas, Math.round(quantizedSize * 0.16 * dpr), Math.round(quantizedSize * 0.22 * dpr));
+      octx.restore();
+    }
+  }
 
   octx.setTransform(dpr, 0, 0, dpr, logicalHalf * dpr, logicalHalf * dpr);
   drawStaticAirframe(octx, variant, quantizedSize, color, isSelected, isLowTier, isDetailed);

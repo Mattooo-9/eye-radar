@@ -192,5 +192,31 @@ describe("Unified Tactical SVG Pictograms & Regional Alert Classification", () =
       { id: "uav_downstream", publishedAt: t0 + 900_000, lat: 49.0, lon: 35.4, trackType: "uav", isJet: false }
     ]);
     expect(matched.supersededIds.size).toBe(1);
+
+    // 5. Realistic hyperbolic Jet UAV cruise speed (~122 m/s => > 110 m/s at 10s) and long-range 41 min / ~325 km correlation
+    const jetKin = computeCorridorKinematics({
+      anchorLat: 51.27,
+      anchorLon: 30.22,
+      publishedAt: t0,
+      now: t0 + 10_000,
+      headingDeg: 270,
+      trackType: "uav",
+      isJet: true
+    });
+    expect(jetKin.liveSpeedMs).toBeGreaterThan(110);
+
+    const longRangeJet = correlateCorridorSequence([
+      { id: "jet_chornobyl", publishedAt: t0, lat: 51.272, lon: 30.224, trackType: "uav", isJet: true },
+      { id: "jet_manevychi", publishedAt: t0 + 41 * 60_000, lat: 51.292, lon: 25.55, trackType: "uav", isJet: true }
+    ]);
+    expect(longRangeJet.supersededIds.has("jet_chornobyl")).toBe(true);
+    const derivedHeading = longRangeJet.derivedHeadingById.get("jet_manevychi");
+    const derivedSpeed = longRangeJet.derivedSpeedMsById.get("jet_manevychi");
+    expect(typeof derivedHeading).toBe("number");
+    expect(derivedHeading!).toBeGreaterThan(255);
+    expect(derivedHeading!).toBeLessThan(285);
+    expect(typeof derivedSpeed).toBe("number");
+    expect(derivedSpeed!).toBeGreaterThan(120);
+    expect(derivedSpeed!).toBeLessThan(150);
   });
 });

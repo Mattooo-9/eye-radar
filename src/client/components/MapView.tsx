@@ -3245,23 +3245,23 @@ export const MapView = memo(({
             } else {
               const dtSec = Math.min(0.08, Math.max(0.001, (now - prev.lastTime) / 1000));
 
-              // 1. Continuous aerodynamic forward glide along current smoothed heading
-              const moveHeadingRad = (prev.heading * Math.PI) / 180;
+              // 1. Snappy aerodynamic nose alignment strictly along real velocity vector (shortest angular arc)
+              const dH = (effectiveHeading - prev.heading + 540) % 360 - 180;
+              const turnAlpha = 1 - Math.exp(-9.0 * dtSec);
+              curHeading = (prev.heading + dH * turnAlpha + 360) % 360;
+
+              // 2. Continuous aerodynamic forward glide along velocity-aligned nose heading
+              const moveHeadingRad = (curHeading * Math.PI) / 180;
               const moveDistM = hasKnownHeading ? speed * dtSec : 0;
               const forwardLat = prev.lat + (moveDistM * Math.cos(moveHeadingRad)) / 111139;
               const forwardLon = prev.lon + (moveDistM * Math.sin(moveHeadingRad)) / (111139 * latCos);
 
-              // 2. Softly absorb position discrepancy relative to current measurement
+              // 3. Smoothly absorb position discrepancy relative to current measurement
               const dLatErr = targetLatNow - forwardLat;
               const dLonErr = targetLonNow - forwardLon;
-              const posAlpha = 1 - Math.exp(-3.5 * dtSec); // Smoothly converges in ~300-400ms without jitter
+              const posAlpha = 1 - Math.exp(-2.8 * dtSec); // Smoothly glides along true track without snap jitter
               curLat = forwardLat + dLatErr * posAlpha;
               curLon = forwardLon + dLonErr * posAlpha;
-
-              // 3. Smooth aerodynamic heading turn (shortest angular arc)
-              const dH = (effectiveHeading - prev.heading + 540) % 360 - 180;
-              const turnAlpha = 1 - Math.exp(-7.0 * dtSec);
-              curHeading = (prev.heading + dH * turnAlpha + 360) % 360;
             }
 
             targetInterpRef.current[id] = {
