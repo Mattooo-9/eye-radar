@@ -54,7 +54,12 @@ export function getPacketEpistemicState(
   const model = String(rawModel || "");
   const callsign = String(rawCallsign || "");
 
-  if (id.startsWith("citizen-") || /очевидець/i.test(callsign)) {
+  if (
+    id.startsWith("citizen-") ||
+    id.startsWith("osint-unverified-") ||
+    /очевидець|неперевірен|неофіційн/i.test(callsign) ||
+    /\(неперевірене\)/i.test(model)
+  ) {
     return "unverified";
   }
 

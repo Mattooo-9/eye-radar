@@ -1,4 +1,13 @@
+import { fastFlatDistSqM } from "../../common/fastGeoKernel.js";
+
 const EARTH_RADIUS_M = 6_371_000;
+
+export const fastDistanceMetersApprox = (
+  lat1: number,
+  lon1: number,
+  lat2: number,
+  lon2: number
+): number => Math.sqrt(fastFlatDistSqM(lat1, lon1, lat2, lon2));
 
 const toRadians = (degrees: number): number => (degrees * Math.PI) / 180;
 const toDegrees = (radians: number): number => (radians * 180) / Math.PI;

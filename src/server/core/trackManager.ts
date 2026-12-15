@@ -555,6 +555,7 @@ export class TrackManager {
         measuredLon: observation.lon,
         measuredHeading: isTextReport
           ? (obsEvidenceList.includes("explicit_air_force_heading") ||
+              obsEvidenceList.includes("explicit_osint_heading") ||
               obsEvidenceList.includes("corridor_sequence_verified") ||
               obsEvidenceList.includes("ukrainealarm_wave_corroborated") ||
               obsEvidenceList.includes("inferred_frontline_approach")
@@ -802,6 +803,7 @@ export class TrackManager {
       measuredLon: observation.lon,
       measuredHeading: isTextReportUpdate
         ? (obsEvTokens.includes("explicit_air_force_heading") ||
+            obsEvTokens.includes("explicit_osint_heading") ||
             obsEvTokens.includes("corridor_sequence_verified") ||
             obsEvTokens.includes("ukrainealarm_wave_corroborated") ||
             obsEvTokens.includes("inferred_frontline_approach")

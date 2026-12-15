@@ -13,6 +13,7 @@ import { getTierConfig } from "../lib/hardwareBenchmark.js";
 import { trackStore, isCivilAviation, type ClientUncertaintyEvent } from "../lib/trackStore.js";
 import { isConfirmedAirTargetPacket } from "../lib/uiTruthfulnessGuard.js";
 import { renderTacticalGlyph } from "../lib/tacticalGlyphs.js";
+import { lerpAngleDeg } from "../../common/fastGeoKernel.js";
 import { LOCATIONS } from "./CitySelector";
 import { computeAdaptiveMapConfig, ensurePmtilesProtocol, resolveMapStyle } from "../lib/mapStyles";
 import { ensureEsriHdProtocol } from "../lib/esriHdProtocol";
@@ -3245,10 +3246,9 @@ export const MapView = memo(({
             } else {
               const dtSec = Math.min(0.08, Math.max(0.001, (now - prev.lastTime) / 1000));
 
-              // 1. Snappy aerodynamic nose alignment strictly along real velocity vector (shortest angular arc)
-              const dH = (effectiveHeading - prev.heading + 540) % 360 - 180;
+              // 1. Snappy aerodynamic nose alignment strictly along real velocity vector via compiled WASM kernel
               const turnAlpha = 1 - Math.exp(-9.0 * dtSec);
-              curHeading = (prev.heading + dH * turnAlpha + 360) % 360;
+              curHeading = lerpAngleDeg(prev.heading, effectiveHeading, turnAlpha);
 
               // 2. Continuous aerodynamic forward glide along velocity-aligned nose heading
               const moveHeadingRad = (curHeading * Math.PI) / 180;

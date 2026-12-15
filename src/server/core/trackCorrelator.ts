@@ -1,4 +1,5 @@
 import { destinationPoint, haversineMeters } from "../domain/geo.js";
+import { fastFlatDistSqM } from "../../common/fastGeoKernel.js";
 import type { Observation, TrackState } from "../domain/types.js";
 
 export interface CorrelationMatch {
@@ -110,9 +111,8 @@ export class TrackCorrelator {
         referenceLon = extrapolated.lon;
       }
 
-      const distance = haversineMeters(referenceLat, referenceLon, observation.lat, observation.lon);
-
-      // Spatial gating threshold based on speed, time delta, and spatial uncertainty of both track and observation
+      const cosLat = Math.cos((referenceLat * Math.PI) / 180) || 1;
+      // Fast WebAssembly flat-earth squared-distance pre-filter (> 300 km rejected before trig Haversine)
       const trackUncertainty = track.uncertaintyRadius || 500;
       const obsAccuracy =
         typeof observation.meta?.measurement_accuracy === "number"
@@ -122,6 +122,11 @@ export class TrackCorrelator {
         this.maxAssociationDistanceMeters,
         (track.speed || 50) * timeDiffSec + trackUncertainty + obsAccuracy
       );
+      if (fastFlatDistSqM(referenceLat, referenceLon, observation.lat, observation.lon, cosLat) > (allowedGate * 1.15) ** 2) {
+        continue;
+      }
+
+      const distance = haversineMeters(referenceLat, referenceLon, observation.lat, observation.lon);
 
       if (distance > allowedGate) {
         continue;

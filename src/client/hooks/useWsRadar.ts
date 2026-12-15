@@ -97,11 +97,12 @@ export const useWsRadar = (
   // Throttle setPackets to avoid React re-rendering on every single WS delta (max ~5x/s)
   const lastSetPacketsTime = useRef<number>(0);
   const lastSessionSaveRef = useRef<number>(0);
+  const lastTrackSigRef = useRef<string>("");
   const pendingPackets = useRef<TrackPacket[] | null>(null);
   const setPacketsThrottleTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  // 1.5s React state throttle eliminates 5x/sec full React DOM tree re-renders on old smartphones,
+  // 600ms React state throttle keeps drawer/cards snappy without 5x/sec full React DOM tree re-renders on old smartphones,
   // while Canvas2D wakes directly via __eyeRadarWakeCanvas at 0ms latency!
-  const THROTTLE_MS = 1500;
+  const THROTTLE_MS = 600;
 
   const throttledSetPackets = (tracks: TrackPacket[], immediate = false) => {
     const cleanTracks = filterTruthfulDisplayPackets(tracks);
@@ -109,13 +110,16 @@ export const useWsRadar = (
       (window as any).__eyeRadarWakeCanvas?.();
     } catch {}
     const now = Date.now();
+    const sig = cleanTracks.map((t) => `${t[0]}:${t[1]}`).join("|");
+    const structureChanged = sig !== lastTrackSigRef.current;
+    lastTrackSigRef.current = sig;
     if (now - lastSessionSaveRef.current > 3_000 || (cleanTracks.length === 0 && packets.length > 0)) {
       lastSessionSaveRef.current = now;
       try {
         localStorage.setItem("eye-radar-tracks-v2", JSON.stringify({ ts: now, tracks: cleanTracks }));
       } catch {}
     }
-    if (immediate || now - lastSetPacketsTime.current > THROTTLE_MS) {
+    if (immediate || structureChanged || now - lastSetPacketsTime.current > THROTTLE_MS) {
       lastSetPacketsTime.current = now;
       if (setPacketsThrottleTimer.current) {
         clearTimeout(setPacketsThrottleTimer.current);

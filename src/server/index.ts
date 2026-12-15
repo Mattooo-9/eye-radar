@@ -31,6 +31,7 @@ import { AlertsInUaSource } from "./sources/alertsInUa.js";
 import { FirmsThermalSource } from "./sources/firmsThermal.js";
 import { DeepStateFrontlineSource } from "./sources/deepstateFrontline.js";
 import { OpenMeteoWindSource } from "./sources/openMeteoWind.js";
+import { isFastGeoWasmActive } from "../common/fastGeoKernel.js";
 import { SourceHealthTracker } from "./sources/sourceHealth.js";
 import { AdsbUnifiedSource } from "./sources/adsbUnifiedSource.js";
 import { OpenSkyLiveSource } from "./sources/openskyLive.js";
@@ -872,6 +873,7 @@ const server = createServer(async (req, res) => {
       uptime: process.uptime(),
       tracks: trackManager.snapshot(false).length,
       realDataOnly: true,
+      wasmGeoKernel: isFastGeoWasmActive(),
       wsClients: hub.getClientCount(),
       summary: {
         ...audit.summary,
@@ -1978,9 +1980,9 @@ startIsolatedPoller("alerts.in.ua", 10_000, 20, async () => {
   }
 }, 15_000, { maxRetries: 1 });
 
-// 5. Public State Air-Defense & Civil-Defense Bulletins Scanner (UkraineAlarm v3 + alerts.in.ua SITREP + 31 verified RSS feeds, isolated 10s loop)
+// 5. Public State Air-Defense & Civil-Defense Bulletins Scanner (UkraineAlarm v3 + alerts.in.ua SITREP + 35 verified RSS feeds, isolated 6s loop)
 // Starts at 300ms for immediate cold-start threat population while alerts.in.ua / frontline fetch in parallel.
-startIsolatedPoller("public.osint", 10_000, 300, async () => {
+startIsolatedPoller("public.osint", 6_000, 300, async () => {
   const tOsint = Date.now();
   try {
     const osintObs = await publicOsintSource.fetchPublicOsintObservations();
@@ -1993,10 +1995,15 @@ startIsolatedPoller("public.osint", 10_000, 300, async () => {
       trackManager.ingest(toObservation(uo), ingestNow);
     }
     // Immediate state reconciliation: when official SITREP feed is live and healthy, prune any previously
-    // cached/checkpointed osint-sitrep-* or osint-dsns-* track that has been cleared or corridor-superseded!
+    // cached/checkpointed osint-sitrep-* / osint-dsns-* / osint-unverified-* track that has been cleared or superseded!
     if (publicOsintSource.hasFreshSitrep(ingestNow)) {
       for (const t of trackManager.snapshot(false)) {
-        if ((t.id.startsWith("osint-sitrep-") || t.id.startsWith("osint-dsns-")) && !activeOsintIds.has(t.id)) {
+        if (
+          (t.id.startsWith("osint-sitrep-") ||
+            t.id.startsWith("osint-dsns-") ||
+            t.id.startsWith("osint-unverified-")) &&
+          !activeOsintIds.has(t.id)
+        ) {
           trackManager.removeTrack(t.id);
         }
       }

@@ -205,6 +205,7 @@ export interface SitrepAirThreat {
   isManeuvering?: boolean;
   isCircling?: boolean;
   isSubregionFallback?: boolean;
+  isUnofficialMonitor?: boolean;
   rawText: string;
   sourceLabel: string;
   section: "threat_activity" | "air_force_dispatch";
@@ -713,6 +714,7 @@ export function parseAlertsInUaSitrep(markdown: string, now = Date.now()): Parse
     if (!m) continue;
 
     const timeStr = m[1];
+    const isUnofficialMonitor = /\bunofficial\b/i.test(m[2]);
     const sourceRaw = m[2].replace(/,\s*official/i, "").replace(/,\s*unofficial.*$/i, "").trim();
     const fullBody = m[3].replace(/\s*\|\s*/g, " ").trim();
     const basePublishedAt = parseKyivTimeToUtcMs(timeStr, now);
@@ -882,6 +884,7 @@ export function parseAlertsInUaSitrep(markdown: string, now = Date.now()): Parse
           isManeuvering: sec6Maneuver.isManeuvering,
           isCircling: isCirclingSec6,
           isSubregionFallback: sec6SubregionFallback,
+          isUnofficialMonitor,
           rawText: `${timeStr} · ${sourceRaw}: ${body}`,
           sourceLabel: sourceRaw || "Повітряні сили ЗСУ",
           section: "air_force_dispatch"

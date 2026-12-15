@@ -204,6 +204,26 @@ const OFFICIAL_WEB_RSS_FEEDS: NonTelegramWebFeed[] = [
     id: "web:061.ua (Запоріжжя)",
     label: "061.ua (Запорізький регіон)",
     url: "https://www.061.ua/rss"
+  },
+  {
+    id: "web:Обозреватель",
+    label: "Обозреватель (Оперативна стрічка)",
+    url: "https://www.obozrevatel.com/ukr/rss.xml"
+  },
+  {
+    id: "web:Новинарня",
+    label: "Новинарня (Військова хроніка)",
+    url: "https://novynarnia.com/feed/"
+  },
+  {
+    id: "web:Факти ICTV",
+    label: "Факти ICTV (Новини)",
+    url: "https://fakty.com.ua/ua/feed/"
+  },
+  {
+    id: "web:МОСТ (Херсон)",
+    label: "МОСТ (Херсонський регіон)",
+    url: "https://most.ks.ua/feed/"
   }
 ];
 
@@ -843,7 +863,7 @@ export class PublicOsintFeedSource {
 
     // 0 + 1 Parallel Fetch: alerts.in.ua/llm SITREP + UkraineAlarm v3 district threat API
     // Run concurrently (~250-500ms total) so cold-boot & poll cadence stay fast without sequential stalls.
-    const shouldPollSitrep = now - this.lastSitrepPollAt >= 10_000;
+    const shouldPollSitrep = now - this.lastSitrepPollAt >= 6_000;
     if (shouldPollSitrep) {
       this.lastSitrepPollAt = now;
     }
@@ -1560,11 +1580,35 @@ export class PublicOsintFeedSource {
       if (existingBest && (existingBest.published_at ?? existingBest.observed_at ?? 0) > st.publishedAt) {
         continue;
       }
-      const baseConfidence = st.isSubregionFallback ? 0.78 : (trailHistory && trailHistory.length >= 2 ? 0.92 : 0.88);
+      const isUnofficial = Boolean(st.isUnofficialMonitor);
+      const baseConfidence = isUnofficial
+        ? Math.min(0.72, st.isSubregionFallback ? 0.65 : 0.72)
+        : st.isSubregionFallback
+        ? 0.78
+        : trailHistory && trailHistory.length >= 2
+        ? 0.92
+        : 0.88;
+      const sitrepSourceId = isUnofficial
+        ? "osint:Неофіційний моніторинг"
+        : "gov:Повітряні сили ЗСУ / alerts.in.ua";
+      const sitrepCallsign = isUnofficial
+        ? `Неофіційний моніторинг · ${st.sourceLabel}`
+        : st.sourceLabel;
+      const sitrepProvenance = isUnofficial
+        ? `Неофіційний моніторинг (${st.sourceLabel}): «${st.rawText}»`
+        : `Повітряні сили ЗСУ / alerts.in.ua: «${st.rawText}»`;
+      const sitrepEvidence = [
+        ...(isUnofficial ? ["unofficial_monitor_signal"] : ["official_air_force_bulletin", "alerts_in_ua_sitrep_verified"]),
+        "air_defense_osint",
+        ...headingEvidenceTokens,
+        ...(trailHistory && trailHistory.length >= 2 && !headingEvidenceTokens.includes("corridor_sequence_verified")
+          ? ["corridor_sequence_verified"]
+          : [])
+      ];
       bestByKey.set(
         objId,
         createUnifiedObservation({
-          source_id: "gov:Повітряні сили ЗСУ / alerts.in.ua",
+          source_id: sitrepSourceId,
           source_family: "osint",
           event_id: st.id,
           object_id: objId,
@@ -1578,32 +1622,28 @@ export class PublicOsintFeedSource {
           altitude: undefined,
           object_type: st.trackType,
           model: `${st.modelUk} · ${routeLabel}`,
-          callsign: st.sourceLabel,
+          callsign: sitrepCallsign,
           measurement_accuracy: kinematics.uncertaintyMeters,
-          source_quality: rssMatches > 0 ? (st.isSubregionFallback ? 0.87 : 0.96) : (st.isSubregionFallback ? 0.84 : 0.94),
-          confidence: Math.min(0.97, baseConfidence + (rssMatches > 0 ? 0.04 : 0)),
+          source_quality: isUnofficial
+            ? 0.72
+            : rssMatches > 0
+            ? (st.isSubregionFallback ? 0.87 : 0.96)
+            : (st.isSubregionFallback ? 0.84 : 0.94),
+          confidence: isUnofficial ? Math.min(0.78, baseConfidence + (rssMatches > 0 ? 0.04 : 0)) : Math.min(0.97, baseConfidence + (rssMatches > 0 ? 0.04 : 0)),
           isSynthetic: false,
           trailHistory,
           turnRateDegPerSec: derivedTurnRateDegPerSec,
-          evidence: [
-            "official_air_force_bulletin",
-            "air_defense_osint",
-            "alerts_in_ua_sitrep_verified",
-            ...headingEvidenceTokens,
-            ...(trailHistory && trailHistory.length >= 2 && !headingEvidenceTokens.includes("corridor_sequence_verified")
-              ? ["corridor_sequence_verified"]
-              : [])
-          ],
-          threatEvidence: ["official_air_force_bulletin", "air_defense_osint"],
-          provenance: `Повітряні сили ЗСУ / alerts.in.ua: «${st.rawText}»`
+          evidence: sitrepEvidence,
+          threatEvidence: isUnofficial ? ["unofficial_monitor_signal", "air_defense_osint"] : ["official_air_force_bulletin", "air_defense_osint"],
+          provenance: sitrepProvenance
         })
       );
     }
 
-    // 2. Official Ukrainian State & Defense Web RSS Feeds (18 verified feeds)
-    //    Decoupled non-blocking background sweep every 30s so UkraineAlarm v3 district ingestion ALWAYS completes in <600ms
+    // 2. Official & Independent Public Web RSS Feeds (35 web feeds + 2 official APIs = 37 feeds)
+    //    Decoupled non-blocking background sweep every 20s so UkraineAlarm v3 district ingestion ALWAYS completes in <600ms
     //    and TrackManager NEVER hits premature 45s pruning due to slow RSS HTTP responses!
-    if (!this.rssSweepInFlight && now - this.lastRssPollAt >= 30_000) {
+    if (!this.rssSweepInFlight && now - this.lastRssPollAt >= 20_000) {
       this.lastRssPollAt = now;
       this.rssSweepInFlight = true;
       void this.runBackgroundRssSweep(now).finally(() => {
@@ -1712,6 +1752,86 @@ export class PublicOsintFeedSource {
           evidence: [...classified.evidence, "multi_source_consensus_cluster"],
           threatEvidence: classified.evidence,
           provenance: classified.provenanceSummary
+        })
+      );
+    }
+
+    // 2.2b Single-Source Unverified Independent OSINT Promotion:
+    //      Surface fresh (<= 12 min) independent/regional air-threat signals inside currently alarmed oblasts
+    //      BEFORE official consensus catches up, explicitly labeled as unverified (speed: 0, uncertaintyRadius: 5500 m).
+    for (const cluster of clustersByCity.values()) {
+      if (cluster.lineageGroups.size !== 1 || cluster.items.length === 0) continue;
+      const newestItem = cluster.items.reduce((a, b) => (b.publishedAt > a.publishedAt ? b : a));
+      if (!newestItem.channel.startsWith("web:")) continue;
+      if (now - newestItem.publishedAt > 12 * 60 * 1000) continue;
+      if (newestItem.targetType === "unknown") continue;
+      if (isProtectedDefenseInfrastructureText(newestItem.text)) continue;
+
+      const unverifiedAuth = validatePublicWarningAuthenticity({
+        channel: newestItem.channel,
+        text: newestItem.text,
+        publishedAt: newestItem.publishedAt,
+        now,
+        maxAgeMs: 12 * 60 * 1000,
+        lat: cluster.place.lat,
+        lon: cluster.place.lon,
+        targetType: newestItem.targetType,
+        hasExplicitClass: true,
+        hasExplicitDirection: typeof newestItem.heading === "number"
+      });
+      if (!unverifiedAuth.valid) continue;
+
+      const alreadyCovered = Array.from(bestByKey.values()).some(
+        (existingU) =>
+          typeof existingU.lat === "number" &&
+          typeof existingU.lon === "number" &&
+          haversineMeters(cluster.place.lat, cluster.place.lon, existingU.lat, existingU.lon) < 22_000
+      );
+      if (alreadyCovered) continue;
+
+      const citySlug = cluster.place.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+      const objectId = `osint-unverified-${citySlug}`;
+      const explicitHeading =
+        typeof newestItem.heading === "number" && Number.isFinite(newestItem.heading)
+          ? Math.round(newestItem.heading)
+          : undefined;
+      const cleanSourceName = newestItem.channel.replace(/^(?:web|gov):/, "");
+      const typeLabel =
+        newestItem.targetType === "munition"
+          ? `Ракета (неперевірене) · ${cluster.place.nameUk}`
+          : newestItem.targetType === "bomb"
+          ? `КАБ (неперевірене) · ${cluster.place.nameUk}`
+          : `БпЛА (неперевірене) · ${cluster.place.nameUk}`;
+
+      bestByKey.set(
+        objectId,
+        createUnifiedObservation({
+          source_id: newestItem.channel || "osint:Незалежне джерело",
+          source_family: "osint",
+          event_id: `osint-unverified-${citySlug}-${Math.floor(newestItem.publishedAt / 60000)}`,
+          object_id: objectId,
+          observed_at: now,
+          published_at: newestItem.publishedAt,
+          received_at: now,
+          lat: cluster.place.lat,
+          lon: cluster.place.lon,
+          heading: explicitHeading,
+          speed: 0,
+          altitude: undefined,
+          object_type: newestItem.targetType,
+          model: typeLabel,
+          callsign: `Неперевірене · ${cleanSourceName}`,
+          measurement_accuracy: 5500,
+          source_quality: 0.62,
+          confidence: 0.6,
+          isSynthetic: false,
+          evidence: [
+            "unverified_independent_osint",
+            "air_defense_osint",
+            ...(typeof explicitHeading === "number" ? ["explicit_osint_heading"] : [])
+          ],
+          threatEvidence: ["unverified_independent_osint"],
+          provenance: `Неперевірене джерело (${cleanSourceName}): «${newestItem.text.slice(0, 140)}»`
         })
       );
     }
@@ -1894,9 +2014,9 @@ export class PublicOsintFeedSource {
   private async runBackgroundRssSweep(now: number): Promise<void> {
     const rssPersist: PersistedOsintBulletin[] = [];
 
-    // Process RSS feeds in controlled waves of 5 concurrent sockets so Render's outbound pool
+    // Process RSS feeds in controlled waves of 6 concurrent sockets so Render's outbound pool
     // never chokes or starves DeepStateMap / NASA FIRMS / ADS-B on cold boot.
-    const CHUNK_SIZE = 5;
+    const CHUNK_SIZE = 6;
     for (let i = 0; i < OFFICIAL_WEB_RSS_FEEDS.length; i += CHUNK_SIZE) {
       const batch = OFFICIAL_WEB_RSS_FEEDS.slice(i, i + CHUNK_SIZE);
       await Promise.allSettled(
@@ -1989,10 +2109,12 @@ export class PublicOsintFeedSource {
               continue;
             }
 
-            // Extract ONLY genuinely fresh (<= 20 min) active trajectory dispatches
+            // Extract ONLY genuinely fresh (<= 20 min) active trajectory & breaking local dispatches
             if (
               ageMs <= 20 * 60 * 1000 &&
-              /курсом на|напрямку|летять|летить|прямує|прямують|швидкісн/i.test(combinedText)
+              /курсом на|напрямку|летять|летить|прямує|прямують|швидкісн|над містом|фіксують|проліт|ударн[іи]й?\s+бпла|реактивн[іи]й?\s+бпла|ракета\s+на|каб\s+на/iu.test(
+                combinedText
+              )
             ) {
               const alreadyCached = this.cachedChronologyDispatches.some((d) => d.text === title);
               if (!alreadyCached) {
@@ -2002,7 +2124,7 @@ export class PublicOsintFeedSource {
                 });
                 this.cachedChronologyDispatches = this.cachedChronologyDispatches
                   .filter((d) => now - d.publishedAt <= 20 * 60 * 1000)
-                  .slice(0, 8);
+                  .slice(0, 14);
               }
             }
 
