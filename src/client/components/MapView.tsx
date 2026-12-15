@@ -4,6 +4,11 @@ import type { ImpactEvent, TrackPacket } from "../hooks/useWsRadar";
 import type { TrustedLocation } from "../location/useTrustedLocation";
 import { destinationPoint, haversineMeters } from "../lib/geo";
 import { findNearestLandmark } from "../lib/landmarks";
+import {
+  computeSolarMapLighting,
+  getNightPolygonCoordinates,
+  getTerminatorCoordinates
+} from "../lib/solarTerminator";
 import { getLiveWeatherRadarTileUrl } from "../lib/weatherRadar";
 import { calculateSatellitePositions, type SatelliteTrack } from "../lib/satelliteRecon";
 import { getFrontlineGeoJSON, getOccupiedZoneGeoJSON } from "../lib/ukraineBorders";
@@ -2357,6 +2362,7 @@ export const MapView = memo(({
   const cachedSatellitesRef = useRef<SatelliteTrack[]>([]);
   const lastSatCalcRef = useRef<number>(0);
   const cachedTerminatorRef = useRef<Array<[number, number]>>([]);
+  const cachedNightPolyRef = useRef<Array<[number, number]>>([]);
   const lastTerminatorCalcRef = useRef<number>(0);
   const renderRef = useRef<(() => void) | null>(null);
   const syncRenderRef = useRef<(() => void) | null>(null);
@@ -2635,30 +2641,35 @@ export const MapView = memo(({
       }
     };
 
-    const applyClearSatelliteLighting = (m: Map): number => {
-      const mode = solarModeRef.current || "auto";
-      const isExplicitNight = mode === "night";
-      const targetBrightness = isExplicitNight ? 0.85 : 1.0;
-      const targetSaturation = isExplicitNight ? -0.08 : 0.04;
-      const targetContrast = 0.12;
+    const applySolarLightingToMap = (m: Map): number => {
       const satLayer = m.getLayer("satellite-tiles-layer")
         ? "satellite-tiles-layer"
         : m.getLayer("esri-satellite-layer")
         ? "esri-satellite-layer"
         : null;
+      const enabled = showDayNightRef.current !== false && visionModeRef.current === "satellite";
+      const center = m.getCenter();
+      const effectiveDate = new Date(Date.now() - (timelineOffsetRef.current || 0) * 1000);
+      const lighting = enabled
+        ? computeSolarMapLighting(center.lat, center.lng, solarModeRef.current || "auto", effectiveDate)
+        : {
+            rasterBrightnessMax: 1.0,
+            rasterSaturation: 0.04,
+            rasterContrast: 0.12
+          };
       if (satLayer) {
-        lastAppliedBrightnessRef.current = targetBrightness;
+        lastAppliedBrightnessRef.current = lighting.rasterBrightnessMax;
         try {
-          m.setPaintProperty(satLayer, "raster-brightness-max", targetBrightness);
-          m.setPaintProperty(satLayer, "raster-saturation", targetSaturation);
-          m.setPaintProperty(satLayer, "raster-contrast", targetContrast);
+          m.setPaintProperty(satLayer, "raster-brightness-max", lighting.rasterBrightnessMax);
+          m.setPaintProperty(satLayer, "raster-saturation", lighting.rasterSaturation);
+          m.setPaintProperty(satLayer, "raster-contrast", lighting.rasterContrast);
         } catch {}
       }
-      return targetBrightness;
+      return lighting.rasterBrightnessMax;
     };
 
     const applyImmediateSolarLighting = (m: Map) => {
-      applyClearSatelliteLighting(m);
+      applySolarLightingToMap(m);
       // Normalize name-based symbol layers on external vector styles to prefer Ukrainian names
       // without clobbering numeric/code layers like OSM house numbers (`ofm-housenumber-labels`) or road shields!
       try {
@@ -2832,19 +2843,23 @@ export const MapView = memo(({
     if (currentStyleKeyRef.current !== resolved.styleKey) {
       currentStyleKeyRef.current = resolved.styleKey;
       const syncAllOverlays = () => {
-        const isExplicitNight = (solarModeRef.current || "auto") === "night";
         const satLayer = map.getLayer("satellite-tiles-layer")
           ? "satellite-tiles-layer"
           : map.getLayer("esri-satellite-layer")
           ? "esri-satellite-layer"
           : null;
         if (satLayer) {
-          const b = isExplicitNight ? 0.85 : 1.0;
-          lastAppliedBrightnessRef.current = b;
+          const enabled = showDayNightRef.current !== false && visionModeRef.current === "satellite";
+          const center = map.getCenter();
+          const effectiveDate = new Date(Date.now() - (timelineOffsetRef.current || 0) * 1000);
+          const lighting = enabled
+            ? computeSolarMapLighting(center.lat, center.lng, solarModeRef.current || "auto", effectiveDate)
+            : { rasterBrightnessMax: 1.0, rasterSaturation: 0.04, rasterContrast: 0.12 };
+          lastAppliedBrightnessRef.current = lighting.rasterBrightnessMax;
           try {
-            map.setPaintProperty(satLayer, "raster-brightness-max", b);
-            map.setPaintProperty(satLayer, "raster-saturation", isExplicitNight ? -0.08 : 0.04);
-            map.setPaintProperty(satLayer, "raster-contrast", 0.12);
+            map.setPaintProperty(satLayer, "raster-brightness-max", lighting.rasterBrightnessMax);
+            map.setPaintProperty(satLayer, "raster-saturation", lighting.rasterSaturation);
+            map.setPaintProperty(satLayer, "raster-contrast", lighting.rasterContrast);
           } catch {}
         }
         syncUkraineBorders(map, showFrontlineRef.current !== false);
@@ -2907,17 +2922,41 @@ export const MapView = memo(({
     centeredRef.current = true;
   }, []);
 
-  // 5.5 Trigger immediate redraw of canvas overlay when packets, filters, impacts, solarMode, or selection changes
+  // 5.5 Trigger immediate redraw & immediate solar raster update when inputs/solarMode change
   useEffect(() => {
     const map = mapRef.current;
     if (map) {
       lastBrightnessCheckRef.current = 0;
       lastAppliedBrightnessRef.current = -1;
+      lastTerminatorCalcRef.current = 0;
+      if (map.isStyleLoaded()) {
+        const satLayer = map.getLayer("satellite-tiles-layer")
+          ? "satellite-tiles-layer"
+          : map.getLayer("esri-satellite-layer")
+          ? "esri-satellite-layer"
+          : null;
+        if (satLayer) {
+          const enabled = showDayNight !== false && visionMode === "satellite";
+          const center = map.getCenter();
+          const effectiveDate = new Date(Date.now() - (timelineOffsetSec || 0) * 1000);
+          const lighting = enabled
+            ? computeSolarMapLighting(center.lat, center.lng, solarMode || "auto", effectiveDate)
+            : { rasterBrightnessMax: 1.0, rasterSaturation: 0.04, rasterContrast: 0.12 };
+          lastAppliedBrightnessRef.current = lighting.rasterBrightnessMax;
+          try {
+            map.setPaintProperty(satLayer, "raster-brightness-max", lighting.rasterBrightnessMax);
+            map.setPaintProperty(satLayer, "raster-saturation", lighting.rasterSaturation);
+            map.setPaintProperty(satLayer, "raster-contrast", lighting.rasterContrast);
+          } catch {}
+        }
+      }
     }
-    if (renderRef.current) {
+    if (syncRenderRef.current) {
+      syncRenderRef.current();
+    } else if (renderRef.current) {
       renderRef.current();
     }
-  }, [packets, filters, impacts, showFirms, showAviation, showAlerts, showUncertainty, selectedImpact, selectedTarget, solarMode, visionMode, timelineOffsetSec]);
+  }, [packets, filters, impacts, showFirms, showAviation, showAlerts, showUncertainty, selectedImpact, selectedTarget, solarMode, showDayNight, visionMode, timelineOffsetSec]);
 
   // 6. Synchronized Canvas overlay render loop (locked 1:1 with MapLibre camera, event-driven with idle sleep)
   useEffect(() => {
@@ -2994,13 +3033,71 @@ export const MapView = memo(({
         const currentFilters = filtersRef.current;
         const currentSelected = selectedTargetRef.current;
 
-        // B. Full-clarity satellite map lighting (zero night darkening / vignette wash)
+        // B. Dynamic Planetary & Local Solar Illumination (Day / Twilight / Night ON THE MAP ONLY — targets drawn below remain 100% bright!)
         if (showDayNightRef.current !== false && visionModeRef.current === "satellite") {
           const mode = solarModeRef.current || "auto";
-          const isExplicitNight = mode === "night";
-          const targetBrightness = isExplicitNight ? 0.85 : 1.0;
-          const targetSaturation = isExplicitNight ? -0.08 : 0.04;
-          const targetContrast = 0.12;
+          const center = map.getCenter();
+          const effectiveDate = new Date(now - (timelineOffsetRef.current || 0) * 1000);
+          const lighting = computeSolarMapLighting(center.lat, center.lng, mode, effectiveDate);
+
+          if (!isLowTierFast) {
+            ctx.save();
+            // Astronomical solar terminator + night-side polygon on overview zoom in auto mode (cached 30s)
+            if (mode === "auto" && zoom <= 8.5) {
+              if (now - lastTerminatorCalcRef.current > 30_000 || cachedTerminatorRef.current.length === 0) {
+                lastTerminatorCalcRef.current = now;
+                cachedTerminatorRef.current = getTerminatorCoordinates(effectiveDate);
+                cachedNightPolyRef.current = getNightPolygonCoordinates(effectiveDate);
+              }
+              const nightPoly = cachedNightPolyRef.current;
+              if (nightPoly.length > 3 && lighting.nightOverlayAlpha < 0.08) {
+                ctx.beginPath();
+                nightPoly.forEach(([nLon, nLat], idx) => {
+                  const pt = map.project([nLon, nLat]);
+                  if (idx === 0) ctx.moveTo(pt.x, pt.y);
+                  else ctx.lineTo(pt.x, pt.y);
+                });
+                ctx.closePath();
+                ctx.fillStyle = "rgba(4, 12, 32, 0.24)";
+                ctx.fill();
+              }
+              const termCoords = cachedTerminatorRef.current;
+              if (termCoords.length > 2) {
+                ctx.beginPath();
+                termCoords.forEach(([tLon, tLat], idx) => {
+                  const pt = map.project([tLon, tLat]);
+                  if (idx === 0) ctx.moveTo(pt.x, pt.y);
+                  else ctx.lineTo(pt.x, pt.y);
+                });
+                ctx.strokeStyle = "rgba(251, 191, 36, 0.42)";
+                ctx.lineWidth = 1.6;
+                ctx.setLineDash([6, 4]);
+                ctx.stroke();
+                ctx.setLineDash([]);
+              }
+            }
+
+            // Nocturnal atmospheric shading (drawn strictly BEFORE targets)
+            if (lighting.nightOverlayAlpha > 0.005) {
+              const a = lighting.nightOverlayAlpha;
+              const nightGrad = ctx.createLinearGradient(0, 0, 0, height);
+              nightGrad.addColorStop(0, `rgba(4, 12, 32, ${a.toFixed(3)})`);
+              nightGrad.addColorStop(1, `rgba(2, 8, 24, ${(a * 0.85).toFixed(3)})`);
+              ctx.fillStyle = nightGrad;
+              ctx.fillRect(0, 0, width, height);
+            }
+
+            // Golden / dusk horizon twilight tint
+            if (lighting.twilightGlowAlpha > 0.005) {
+              const twiGrad = ctx.createLinearGradient(0, height * 0.7, 0, height);
+              twiGrad.addColorStop(0, "rgba(217, 119, 6, 0)");
+              twiGrad.addColorStop(1, `rgba(217, 119, 6, ${lighting.twilightGlowAlpha.toFixed(3)})`);
+              ctx.fillStyle = twiGrad;
+              ctx.fillRect(0, height * 0.7, width, height * 0.3);
+            }
+            ctx.restore();
+          }
+
           if (now - lastBrightnessCheckRef.current > 2000 || lastAppliedBrightnessRef.current < 0) {
             lastBrightnessCheckRef.current = now;
             const satLayer = map.getLayer("satellite-tiles-layer")
@@ -3008,12 +3105,12 @@ export const MapView = memo(({
               : map.getLayer("esri-satellite-layer")
               ? "esri-satellite-layer"
               : null;
-            if (satLayer && Math.abs(targetBrightness - lastAppliedBrightnessRef.current) > 0.01) {
-              lastAppliedBrightnessRef.current = targetBrightness;
+            if (satLayer && Math.abs(lighting.rasterBrightnessMax - lastAppliedBrightnessRef.current) > 0.01) {
+              lastAppliedBrightnessRef.current = lighting.rasterBrightnessMax;
               try {
-                map.setPaintProperty(satLayer, "raster-brightness-max", targetBrightness);
-                map.setPaintProperty(satLayer, "raster-saturation", targetSaturation);
-                map.setPaintProperty(satLayer, "raster-contrast", targetContrast);
+                map.setPaintProperty(satLayer, "raster-brightness-max", lighting.rasterBrightnessMax);
+                map.setPaintProperty(satLayer, "raster-saturation", lighting.rasterSaturation);
+                map.setPaintProperty(satLayer, "raster-contrast", lighting.rasterContrast);
               } catch {}
             }
           }

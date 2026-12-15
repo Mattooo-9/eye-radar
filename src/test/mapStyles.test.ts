@@ -22,6 +22,10 @@ import {
   resetEsriHdCachesForTests,
   resolveEsriHdTile
 } from "../client/lib/esriHdProtocol.js";
+import {
+  computeSolarMapLighting,
+  getNightPolygonCoordinates
+} from "../client/lib/solarTerminator.js";
 
 describe("Stage 4 — Protomaps / PMTiles Basemap Optimization", () => {
   it("builds a valid MapLibre v8 Protomaps dark style with Ukrainian localization", () => {
@@ -219,5 +223,30 @@ describe("Stage 4 — Protomaps / PMTiles Basemap Optimization", () => {
       globalThis.fetch = origFetch;
       resetEsriHdCachesForTests();
     }
+  });
+
+  it("computes clearly distinct Day, Twilight, and Night map illumination while keeping Day bright", () => {
+    const dayExplicit = computeSolarMapLighting(50.45, 30.52, "day");
+    expect(dayExplicit.rasterBrightnessMax).toBe(1);
+    expect(dayExplicit.nightOverlayAlpha).toBe(0);
+
+    const nightExplicit = computeSolarMapLighting(50.45, 30.52, "night");
+    expect(nightExplicit.rasterBrightnessMax).toBeLessThanOrEqual(0.45);
+    expect(nightExplicit.nightOverlayAlpha).toBeGreaterThanOrEqual(0.30);
+
+    // Real astronomical cycle over Kyiv (UTC 10:00 = 12:00 noon day vs UTC 19:30 = 21:30 night in mid-December)
+    const noonKyiv = computeSolarMapLighting(50.45, 30.52, "auto", new Date("2026-12-15T10:00:00Z"));
+    expect(noonKyiv.phase).toBe("day");
+    expect(noonKyiv.rasterBrightnessMax).toBe(1);
+    expect(noonKyiv.nightOverlayAlpha).toBe(0);
+
+    const nightKyiv = computeSolarMapLighting(50.45, 30.52, "auto", new Date("2026-12-15T19:30:00Z"));
+    expect(nightKyiv.phase).toBe("night");
+    expect(nightKyiv.rasterBrightnessMax).toBeLessThan(0.55);
+    expect(nightKyiv.nightOverlayAlpha).toBeGreaterThan(0.2);
+
+    const poly = getNightPolygonCoordinates(new Date("2026-12-15T19:30:00Z"));
+    expect(poly.length).toBeGreaterThan(100);
+    expect(poly[0]).toEqual(poly[poly.length - 1]);
   });
 });

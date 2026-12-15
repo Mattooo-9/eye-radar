@@ -120,3 +120,71 @@ export const getTerminatorCoordinates = (date = new Date()): Array<[number, numb
 
   return points;
 };
+
+export interface SolarMapLighting {
+  elevationDeg: number;
+  phase: "day" | "twilight" | "night";
+  rasterBrightnessMax: number;
+  rasterSaturation: number;
+  rasterContrast: number;
+  nightOverlayAlpha: number;
+  twilightGlowAlpha: number;
+}
+
+export const computeSolarMapLighting = (
+  lat: number,
+  lon: number,
+  mode: "auto" | "day" | "night",
+  date = new Date()
+): SolarMapLighting => {
+  const localSun = getLocalSolarStatus(lat, lon, date);
+  const elev = mode === "day" ? 25 : mode === "night" ? -18 : localSun.elevationDeg;
+  const phase: "day" | "twilight" | "night" =
+    elev > 0 ? "day" : elev > -12 ? "twilight" : "night";
+
+  const isExplicitNight = mode === "night";
+  const minBrightness = isExplicitNight ? 0.42 : 0.48;
+  const minSaturation = isExplicitNight ? -0.30 : -0.24;
+  const nightAlphaMax = isExplicitNight ? 0.34 : 0.26;
+
+  let rasterBrightnessMax = 1.0;
+  let rasterSaturation = 0.05;
+  let rasterContrast = 0.12;
+  let nightOverlayAlpha = 0;
+
+  if (elev <= -8) {
+    rasterBrightnessMax = minBrightness;
+    rasterSaturation = minSaturation;
+    rasterContrast = 0.24;
+    nightOverlayAlpha = nightAlphaMax;
+  } else if (elev < 6) {
+    const dayFactor = (elev + 8) / 14;
+    rasterBrightnessMax = Number((minBrightness + dayFactor * (1.0 - minBrightness)).toFixed(2));
+    rasterSaturation = Number((minSaturation + dayFactor * (0.05 - minSaturation)).toFixed(2));
+    rasterContrast = Number((0.24 - dayFactor * 0.12).toFixed(2));
+    nightOverlayAlpha = Number(((1 - dayFactor) * nightAlphaMax).toFixed(3));
+  }
+
+  let twilightGlowAlpha = 0;
+  if (elev > -12 && elev < 10) {
+    twilightGlowAlpha = Number((Math.max(0, 1 - Math.abs(elev + 1) / 11) * 0.14).toFixed(3));
+  }
+
+  return {
+    elevationDeg: elev,
+    phase,
+    rasterBrightnessMax,
+    rasterSaturation,
+    rasterContrast,
+    nightOverlayAlpha,
+    twilightGlowAlpha
+  };
+};
+
+export const getNightPolygonCoordinates = (date = new Date()): Array<[number, number]> => {
+  const sub = getSubsolarPoint(date);
+  const terminator = getTerminatorCoordinates(date);
+  if (terminator.length === 0) return [];
+  const nightPoleLat = sub.lat >= 0 ? -85 : 85;
+  return [...terminator, [180, nightPoleLat], [-180, nightPoleLat], terminator[0]];
+};
