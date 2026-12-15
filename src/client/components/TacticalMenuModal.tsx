@@ -524,7 +524,7 @@ export const TacticalMenuModal: React.FC<TacticalMenuModalProps> = ({
               {onSelectSolarMode && (
                 <>
                   <div className="tactical-section-title" style={{ marginTop: 14 }}>
-                    ОСВІТЛЕННЯ КАРТИ (ДЕНЬ / НІЧ / СОНЯЧНИЙ ТЕРМІНАТОР)
+                    ОСВІТЛЕННЯ КАРТИ (ДЕНЬ / НІЧ)
                   </div>
                   <div className="cities-chips-grid">
                     <button

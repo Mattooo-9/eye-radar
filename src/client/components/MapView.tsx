@@ -4,11 +4,7 @@ import type { ImpactEvent, TrackPacket } from "../hooks/useWsRadar";
 import type { TrustedLocation } from "../location/useTrustedLocation";
 import { destinationPoint, haversineMeters } from "../lib/geo";
 import { findNearestLandmark } from "../lib/landmarks";
-import {
-  computeSolarMapLighting,
-  getNightPolygonCoordinates,
-  getTerminatorCoordinates
-} from "../lib/solarTerminator";
+import { computeSolarMapLighting } from "../lib/solarTerminator";
 import { getLiveWeatherRadarTileUrl } from "../lib/weatherRadar";
 import { calculateSatellitePositions, type SatelliteTrack } from "../lib/satelliteRecon";
 import { getFrontlineGeoJSON, getOccupiedZoneGeoJSON } from "../lib/ukraineBorders";
@@ -2361,9 +2357,6 @@ export const MapView = memo(({
   const lastLocRingRef = useRef<{ lat: number; lon: number } | null>(null);
   const cachedSatellitesRef = useRef<SatelliteTrack[]>([]);
   const lastSatCalcRef = useRef<number>(0);
-  const cachedTerminatorRef = useRef<Array<[number, number]>>([]);
-  const cachedNightPolyRef = useRef<Array<[number, number]>>([]);
-  const lastTerminatorCalcRef = useRef<number>(0);
   const renderRef = useRef<(() => void) | null>(null);
   const syncRenderRef = useRef<(() => void) | null>(null);
   const targetInterpRef = useRef<Record<string, { lat: number; lon: number; heading: number; speed: number; lastTime: number }>>({});
@@ -2928,7 +2921,6 @@ export const MapView = memo(({
     if (map) {
       lastBrightnessCheckRef.current = 0;
       lastAppliedBrightnessRef.current = -1;
-      lastTerminatorCalcRef.current = 0;
       if (map.isStyleLoaded()) {
         const satLayer = map.getLayer("satellite-tiles-layer")
           ? "satellite-tiles-layer"
@@ -3042,41 +3034,6 @@ export const MapView = memo(({
 
           if (!isLowTierFast) {
             ctx.save();
-            // Astronomical solar terminator + night-side polygon on overview zoom in auto mode (cached 30s)
-            if (mode === "auto" && zoom <= 8.5) {
-              if (now - lastTerminatorCalcRef.current > 30_000 || cachedTerminatorRef.current.length === 0) {
-                lastTerminatorCalcRef.current = now;
-                cachedTerminatorRef.current = getTerminatorCoordinates(effectiveDate);
-                cachedNightPolyRef.current = getNightPolygonCoordinates(effectiveDate);
-              }
-              const nightPoly = cachedNightPolyRef.current;
-              if (nightPoly.length > 3 && lighting.nightOverlayAlpha < 0.08) {
-                ctx.beginPath();
-                nightPoly.forEach(([nLon, nLat], idx) => {
-                  const pt = map.project([nLon, nLat]);
-                  if (idx === 0) ctx.moveTo(pt.x, pt.y);
-                  else ctx.lineTo(pt.x, pt.y);
-                });
-                ctx.closePath();
-                ctx.fillStyle = "rgba(4, 12, 32, 0.24)";
-                ctx.fill();
-              }
-              const termCoords = cachedTerminatorRef.current;
-              if (termCoords.length > 2) {
-                ctx.beginPath();
-                termCoords.forEach(([tLon, tLat], idx) => {
-                  const pt = map.project([tLon, tLat]);
-                  if (idx === 0) ctx.moveTo(pt.x, pt.y);
-                  else ctx.lineTo(pt.x, pt.y);
-                });
-                ctx.strokeStyle = "rgba(251, 191, 36, 0.42)";
-                ctx.lineWidth = 1.6;
-                ctx.setLineDash([6, 4]);
-                ctx.stroke();
-                ctx.setLineDash([]);
-              }
-            }
-
             // Nocturnal atmospheric shading (drawn strictly BEFORE targets)
             if (lighting.nightOverlayAlpha > 0.005) {
               const a = lighting.nightOverlayAlpha;
