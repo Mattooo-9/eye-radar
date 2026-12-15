@@ -61,10 +61,18 @@ export class AlertStateMachine {
     const hasKnownHeading = typeof track.heading === "number" && Number.isFinite(track.heading) && track.heading >= 0;
     const isOsint = track.dataCategory === "osint_message" || track.evidenceFamilies?.includes("osint");
 
+    const isMissile = track.type === "munition";
+    const criticalRadiusKm = isMissile ? 15.0 : 5.0;
+    const criticalEtaMin = isMissile ? 3.0 : 2.0;
+    const criticalEtaCapKm = isMissile ? 30.0 : 8.0;
+    const approachingRadiusKm = isMissile ? Math.max(pref.radiusKm, 65.0) : pref.radiusKm;
+    const approachingAreaCapKm = isMissile ? Math.max(pref.radiusKm, 45.0) : Math.min(pref.radiusKm, 20.0);
+    const clearedMarginKm = isMissile ? Math.max(pref.radiusKm + 55, 90) : pref.radiusKm + 25;
+
     // Calculate angular divergence between track heading and bearing to user (only when heading is genuinely known)
     const headingDiff = hasKnownHeading ? Math.abs(bearing - track.heading) : 0;
     const angularDivergence = hasKnownHeading ? Math.min(headingDiff, 360 - headingDiff) : 0;
-    const isClosing = hasKnownHeading && angularDivergence <= 65 && (track.speed > 5 || (isOsint && distanceKm <= Math.min(pref.radiusKm, 18.0)));
+    const isClosing = hasKnownHeading && angularDivergence <= 65 && (track.speed > 5 || (isOsint && distanceKm <= approachingRadiusKm));
 
     // Calculate effective closing speed along user line-of-sight
     const closingSpeedMs = isClosing && track.speed > 3 ? track.speed * Math.cos((angularDivergence * Math.PI) / 180) : 0;
@@ -80,14 +88,6 @@ export class AlertStateMachine {
 
     // Determine state transition based on geometry and kinematics
     // Missiles travel 800-3000+ km/h and cover 50-65 km in ~1.5-4 min -> wider protection envelope
-    const isMissile = track.type === "munition";
-    const criticalRadiusKm = isMissile ? 15.0 : 5.0;
-    const criticalEtaMin = isMissile ? 3.0 : 2.0;
-    const criticalEtaCapKm = isMissile ? 30.0 : 8.0;
-    const approachingRadiusKm = isMissile ? Math.max(pref.radiusKm, 65.0) : pref.radiusKm;
-    const approachingAreaCapKm = isMissile ? Math.max(pref.radiusKm, 45.0) : Math.min(pref.radiusKm, 20.0);
-    const clearedMarginKm = isMissile ? Math.max(pref.radiusKm + 55, 90) : pref.radiusKm + 25;
-
     let nextState: ThreatState = "NEW";
 
     if (distanceKm > clearedMarginKm) {

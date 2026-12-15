@@ -11,8 +11,7 @@ import {
 import {
   handlePreCheckoutQuery,
   handleSuccessfulPayment,
-  sendStarsInvoiceToChat,
-  STARS_PRESET_AMOUNTS
+  sendStarsInvoiceToChat
 } from "../../src/server/bot/starsPaymentService.js";
 import { getPool, query } from "../../src/server/db/pool.js";
 import {
@@ -607,36 +606,39 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
             }
           }
 
-          // Command: /support (voluntary Telegram Stars support — requires verified Ukraine access)
+          // Command: /support (voluntary Telegram Stars support — zero preset templates; requires verified Ukraine access)
           else if (text.startsWith("/support")) {
             const verified = await isChatVerifiedInUkraine(chatId);
             if (!verified) {
               await sendUkraineVerificationPrompt(chatId);
             } else {
-              await sendBotMessage(
-                chatId,
-                "⭐ *Підтримати розробників EYE RADAR*\n\n" +
-                  "100% добровільного внеску через *Telegram Stars* надходить напряму на баланс @AppEye_bot для оплати серверів моніторингу та карт. Усі функції сервісу завжди безкоштовні.\n\n" +
-                  "_Оберіть суму нижче (повідомлення буде автоматично видалено через 30 хвилин):_",
-                {
-                  parse_mode: "Markdown",
-                  ttlMs: THIRTY_MINUTES_MS,
-                  category: "ephemeral",
-                  dedupKey: "cmd:support",
-                  reply_markup: {
-                    inline_keyboard: [
-                      STARS_PRESET_AMOUNTS.slice(0, 3).map((amt) => ({
-                        text: `⭐ ${amt}`,
-                        callback_data: `stars_pay:${amt}`
-                      })),
-                      STARS_PRESET_AMOUNTS.slice(3).map((amt) => ({
-                        text: `⭐ ${amt}`,
-                        callback_data: `stars_pay:${amt}`
-                      }))
-                    ]
-                  }
+              const argRaw = text.replace(/^\/support(?:@\S+)?\s*/i, "").trim();
+              const customStars = /^\d+$/.test(argRaw) ? Number.parseInt(argRaw, 10) : NaN;
+              if (Number.isFinite(customStars) && customStars >= 1 && customStars <= 2500) {
+                const sent = await sendStarsInvoiceToChat(chatId, customStars);
+                if (!sent.ok) {
+                  await sendBotMessage(chatId, `⚠️ ${sent.error || "Не вдалося сформувати рахунок Telegram Stars."}`, {
+                    ttlMs: THIRTY_MINUTES_MS,
+                    category: "ephemeral"
+                  });
                 }
-              );
+              } else {
+                await sendBotMessage(
+                  chatId,
+                  "⭐ *Підтримати розробників EYE RADAR*\n\n" +
+                    "100% добровільного внеску через *Telegram Stars* надходить напряму на баланс @AppEye_bot для оплати серверів моніторингу та карт. Усі функції сервісу завжди безкоштовні.\n\n" +
+                    "Без жодних шаблонів і нав'язування — введіть будь-яку бажану суму командою `/support 10` або через кнопку підтримки в EYE RADAR _(повідомлення видалиться через 30 хв)_.",
+                  {
+                    parse_mode: "Markdown",
+                    ttlMs: THIRTY_MINUTES_MS,
+                    category: "ephemeral",
+                    dedupKey: "cmd:support",
+                    reply_markup: {
+                      inline_keyboard: [[{ text: "⭐ Підтримати у додатку", web_app: { url: `${webAppUrl}?v=4.4.0` } }]]
+                    }
+                  }
+                );
+              }
             }
           }
 

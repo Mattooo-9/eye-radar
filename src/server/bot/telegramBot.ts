@@ -10,8 +10,7 @@ import {
 import {
   handlePreCheckoutQuery,
   handleSuccessfulPayment,
-  sendStarsInvoiceToChat,
-  STARS_PRESET_AMOUNTS
+  sendStarsInvoiceToChat
 } from "./starsPaymentService.js";
 import {
   getTelegramWebhookSecretToken,
@@ -633,27 +632,30 @@ export class EyeRadarBotManager {
         await sendVerificationRequiredPrompt(chatId);
         return;
       }
+      const argRaw = (ctx.message?.text || "").replace(/^\/support(?:@\S+)?\s*/i, "").trim();
+      const customStars = /^\d+$/.test(argRaw) ? Number.parseInt(argRaw, 10) : NaN;
+      if (Number.isFinite(customStars) && customStars >= 1 && customStars <= 2500) {
+        const sent = await sendStarsInvoiceToChat(chatId, customStars);
+        if (!sent.ok) {
+          await sendBotMessage(chatId, `⚠️ ${sent.error || "Не вдалося сформувати рахунок Telegram Stars."}`, {
+            ttlMs: THIRTY_MINUTES_MS,
+            category: "ephemeral"
+          });
+        }
+        return;
+      }
       await sendBotMessage(
         chatId,
         "⭐ *Підтримати розробників EYE RADAR*\n\n" +
           "100% добровільного внеску через *Telegram Stars* надходить напряму на баланс @AppEye_bot для оплати серверів моніторингу й розвитку карт. Усі функції сервісу завжди безкоштовні.\n\n" +
-          "_Оберіть суму нижче або скористайтесь Налаштування → Шари в Mini App (повідомлення видалиться через 30 хв):_",
+          "Без жодних фіксованих шаблонів — надішліть будь-яку бажану суму командою `/support 10` або відкрийте вільне поле підтримки у додатку _(повідомлення автоматично видалиться через 30 хв)_.",
         {
           parse_mode: "Markdown",
           ttlMs: THIRTY_MINUTES_MS,
           category: "ephemeral",
           dedupKey: "cmd:support",
           reply_markup: {
-            inline_keyboard: [
-              STARS_PRESET_AMOUNTS.slice(0, 3).map((amt) => ({
-                text: `⭐ ${amt}`,
-                callback_data: `stars_pay:${amt}`
-              })),
-              STARS_PRESET_AMOUNTS.slice(3).map((amt) => ({
-                text: `⭐ ${amt}`,
-                callback_data: `stars_pay:${amt}`
-              }))
-            ]
+            inline_keyboard: [[getRadarButton("⭐ Підтримати у додатку")]]
           }
         }
       );
@@ -906,13 +908,13 @@ export class EyeRadarBotManager {
                     : `⚠️ Оголошено ракетну небезпеку. *Координати ракети наразі не підтверджено* — негайно прямуйте в капітальне укриття!`),
                 {
                   parse_mode: "Markdown",
-                  category: "active_warning",
+                  category: "standard",
+                  ttlMs: THIRTY_MINUTES_MS,
                   dedupKey: `oblast_alert:${userOblastKey}`,
-                  holdUntilClear: true
+                  holdUntilClear: false
                 }
               );
             } else if (targetAlertLevel === "air_raid") {
-              // Active civil warning: preserved until official all-clear, updated in-place on repeats
               alertSendRes = await sendBotMessage(
                 pref.chatId,
                 `🚨 *ПОВІТРЯНА ТРИВОГА!*\n\n` +
@@ -921,9 +923,10 @@ export class EyeRadarBotManager {
                   `Пройдіть в найближче укриття та дотримуйтесь правила двох стін.`,
                 {
                   parse_mode: "Markdown",
-                  category: "active_warning",
+                  category: "standard",
+                  ttlMs: THIRTY_MINUTES_MS,
                   dedupKey: `oblast_alert:${userOblastKey}`,
-                  holdUntilClear: true
+                  holdUntilClear: false
                 }
               );
             } else {

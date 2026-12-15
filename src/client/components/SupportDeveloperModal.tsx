@@ -7,14 +7,11 @@ interface SupportDeveloperModalProps {
   userId?: string;
 }
 
-const STARS_PRESETS = [25, 50, 100, 250, 500] as const;
-
 export const SupportDeveloperModal: React.FC<SupportDeveloperModalProps> = ({
   isOpen,
   onClose,
   userId
 }) => {
-  const [selectedAmount, setSelectedAmount] = useState<number>(50);
   const [customInput, setCustomInput] = useState<string>("");
   const [submitting, setSubmitting] = useState(false);
   const [statusMessage, setStatusMessage] = useState<{ kind: "ok" | "info" | "err"; text: string } | null>(null);
@@ -58,8 +55,7 @@ export const SupportDeveloperModal: React.FC<SupportDeveloperModalProps> = ({
   if (!isOpen) return null;
 
   const parsedCustom = customInput.trim() ? Number.parseInt(customInput.trim(), 10) : NaN;
-  const effectiveAmount =
-    customInput.trim().length > 0 ? parsedCustom : selectedAmount;
+  const effectiveAmount = parsedCustom;
   const isAmountValid =
     Number.isFinite(effectiveAmount) && effectiveAmount >= 1 && effectiveAmount <= 2500;
 
@@ -183,25 +179,9 @@ export const SupportDeveloperModal: React.FC<SupportDeveloperModalProps> = ({
             : "100% зірок надходить напряму на офіційний баланс @AppEye_bot для підтримки проєкту."}
         </div>
 
-        <div className="support-stars-grid">
-          {STARS_PRESETS.map((amount) => (
-            <button
-              key={amount}
-              type="button"
-              className={`support-star-chip ${customInput.trim() === "" && selectedAmount === amount ? "selected" : ""}`}
-              onClick={() => {
-                setSelectedAmount(amount);
-                setCustomInput("");
-              }}
-            >
-              ⭐ {amount}
-            </button>
-          ))}
-        </div>
-
         <div className="support-custom-row">
           <label htmlFor="support-custom-stars" className="support-custom-label">
-            Своя сума (1–2500 ⭐):
+            Довільна сума підтримки (від 1 ⭐):
           </label>
           <input
             id="support-custom-stars"
@@ -211,10 +191,13 @@ export const SupportDeveloperModal: React.FC<SupportDeveloperModalProps> = ({
             step={1}
             inputMode="numeric"
             className="support-custom-input"
-            placeholder="Напр. 15"
+            placeholder="Введіть суму на ваш розсуд (напр. 10)"
             value={customInput}
             onChange={(e) => setCustomInput(e.target.value)}
           />
+          <div style={{ fontSize: "11px", color: "#94a3b8", marginTop: "6px" }}>
+            Без жодних шаблонів і нав&apos;язування — ви самі вирішуєте, чи підтримувати та на яку суму.
+          </div>
         </div>
 
         {statusMessage && (
@@ -248,7 +231,9 @@ export const SupportDeveloperModal: React.FC<SupportDeveloperModalProps> = ({
           >
             {submitting
               ? "⏳ Підготовка рахунку Telegram Stars..."
-              : `⭐ Підтримати на ${isAmountValid ? Math.trunc(effectiveAmount) : "—"} Stars`}
+              : isAmountValid
+                ? `⭐ Підтримати на ${Math.trunc(effectiveAmount)} ⭐`
+                : "⭐ Вкажіть довільну суму (від 1 ⭐)"}
           </button>
         </div>
       </div>

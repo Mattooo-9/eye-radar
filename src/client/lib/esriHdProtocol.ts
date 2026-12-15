@@ -120,6 +120,19 @@ function cacheParentBuffer(key: string, buf: ArrayBuffer): void {
   }
 }
 
+async function fetchWithAbortTimeout(url: string, timeoutMs: number): Promise<Response> {
+  if (typeof AbortController === "undefined") {
+    return await fetch(url);
+  }
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    return await fetch(url, { signal: ctrl.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function fetchOrReuseRealTileBuffer(
   cacheKey: string,
   url: string,
@@ -141,7 +154,7 @@ async function fetchOrReuseRealTileBuffer(
 
   const reqPromise = (async (): Promise<ArrayBuffer | null> => {
     try {
-      const res = await fetch(url, { signal: AbortSignal.timeout(8000) });
+      const res = await fetchWithAbortTimeout(url, 8000);
       if (!res.ok) return null;
       const buf = await res.arrayBuffer();
       if (isEsriPlaceholderTile(new Uint8Array(buf))) {
@@ -163,6 +176,22 @@ async function fetchOrReuseRealTileBuffer(
   return await reqPromise;
 }
 
+function decodeDataUrlToBytes(dataUrl: string): ArrayBuffer | null {
+  try {
+    const commaIdx = dataUrl.indexOf(",");
+    if (commaIdx < 0) return null;
+    const b64 = dataUrl.slice(commaIdx + 1);
+    const bin = atob(b64);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) {
+      out[i] = bin.charCodeAt(i);
+    }
+    return out.buffer;
+  } catch {
+    return null;
+  }
+}
+
 async function encodeCanvasToJpegBuffer(canvas: OffscreenCanvas | HTMLCanvasElement): Promise<ArrayBuffer | null> {
   if (typeof OffscreenCanvas !== "undefined" && canvas instanceof OffscreenCanvas) {
     const blob = await canvas.convertToBlob({ type: "image/jpeg", quality: 0.86 });
@@ -172,7 +201,36 @@ async function encodeCanvasToJpegBuffer(canvas: OffscreenCanvas | HTMLCanvasElem
     const blob = await new Promise<Blob | null>((resolve) =>
       canvas.toBlob((b) => resolve(b), "image/jpeg", 0.86)
     );
-    return blob ? await blob.arrayBuffer() : null;
+    if (blob) return await blob.arrayBuffer();
+    return decodeDataUrlToBytes(canvas.toDataURL("image/jpeg", 0.86));
+  }
+  return null;
+}
+
+async function decodeTileSource(
+  sourceBuf: ArrayBuffer
+): Promise<{ source: CanvasImageSource; cleanup: () => void } | null> {
+  const blob = new Blob([sourceBuf], { type: "image/jpeg" });
+  if (typeof createImageBitmap === "function") {
+    try {
+      const bitmap = await createImageBitmap(blob);
+      return { source: bitmap, cleanup: () => bitmap.close() };
+    } catch {}
+  }
+  if (typeof Image !== "undefined" && typeof URL !== "undefined" && typeof URL.createObjectURL === "function") {
+    try {
+      const objUrl = URL.createObjectURL(blob);
+      const img = await new Promise<HTMLImageElement | null>((resolve) => {
+        const el = new Image();
+        el.onload = () => resolve(el);
+        el.onerror = () => resolve(null);
+        el.src = objUrl;
+      });
+      if (img) {
+        return { source: img, cleanup: () => URL.revokeObjectURL(objUrl) };
+      }
+      URL.revokeObjectURL(objUrl);
+    } catch {}
   }
   return null;
 }
@@ -199,13 +257,13 @@ async function cropAndSharpenTile(
   sharpenAmount: number,
   targetSize: number
 ): Promise<ArrayBuffer | null> {
-  if (typeof createImageBitmap !== "function") return null;
   const workCanvas = createWorkCanvas(targetSize, targetSize);
   if (!workCanvas) return null;
 
-  let bitmap: ImageBitmap | null = null;
+  let decoded: { source: CanvasImageSource; cleanup: () => void } | null = null;
   try {
-    bitmap = await createImageBitmap(new Blob([sourceBuf], { type: "image/jpeg" }));
+    decoded = await decodeTileSource(sourceBuf);
+    if (!decoded) return null;
     const ctx = workCanvas.getContext("2d") as
       | OffscreenCanvasRenderingContext2D
       | CanvasRenderingContext2D
@@ -213,7 +271,7 @@ async function cropAndSharpenTile(
     if (!ctx) return null;
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = "high";
-    ctx.drawImage(bitmap, sx, sy, sw, sh, 0, 0, targetSize, targetSize);
+    ctx.drawImage(decoded.source, sx, sy, sw, sh, 0, 0, targetSize, targetSize);
     const imgData = ctx.getImageData(0, 0, targetSize, targetSize);
     applyUnsharpMaskRgba(imgData.data, targetSize, targetSize, sharpenAmount);
     ctx.putImageData(imgData, 0, 0);
@@ -221,7 +279,7 @@ async function cropAndSharpenTile(
   } catch {
     return null;
   } finally {
-    bitmap?.close();
+    decoded?.cleanup();
   }
 }
 
@@ -252,10 +310,10 @@ export async function resolveEsriHdTile(
     }
   }
 
-  // Esri returned the 2521-byte placeholder (or known placeholder / missing z>10 tile):
+  // Esri returned the 2521-byte placeholder (or known placeholder / missing high-zoom tile):
   // climb up to the sharpest real parent zoom tile using shared in-flight requests,
   // crop exact sub-quadrant onto HiDPI canvas, and apply reusable 3x3 unsharp mask.
-  const minParentZoom = Math.max(10, z - 5);
+  const minParentZoom = Math.max(8, z - 8);
   for (let pz = z - 1; pz >= minParentZoom; pz--) {
     if (signal?.aborted) break;
     const scale = 1 << (z - pz);

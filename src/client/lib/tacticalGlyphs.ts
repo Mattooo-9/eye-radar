@@ -72,64 +72,85 @@ function drawStaticAirframe(
   isDetailed = false
 ): void {
   if (!isLowTier) {
-    ctx.shadowColor = "rgba(0, 0, 0, 0.90)";
-    ctx.shadowBlur = 5.5;
-    ctx.shadowOffsetY = 1.4;
+    // Ground drop shadow under aerial vehicle over satellite imagery
+    ctx.shadowColor = "rgba(0, 0, 0, 0.72)";
+    ctx.shadowBlur = 5.0;
+    ctx.shadowOffsetX = 2.2;
+    ctx.shadowOffsetY = 3.2;
   }
 
   ctx.lineJoin = "round";
   ctx.lineCap = "round";
 
   if (variant === "aircraft_fighter" || variant === "aircraft_awacs") {
-    const grad = ctx.createLinearGradient(0, -s, 0, s);
-    grad.addColorStop(0, "#e0f2fe");
-    grad.addColorStop(0.28, color);
-    grad.addColorStop(1, "#0369a1");
-    ctx.fillStyle = isLowTier ? color : grad;
-    ctx.strokeStyle = isSelected ? "#ffffff" : "#082f49";
-    ctx.lineWidth = 1.15;
+    const grad = ctx.createLinearGradient(-s, -s, s, s);
+    grad.addColorStop(0, "#cbd5e1");
+    grad.addColorStop(0.35, "#64748b");
+    grad.addColorStop(0.75, "#334155");
+    grad.addColorStop(1, "#1e293b");
+    ctx.fillStyle = isLowTier ? "#475569" : grad;
+    ctx.strokeStyle = isSelected ? "#ffffff" : "rgba(56, 189, 248, 0.90)";
+    ctx.lineWidth = 1.1;
 
     ctx.beginPath();
-    ctx.moveTo(0, -s * 1.02); // Radome nose
+    ctx.moveTo(0, -s * 1.04); // Radome nose
     ctx.lineTo(s * 0.13, -s * 0.56);
-    ctx.lineTo(s * 0.24, -s * 0.28); // Forward LERX / air intake shoulder
-    ctx.lineTo(s * 0.96, s * 0.14);  // Swept main wing leading edge
-    ctx.lineTo(s * 0.96, s * 0.30);  // Wingtip
+    ctx.lineTo(s * 0.25, -s * 0.26); // LERX intake shoulder
+    ctx.lineTo(s * 0.98, s * 0.14);  // Swept main wing leading edge
+    ctx.lineTo(s * 0.98, s * 0.30);  // Wingtip
     ctx.lineTo(s * 0.22, s * 0.12);
-    ctx.lineTo(s * 0.18, s * 0.54);
-    ctx.lineTo(s * 0.48, s * 0.80);  // Swept horizontal stabilizer
-    ctx.lineTo(s * 0.48, s * 0.94);
-    ctx.lineTo(s * 0.15, s * 0.78);
-    ctx.lineTo(s * 0.08, s * 0.88);  // Right twin engine nozzle
-    ctx.lineTo(0, s * 0.78);
-    ctx.lineTo(-s * 0.08, s * 0.88); // Left twin engine nozzle
-    ctx.lineTo(-s * 0.15, s * 0.78);
-    ctx.lineTo(-s * 0.48, s * 0.94);
-    ctx.lineTo(-s * 0.48, s * 0.80);
-    ctx.lineTo(-s * 0.18, s * 0.54);
+    ctx.lineTo(s * 0.19, s * 0.52);
+    ctx.lineTo(s * 0.50, s * 0.80);  // Swept horizontal tailplane
+    ctx.lineTo(s * 0.50, s * 0.94);
+    ctx.lineTo(s * 0.16, s * 0.78);
+    ctx.lineTo(s * 0.08, s * 0.89);  // Right twin jet nozzle
+    ctx.lineTo(0, s * 0.79);
+    ctx.lineTo(-s * 0.08, s * 0.89); // Left twin jet nozzle
+    ctx.lineTo(-s * 0.16, s * 0.78);
+    ctx.lineTo(-s * 0.50, s * 0.94);
+    ctx.lineTo(-s * 0.50, s * 0.80);
+    ctx.lineTo(-s * 0.19, s * 0.52);
     ctx.lineTo(-s * 0.22, s * 0.12);
-    ctx.lineTo(-s * 0.96, s * 0.30);
-    ctx.lineTo(-s * 0.96, s * 0.14);
-    ctx.lineTo(-s * 0.24, -s * 0.28);
+    ctx.lineTo(-s * 0.98, s * 0.30);
+    ctx.lineTo(-s * 0.98, s * 0.14);
+    ctx.lineTo(-s * 0.25, -s * 0.26);
     ctx.lineTo(-s * 0.13, -s * 0.56);
     ctx.closePath();
     ctx.fill();
     ctx.stroke();
 
     ctx.shadowColor = "transparent";
-    // Cockpit glass canopy glint
-    ctx.fillStyle = "#f0f9ff";
+    // Nose radome dielectric cone + tinted glass bubble canopy
+    ctx.fillStyle = "#1e293b";
     ctx.beginPath();
-    ctx.ellipse(0, -s * 0.52, s * 0.065, s * 0.20, 0, 0, Math.PI * 2);
+    ctx.moveTo(0, -s * 1.03);
+    ctx.lineTo(s * 0.08, -s * 0.78);
+    ctx.lineTo(-s * 0.08, -s * 0.78);
+    ctx.closePath();
     ctx.fill();
 
-    // Twin vertical tail spine highlights
-    ctx.strokeStyle = "rgba(224, 242, 254, 0.8)";
+    ctx.fillStyle = "#0ea5e9";
+    ctx.beginPath();
+    ctx.ellipse(0, -s * 0.52, s * 0.068, s * 0.21, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = "rgba(224, 242, 254, 0.72)";
+    ctx.beginPath();
+    ctx.ellipse(-s * 0.015, -s * 0.56, s * 0.025, s * 0.11, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Twin vertical tail spine highlights & wingtip nav lights (red port / green starboard)
+    ctx.strokeStyle = "rgba(226, 232, 240, 0.65)";
     ctx.lineWidth = 0.9;
     ctx.beginPath();
     ctx.moveTo(s * 0.12, s * 0.38); ctx.lineTo(s * 0.14, s * 0.78);
     ctx.moveTo(-s * 0.12, s * 0.38); ctx.lineTo(-s * 0.14, s * 0.78);
     ctx.stroke();
+    if (isDetailed) {
+      ctx.fillStyle = "#ef4444";
+      ctx.beginPath(); ctx.arc(-s * 0.96, s * 0.22, 1.3, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = "#22c55e";
+      ctx.beginPath(); ctx.arc(s * 0.96, s * 0.22, 1.3, 0, Math.PI * 2); ctx.fill();
+    }
 
     if (variant === "aircraft_awacs") {
       ctx.fillStyle = "#0f172a";
@@ -149,142 +170,142 @@ function drawStaticAirframe(
   }
 
   if (variant === "missile_aeroballistic") {
-    // Aeroballistic / Hypersonic missile (Кинджал / Циркон / Х-47М2):
-    // Razor-sleek crimson-magenta hypersonic lifting-body dart with double-swept tail fins
-    const grad = ctx.createLinearGradient(0, -s * 1.16, 0, s * 0.92);
-    grad.addColorStop(0, "#fff1f2");
-    grad.addColorStop(0.22, "#ff1e56");
-    grad.addColorStop(0.75, "#be123c");
-    grad.addColorStop(1, "#4c0519");
-    ctx.fillStyle = isLowTier ? "#ff1e56" : grad;
-    ctx.strokeStyle = isSelected ? "#ffffff" : "#ffe4e6";
-    ctx.lineWidth = 1.15;
+    // Aeroballistic / Hypersonic missile (Kinzhal / Zircon):
+    // Dark titanium lifting-body fuselage + glowing thermal nose tip + double-swept fins + crimson tactical rim
+    const grad = ctx.createLinearGradient(-s * 0.3, -s * 1.16, s * 0.3, s * 0.92);
+    grad.addColorStop(0, "#cbd5e1");
+    grad.addColorStop(0.24, "#334155");
+    grad.addColorStop(0.75, "#1e293b");
+    grad.addColorStop(1, "#0f172a");
+    ctx.fillStyle = isLowTier ? "#334155" : grad;
+    ctx.strokeStyle = isSelected ? "#ffffff" : "#ff1e56";
+    ctx.lineWidth = 1.2;
 
     ctx.beginPath();
     ctx.moveTo(0, -s * 1.16);
     ctx.lineTo(s * 0.14, -s * 0.56);
-    ctx.lineTo(s * 0.23, s * 0.32);
-    ctx.lineTo(s * 0.58, s * 0.78);
-    ctx.lineTo(s * 0.58, s * 0.94);
+    ctx.lineTo(s * 0.22, s * 0.32);
+    ctx.lineTo(s * 0.56, s * 0.78);
+    ctx.lineTo(s * 0.56, s * 0.94);
     ctx.lineTo(s * 0.18, s * 0.80);
     ctx.lineTo(0, s * 0.90);
     ctx.lineTo(-s * 0.18, s * 0.80);
-    ctx.lineTo(-s * 0.58, s * 0.94);
-    ctx.lineTo(-s * 0.58, s * 0.78);
-    ctx.lineTo(-s * 0.23, s * 0.32);
+    ctx.lineTo(-s * 0.56, s * 0.94);
+    ctx.lineTo(-s * 0.56, s * 0.78);
+    ctx.lineTo(-s * 0.22, s * 0.32);
     ctx.lineTo(-s * 0.14, -s * 0.56);
     ctx.closePath();
     ctx.fill();
     ctx.stroke();
 
     ctx.shadowColor = "transparent";
-    ctx.fillStyle = "#fff1f2";
+    ctx.fillStyle = "#f8fafc";
     ctx.beginPath();
-    ctx.moveTo(0, -s * 1.06);
+    ctx.moveTo(0, -s * 1.08);
     ctx.lineTo(s * 0.08, -s * 0.58);
     ctx.lineTo(-s * 0.08, -s * 0.58);
     ctx.closePath();
     ctx.fill();
 
     if (isDetailed) {
-      ctx.strokeStyle = "rgba(255, 228, 230, 0.85)";
+      ctx.strokeStyle = "rgba(255, 228, 230, 0.75)";
       ctx.lineWidth = 0.85;
       ctx.beginPath();
       ctx.moveTo(0, -s * 0.55);
       ctx.lineTo(0, s * 0.72);
-      ctx.moveTo(-s * 0.17, 0);
-      ctx.lineTo(s * 0.17, 0);
+      ctx.moveTo(-s * 0.16, 0);
+      ctx.lineTo(s * 0.16, 0);
       ctx.stroke();
     }
     return;
   }
 
   if (variant === "missile_ballistic") {
-    // Ballistic / Aeroballistic missile (Iskander-M / Kinzhal / Zircon):
-    // Conical hypersonic ogive warhead + cylindrical booster + 4 cropped tail steering fins (NO wide cruise wings!)
-    const grad = ctx.createLinearGradient(0, -s * 1.1, 0, s * 0.9);
-    grad.addColorStop(0, "#fed7aa");
-    grad.addColorStop(0.24, "#ff4500");
-    grad.addColorStop(0.75, "#dc2626");
-    grad.addColorStop(1, "#7f1d1d");
-    ctx.fillStyle = isLowTier ? "#ff3b1f" : grad;
-    ctx.strokeStyle = isSelected ? "#ffffff" : "#450a0a";
-    ctx.lineWidth = 1.15;
+    // Ballistic missile (Iskander-M / KN-23):
+    // Brushed metallic steel booster body + dark graphite seeker cone + interstage rings + cropped control fins
+    const grad = ctx.createLinearGradient(-s * 0.22, 0, s * 0.22, 0);
+    grad.addColorStop(0, "#64748b");
+    grad.addColorStop(0.45, "#e2e8f0");
+    grad.addColorStop(0.7, "#cbd5e1");
+    grad.addColorStop(1, "#475569");
+    ctx.fillStyle = isLowTier ? "#94a3b8" : grad;
+    ctx.strokeStyle = isSelected ? "#ffffff" : "#ff3b1f";
+    ctx.lineWidth = 1.2;
 
     ctx.beginPath();
-    ctx.moveTo(0, -s * 1.10); // Sharp ballistic nose cone (ПЕРЕД)
-    ctx.lineTo(s * 0.20, -s * 0.54);
-    ctx.lineTo(s * 0.20, s * 0.42);
-    ctx.lineTo(s * 0.52, s * 0.76); // Cropped delta tail stabilizer
-    ctx.lineTo(s * 0.52, s * 0.92);
+    ctx.moveTo(0, -s * 1.10);
+    ctx.lineTo(s * 0.19, -s * 0.54);
+    ctx.lineTo(s * 0.19, s * 0.42);
+    ctx.lineTo(s * 0.50, s * 0.76);
+    ctx.lineTo(s * 0.50, s * 0.92);
     ctx.lineTo(s * 0.17, s * 0.80);
     ctx.lineTo(0, s * 0.88);
     ctx.lineTo(-s * 0.17, s * 0.80);
-    ctx.lineTo(-s * 0.52, s * 0.92);
-    ctx.lineTo(-s * 0.52, s * 0.76);
-    ctx.lineTo(-s * 0.20, s * 0.42);
-    ctx.lineTo(-s * 0.20, -s * 0.54);
+    ctx.lineTo(-s * 0.50, s * 0.92);
+    ctx.lineTo(-s * 0.50, s * 0.76);
+    ctx.lineTo(-s * 0.19, s * 0.42);
+    ctx.lineTo(-s * 0.19, -s * 0.54);
     ctx.closePath();
     ctx.fill();
     ctx.stroke();
 
     ctx.shadowColor = "transparent";
-    // Warhead metallic separation band & nose highlight
-    ctx.fillStyle = "#ffedd5";
+    // Graphite reentry nose cone + telemetry band
+    ctx.fillStyle = "#1e293b";
     ctx.beginPath();
-    ctx.moveTo(0, -s * 0.98);
-    ctx.lineTo(s * 0.10, -s * 0.56);
-    ctx.lineTo(-s * 0.10, -s * 0.56);
+    ctx.moveTo(0, -s * 1.04);
+    ctx.lineTo(s * 0.13, -s * 0.58);
+    ctx.lineTo(-s * 0.13, -s * 0.58);
     ctx.closePath();
     ctx.fill();
 
-    ctx.strokeStyle = "rgba(254, 240, 138, 0.85)";
-    ctx.lineWidth = 1.0;
+    ctx.strokeStyle = "#dc2626";
+    ctx.lineWidth = 1.3;
     ctx.beginPath();
-    ctx.moveTo(-s * 0.18, -s * 0.22);
-    ctx.lineTo(s * 0.18, -s * 0.22);
+    ctx.moveTo(-s * 0.17, -s * 0.22);
+    ctx.lineTo(s * 0.17, -s * 0.22);
     ctx.stroke();
     return;
   }
 
   if (variant === "missile_cruise") {
-    // Cruise missile (Kh-101 / Kalibr / Kh-32 / Kh-59):
-    // Slim cylindrical stealth/fuselage body + long swept mid-body folding cruise wings + cruciform tail fins
-    const grad = ctx.createLinearGradient(0, -s * 1.06, 0, s * 0.96);
-    grad.addColorStop(0, "#ffedd5");
-    grad.addColorStop(0.22, "#fb923c");
-    grad.addColorStop(0.70, "#ea580c");
-    grad.addColorStop(1, "#9a3412");
-    ctx.fillStyle = isLowTier ? "#f97316" : grad;
-    ctx.strokeStyle = isSelected ? "#ffffff" : "#431407";
-    ctx.lineWidth = 1.1;
+    // Cruise missile (Kh-101 / Kalibr):
+    // Faceted metallic low-observable fuselage + long swept folding wings + cruciform tail + dorsal intake
+    const grad = ctx.createLinearGradient(-s * 0.2, 0, s * 0.2, 0);
+    grad.addColorStop(0, "#475569");
+    grad.addColorStop(0.5, "#cbd5e1");
+    grad.addColorStop(1, "#334155");
+    ctx.fillStyle = isLowTier ? "#94a3b8" : grad;
+    ctx.strokeStyle = isSelected ? "#ffffff" : "#f97316";
+    ctx.lineWidth = 1.15;
 
     ctx.beginPath();
-    ctx.moveTo(0, -s * 1.06); // Pointed cruise nose (ПЕРЕД)
-    ctx.lineTo(s * 0.14, -s * 0.58);
-    ctx.lineTo(s * 0.14, -s * 0.12);
-    ctx.lineTo(s * 0.82, s * 0.20); // Swept cruise wing leading edge
-    ctx.lineTo(s * 0.82, s * 0.34); // Cruise wingtip
-    ctx.lineTo(s * 0.14, s * 0.16);
-    ctx.lineTo(s * 0.13, s * 0.66);
-    ctx.lineTo(s * 0.42, s * 0.86); // Cruciform tail stabilizer
+    ctx.moveTo(0, -s * 1.06);
+    ctx.lineTo(s * 0.13, -s * 0.58);
+    ctx.lineTo(s * 0.13, -s * 0.12);
+    ctx.lineTo(s * 0.84, s * 0.20);
+    ctx.lineTo(s * 0.84, s * 0.34);
+    ctx.lineTo(s * 0.13, s * 0.16);
+    ctx.lineTo(s * 0.12, s * 0.66);
+    ctx.lineTo(s * 0.42, s * 0.86);
     ctx.lineTo(s * 0.42, s * 0.96);
     ctx.lineTo(0, s * 0.82);
     ctx.lineTo(-s * 0.42, s * 0.96);
     ctx.lineTo(-s * 0.42, s * 0.86);
-    ctx.lineTo(-s * 0.13, s * 0.66);
-    ctx.lineTo(-s * 0.14, s * 0.16);
-    ctx.lineTo(-s * 0.82, s * 0.34);
-    ctx.lineTo(-s * 0.82, s * 0.20);
-    ctx.lineTo(-s * 0.14, -s * 0.12);
-    ctx.lineTo(-s * 0.14, -s * 0.58);
+    ctx.lineTo(-s * 0.12, s * 0.66);
+    ctx.lineTo(-s * 0.13, s * 0.16);
+    ctx.lineTo(-s * 0.84, s * 0.34);
+    ctx.lineTo(-s * 0.84, s * 0.20);
+    ctx.lineTo(-s * 0.13, -s * 0.12);
+    ctx.lineTo(-s * 0.13, -s * 0.58);
     ctx.closePath();
     ctx.fill();
     ctx.stroke();
 
     ctx.shadowColor = "transparent";
-    ctx.strokeStyle = "#fff7ed";
-    ctx.lineWidth = 1.0;
+    // Nose sensor window & fuselage ridge
+    ctx.strokeStyle = "#f8fafc";
+    ctx.lineWidth = 0.95;
     ctx.beginPath();
     ctx.moveTo(0, -s * 0.88);
     ctx.lineTo(0, s * 0.64);
@@ -293,76 +314,76 @@ function drawStaticAirframe(
   }
 
   if (variant === "kab_bomb") {
-    // Guided glide bomb (КАБ / УМПК): heavy blunt aerial bomb body + swept pop-out UMPK wing kit + box tail
-    const grad = ctx.createLinearGradient(0, -s * 0.92, 0, s * 0.88);
-    grad.addColorStop(0, "#fef08a");
-    grad.addColorStop(0.28, "#f59e0b");
-    grad.addColorStop(1, "#92400e");
-    ctx.fillStyle = isLowTier ? "#f59e0b" : grad;
-    ctx.strokeStyle = isSelected ? "#ffffff" : "#451a03";
+    // Guided glide bomb (КАБ / УМПК): matte olive FAB-500 warhead + metallic silver deployed glide wing kit
+    ctx.fillStyle = "#d9f99d";
+    const grad = ctx.createLinearGradient(-s * 0.22, 0, s * 0.22, 0);
+    grad.addColorStop(0, "#3f4a36");
+    grad.addColorStop(0.5, "#657452");
+    grad.addColorStop(1, "#2f3827");
+    ctx.fillStyle = isLowTier ? "#4d5d3f" : grad;
+    ctx.strokeStyle = isSelected ? "#ffffff" : "#eab308";
     ctx.lineWidth = 1.15;
 
     ctx.beginPath();
-    ctx.moveTo(0, -s * 0.90); // Heavy bomb nose (ПЕРЕД)
-    ctx.lineTo(s * 0.23, -s * 0.50);
-    ctx.lineTo(s * 0.23, -s * 0.14);
-    ctx.lineTo(s * 0.84, s * 0.16); // Deployed swept UMPK glide wing
+    ctx.moveTo(0, -s * 0.90);
+    ctx.lineTo(s * 0.22, -s * 0.50);
+    ctx.lineTo(s * 0.22, -s * 0.14);
+    ctx.lineTo(s * 0.84, s * 0.16);
     ctx.lineTo(s * 0.84, s * 0.32);
     ctx.lineTo(s * 0.20, s * 0.14);
-    ctx.lineTo(s * 0.19, s * 0.60);
-    ctx.lineTo(s * 0.40, s * 0.80); // Tail fin box
+    ctx.lineTo(s * 0.18, s * 0.60);
+    ctx.lineTo(s * 0.40, s * 0.80);
     ctx.lineTo(s * 0.40, s * 0.88);
     ctx.lineTo(-s * 0.40, s * 0.88);
     ctx.lineTo(-s * 0.40, s * 0.80);
-    ctx.lineTo(-s * 0.19, s * 0.60);
+    ctx.lineTo(-s * 0.18, s * 0.60);
     ctx.lineTo(-s * 0.20, s * 0.14);
     ctx.lineTo(-s * 0.84, s * 0.32);
     ctx.lineTo(-s * 0.84, s * 0.16);
-    ctx.lineTo(-s * 0.23, -s * 0.14);
-    ctx.lineTo(-s * 0.23, -s * 0.50);
+    ctx.lineTo(-s * 0.22, -s * 0.14);
+    ctx.lineTo(-s * 0.22, -s * 0.50);
     ctx.closePath();
     ctx.fill();
     ctx.stroke();
 
     ctx.shadowColor = "transparent";
-    // Warhead collar band
-    ctx.strokeStyle = "#fef9c3";
-    ctx.lineWidth = 1.1;
+    ctx.strokeStyle = "#fde047";
+    ctx.lineWidth = 1.2;
     ctx.beginPath();
-    ctx.moveTo(-s * 0.19, -s * 0.34);
-    ctx.lineTo(s * 0.19, -s * 0.34);
+    ctx.moveTo(-s * 0.18, -s * 0.34);
+    ctx.lineTo(s * 0.18, -s * 0.34);
     ctx.stroke();
     return;
   }
 
   if (variant === "fpv_quad") {
-    // Tactical 4-rotor FPV quadcopter
-    ctx.strokeStyle = isSelected ? "#ffffff" : "#c084fc";
-    ctx.lineWidth = 2.1;
+    // Tactical carbon-fiber quadcopter X-frame + central battery/camera body + 4 prop guards
+    ctx.strokeStyle = isSelected ? "#ffffff" : "#334155";
+    ctx.lineWidth = 2.4;
     ctx.beginPath();
-    ctx.moveTo(-s * 0.58, -s * 0.58);
-    ctx.lineTo(s * 0.58, s * 0.58);
-    ctx.moveTo(s * 0.58, -s * 0.58);
-    ctx.lineTo(-s * 0.58, s * 0.58);
+    ctx.moveTo(-s * 0.60, -s * 0.60);
+    ctx.lineTo(s * 0.60, s * 0.60);
+    ctx.moveTo(s * 0.60, -s * 0.60);
+    ctx.lineTo(-s * 0.60, s * 0.60);
     ctx.stroke();
 
-    ctx.fillStyle = "#7e22ce";
-    ctx.strokeStyle = "#f3e8ff";
-    ctx.lineWidth = 1.0;
+    ctx.fillStyle = "#1e293b";
+    ctx.strokeStyle = isSelected ? "#ffffff" : "#a855f7";
+    ctx.lineWidth = 1.2;
     ctx.beginPath();
     ctx.roundRect(-s * 0.18, -s * 0.26, s * 0.36, s * 0.52, s * 0.08);
     ctx.fill();
     ctx.stroke();
 
     ctx.shadowColor = "transparent";
-    ctx.fillStyle = "rgba(192, 132, 252, 0.38)";
-    ctx.strokeStyle = "#f3e8ff";
-    ctx.lineWidth = 1.0;
+    ctx.fillStyle = "rgba(30, 41, 59, 0.45)";
+    ctx.strokeStyle = "rgba(192, 132, 252, 0.85)";
+    ctx.lineWidth = 1.05;
     for (const [rx, ry] of [
-      [-s * 0.58, -s * 0.58],
-      [s * 0.58, -s * 0.58],
-      [-s * 0.58, s * 0.58],
-      [s * 0.58, s * 0.58]
+      [-s * 0.60, -s * 0.60],
+      [s * 0.60, -s * 0.60],
+      [-s * 0.60, s * 0.60],
+      [s * 0.60, s * 0.60]
     ]) {
       ctx.beginPath();
       ctx.arc(rx, ry, s * 0.28, 0, Math.PI * 2);
@@ -373,32 +394,29 @@ function drawStaticAirframe(
   }
 
   if (variant === "helicopter") {
-    // Military helicopter body + stub wings + tail boom + horizontal tailplane (rotor drawn animated on top)
-    const grad = ctx.createLinearGradient(0, -s * 0.65, 0, s * 0.90);
-    grad.addColorStop(0, "#6ee7b7");
-    grad.addColorStop(0.4, "#10b981");
-    grad.addColorStop(1, "#065f46");
-    ctx.fillStyle = isLowTier ? "#10b981" : grad;
-    ctx.strokeStyle = isSelected ? "#ffffff" : "#064e3b";
-    ctx.lineWidth = 1.1;
+    // Realistic military helicopter: olive-slate fuselage + dark canopy + stub wings + tail boom (animated rotor on top)
+    const grad = ctx.createLinearGradient(-s * 0.25, -s * 0.6, s * 0.25, s * 0.6);
+    grad.addColorStop(0, "#4b5563");
+    grad.addColorStop(0.5, "#374151");
+    grad.addColorStop(1, "#1f2937");
+    ctx.fillStyle = isLowTier ? "#374151" : grad;
+    ctx.strokeStyle = isSelected ? "#ffffff" : "#34d399";
+    ctx.lineWidth = 1.15;
 
-    // Stub weapon/gear wings
     ctx.beginPath();
-    ctx.moveTo(-s * 0.50, -s * 0.06);
-    ctx.lineTo(s * 0.50, -s * 0.06);
+    ctx.moveTo(-s * 0.52, -s * 0.06);
+    ctx.lineTo(s * 0.52, -s * 0.06);
     ctx.lineTo(s * 0.44, s * 0.10);
     ctx.lineTo(-s * 0.44, s * 0.10);
     ctx.closePath();
     ctx.fill();
     ctx.stroke();
 
-    // Fuselage pod
     ctx.beginPath();
-    ctx.ellipse(0, -s * 0.14, s * 0.26, s * 0.48, 0, 0, Math.PI * 2);
+    ctx.ellipse(0, -s * 0.14, s * 0.25, s * 0.48, 0, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
 
-    // Tail boom & tail stabilizer
     ctx.beginPath();
     ctx.moveTo(-s * 0.09, s * 0.30);
     ctx.lineTo(s * 0.09, s * 0.30);
@@ -413,41 +431,41 @@ function drawStaticAirframe(
     ctx.stroke();
 
     ctx.shadowColor = "transparent";
-    ctx.fillStyle = "#d1fae5";
+    ctx.fillStyle = "#0f172a";
     ctx.beginPath();
-    ctx.ellipse(0, -s * 0.36, s * 0.14, s * 0.15, 0, 0, Math.PI * 2);
+    ctx.ellipse(0, -s * 0.37, s * 0.14, s * 0.15, 0, 0, Math.PI * 2);
     ctx.fill();
     return;
   }
 
   if (variant === "uav_recon") {
-    // Reconnaissance UAV (Orlan-10 / Supercam / ZALA):
-    // High-aspect-ratio straight fixed wing + slender tubular fuselage + T-tail + EO/IR optical nose turret
-    const grad = ctx.createLinearGradient(0, -s * 0.90, 0, s * 0.84);
-    grad.addColorStop(0, "#fde68a");
-    grad.addColorStop(0.35, "#f59e0b");
-    grad.addColorStop(1, "#b45309");
-    ctx.fillStyle = isLowTier ? "#f59e0b" : grad;
-    ctx.strokeStyle = isSelected ? "#ffffff" : "#451a03";
-    ctx.lineWidth = 1.1;
+    // Reconnaissance UAV (Orlan-10 / Supercam S350 / ZALA):
+    // Realistic light sky-gray composite airframe with straight glider wings, T-tail, and dark EO/IR nose ball
+    const grad = ctx.createLinearGradient(-s * 0.2, -s * 0.9, s * 0.2, s * 0.84);
+    grad.addColorStop(0, "#f1f5f9");
+    grad.addColorStop(0.5, "#cbd5e1");
+    grad.addColorStop(1, "#64748b");
+    ctx.fillStyle = isLowTier ? "#cbd5e1" : grad;
+    ctx.strokeStyle = isSelected ? "#ffffff" : "#f59e0b";
+    ctx.lineWidth = 1.15;
 
     ctx.beginPath();
-    ctx.moveTo(0, -s * 0.90); // Optical gimbal nose (ПЕРЕД)
+    ctx.moveTo(0, -s * 0.90);
     ctx.lineTo(s * 0.11, -s * 0.48);
     ctx.lineTo(s * 0.11, -s * 0.18);
-    ctx.lineTo(s * 1.02, -s * 0.10); // High-aspect straight wing leading edge
-    ctx.lineTo(s * 1.02, s * 0.07);  // Straight wing trailing edge
+    ctx.lineTo(s * 1.04, -s * 0.10);
+    ctx.lineTo(s * 1.04, s * 0.07);
     ctx.lineTo(s * 0.10, s * 0.07);
     ctx.lineTo(s * 0.08, s * 0.62);
-    ctx.lineTo(s * 0.40, s * 0.68);  // Straight T-tail stabilizer
+    ctx.lineTo(s * 0.40, s * 0.68);
     ctx.lineTo(s * 0.40, s * 0.82);
     ctx.lineTo(0, s * 0.76);
     ctx.lineTo(-s * 0.40, s * 0.82);
     ctx.lineTo(-s * 0.40, s * 0.68);
     ctx.lineTo(-s * 0.08, s * 0.62);
     ctx.lineTo(-s * 0.10, s * 0.07);
-    ctx.lineTo(-s * 1.02, s * 0.07);
-    ctx.lineTo(-s * 1.02, -s * 0.10);
+    ctx.lineTo(-s * 1.04, s * 0.07);
+    ctx.lineTo(-s * 1.04, -s * 0.10);
     ctx.lineTo(-s * 0.11, -s * 0.18);
     ctx.lineTo(-s * 0.11, -s * 0.48);
     ctx.closePath();
@@ -455,8 +473,7 @@ function drawStaticAirframe(
     ctx.stroke();
 
     ctx.shadowColor = "transparent";
-    // Nose EO/IR camera turret glint
-    ctx.fillStyle = "#fef3c7";
+    ctx.fillStyle = "#0f172a";
     ctx.beginPath();
     ctx.arc(0, -s * 0.56, s * 0.08, 0, Math.PI * 2);
     ctx.fill();
@@ -464,26 +481,25 @@ function drawStaticAirframe(
   }
 
   if (variant === "uav_jet") {
-    // Jet-powered Strike UAV (Реактивний БпЛА / Geran-3 / Shahed-238):
-    // Sleek dark-crimson swept delta-jet with side air-intake strakes, needle radome nose, canted stabilizer fins
-    const grad = ctx.createLinearGradient(0, -s * 1.06, 0, s * 0.74);
-    grad.addColorStop(0, "#fda4af");
-    grad.addColorStop(0.24, "#f43f5e");
-    grad.addColorStop(0.75, "#be123c");
-    grad.addColorStop(1, "#881337");
-    ctx.fillStyle = isLowTier ? "#f43f5e" : grad;
-    ctx.strokeStyle = isSelected ? "#ffffff" : "#4c0519";
-    ctx.lineWidth = 1.15;
+    // Jet-powered Strike UAV (Shahed-238 / Geran-3):
+    // Realistic matte obsidian stealth carbon airframe + side air intakes + sculpted nose + crimson tactical rim
+    const grad = ctx.createLinearGradient(-s * 0.5, -s * 1.0, s * 0.5, s * 0.74);
+    grad.addColorStop(0, "#334155");
+    grad.addColorStop(0.35, "#18181b");
+    grad.addColorStop(1, "#09090b");
+    ctx.fillStyle = isLowTier ? "#18181b" : grad;
+    ctx.strokeStyle = isSelected ? "#ffffff" : "#f43f5e";
+    ctx.lineWidth = 1.2;
 
     ctx.beginPath();
-    ctx.moveTo(0, -s * 1.06); // Needle jet nose cone (ПЕРЕД)
+    ctx.moveTo(0, -s * 1.06);
     ctx.lineTo(s * 0.15, -s * 0.46);
-    ctx.lineTo(s * 0.29, -s * 0.16); // Side air-intake strake
-    ctx.lineTo(s * 0.86, s * 0.42);  // Swept jet delta wingtip
-    ctx.lineTo(s * 0.86, s * 0.66);  // Canted stabilizer endplate
+    ctx.lineTo(s * 0.29, -s * 0.16);
+    ctx.lineTo(s * 0.86, s * 0.42);
+    ctx.lineTo(s * 0.86, s * 0.66);
     ctx.lineTo(s * 0.72, s * 0.66);
     ctx.lineTo(s * 0.24, s * 0.44);
-    ctx.lineTo(s * 0.16, s * 0.68);  // Turbojet nozzle shroud
+    ctx.lineTo(s * 0.16, s * 0.68);
     ctx.lineTo(-s * 0.16, s * 0.68);
     ctx.lineTo(-s * 0.24, s * 0.44);
     ctx.lineTo(-s * 0.72, s * 0.66);
@@ -496,70 +512,70 @@ function drawStaticAirframe(
     ctx.stroke();
 
     ctx.shadowColor = "transparent";
-    // Dorsal air-intake + spine highlight
-    ctx.strokeStyle = "#ffe4e6";
-    ctx.lineWidth = 1.1;
+    ctx.strokeStyle = "rgba(148, 163, 184, 0.75)";
+    ctx.lineWidth = 1.0;
     ctx.beginPath();
     ctx.moveTo(0, -s * 0.90);
     ctx.lineTo(0, s * 0.50);
     ctx.stroke();
-    ctx.fillStyle = "#4c0519";
+    ctx.fillStyle = "#020617";
     ctx.beginPath();
     ctx.ellipse(0, s * 0.12, s * 0.08, s * 0.14, 0, 0, Math.PI * 2);
     ctx.fill();
     return;
   }
 
-  // Default: Strike UAV (Ударний БпЛА / Shahed-136 / Geran-2)
-  // Authentic cropped delta-wing planform with prominent vertical wingtip endplates + rear pusher prop
-  const grad = ctx.createLinearGradient(0, -s * 1.0, 0, s * 0.72);
-  grad.addColorStop(0, "#fca5a5");
-  grad.addColorStop(0.26, color);
-  grad.addColorStop(0.78, "#b91c1c");
-  grad.addColorStop(1, "#7f1d1d");
-  ctx.fillStyle = isLowTier ? color : grad;
-  ctx.strokeStyle = isSelected ? "#ffffff" : "#450a0a";
-  ctx.lineWidth = 1.15;
+  // Default: Strike UAV (Shahed-136 / Geran-2)
+  // Authentic composite slate-graphite cropped delta airframe + warhead nose cap + wingtip vertical fins + rear pusher cowl
+  const grad = ctx.createLinearGradient(-s * 0.6, -s * 1.0, s * 0.6, s * 0.72);
+  grad.addColorStop(0, "#6b7280");
+  grad.addColorStop(0.32, "#374151");
+  grad.addColorStop(0.78, "#1f2937");
+  grad.addColorStop(1, "#111827");
+  ctx.fillStyle = isLowTier ? "#374151" : grad;
+  ctx.strokeStyle = isSelected ? "#ffffff" : color;
+  ctx.lineWidth = 1.25;
 
   ctx.beginPath();
-  ctx.moveTo(0, -s * 1.00); // Forward warhead nose (ПЕРЕД)
+  ctx.moveTo(0, -s * 1.02); // Forward warhead nose
   ctx.lineTo(s * 0.17, -s * 0.44);
-  ctx.lineTo(s * 0.82, s * 0.40); // Blended delta wing leading edge
-  ctx.lineTo(s * 0.82, s * 0.68); // Prominent vertical wingtip endplate
-  ctx.lineTo(s * 0.69, s * 0.68);
-  ctx.lineTo(s * 0.69, s * 0.50);
+  ctx.lineTo(s * 0.84, s * 0.40);
+  ctx.lineTo(s * 0.84, s * 0.68);
+  ctx.lineTo(s * 0.70, s * 0.68);
+  ctx.lineTo(s * 0.70, s * 0.50);
   ctx.lineTo(s * 0.18, s * 0.46);
-  ctx.lineTo(0, s * 0.60);        // Rear pusher motor nacelle
+  ctx.lineTo(s * 0.10, s * 0.62);
+  ctx.lineTo(-s * 0.10, s * 0.62);
   ctx.lineTo(-s * 0.18, s * 0.46);
-  ctx.lineTo(-s * 0.69, s * 0.50);
-  ctx.lineTo(-s * 0.69, s * 0.68);
-  ctx.lineTo(-s * 0.82, s * 0.68);
-  ctx.lineTo(-s * 0.82, s * 0.40);
+  ctx.lineTo(-s * 0.70, s * 0.50);
+  ctx.lineTo(-s * 0.70, s * 0.68);
+  ctx.lineTo(-s * 0.84, s * 0.68);
+  ctx.lineTo(-s * 0.84, s * 0.40);
   ctx.lineTo(-s * 0.17, -s * 0.44);
   ctx.closePath();
   ctx.fill();
   ctx.stroke();
 
   ctx.shadowColor = "transparent";
-  // Fuselage spine & leading-edge highlights
-  ctx.strokeStyle = "#fee2e2";
-  ctx.lineWidth = 1.05;
+  // Dark dielectric nose cone + blended fuselage spine highlight
+  ctx.fillStyle = "#111827";
   ctx.beginPath();
-  ctx.moveTo(0, -s * 0.82);
-  ctx.lineTo(0, s * 0.42);
-  ctx.stroke();
+  ctx.moveTo(0, -s * 1.00);
+  ctx.lineTo(s * 0.10, -s * 0.68);
+  ctx.lineTo(-s * 0.10, -s * 0.68);
+  ctx.closePath();
+  ctx.fill();
 
-  // Rear pusher propeller disc line
-  ctx.strokeStyle = "rgba(254, 226, 226, 0.80)";
-  ctx.lineWidth = 1.2;
+  ctx.strokeStyle = "rgba(226, 232, 240, 0.55)";
+  ctx.lineWidth = 1.0;
   ctx.beginPath();
-  ctx.moveTo(-s * 0.24, s * 0.66);
-  ctx.lineTo(s * 0.24, s * 0.66);
+  ctx.moveTo(0, -s * 0.68);
+  ctx.lineTo(0, s * 0.46);
   ctx.stroke();
 
   if (isDetailed) {
-    // High-zoom panel ribs & wingtip fin highlights
-    ctx.strokeStyle = "rgba(254, 202, 202, 0.55)";
+    // Wing structural panel seams
+    ctx.strokeStyle = "rgba(203, 213, 225, 0.45)";
     ctx.lineWidth = 0.75;
     ctx.beginPath();
     ctx.moveTo(-s * 0.44, s * 0.05);
@@ -697,41 +713,84 @@ export function renderTacticalGlyph(
   }
 
   // 4. Lightweight animated propulsion overlays (zero shadowBlur overhead!)
-  if (variant === "uav_jet") {
-    const flicker = 1 + 0.18 * Math.sin(timeMs / 95);
-    ctx.fillStyle = "#fde047";
+  if (variant === "shahed_prop" || variant === "uav_recon") {
+    const bladeLen = s * (0.28 + 0.04 * Math.sin(timeMs / 28));
+    ctx.strokeStyle = "rgba(241, 245, 249, 0.88)";
+    ctx.lineWidth = 1.3;
     ctx.beginPath();
-    ctx.moveTo(-s * 0.12, s * 0.66);
-    ctx.lineTo(0, s * (1.02 * flicker));
-    ctx.lineTo(s * 0.12, s * 0.66);
+    ctx.moveTo(-bladeLen, s * (variant === "shahed_prop" ? 0.65 : 0.79));
+    ctx.lineTo(bladeLen, s * (variant === "shahed_prop" ? 0.65 : 0.79));
+    ctx.stroke();
+  } else if (variant === "uav_jet") {
+    const flicker = 1 + 0.20 * Math.sin(timeMs / 95);
+    ctx.fillStyle = "rgba(251, 146, 60, 0.9)";
+    ctx.beginPath();
+    ctx.moveTo(-s * 0.13, s * 0.68);
+    ctx.lineTo(0, s * (1.06 * flicker));
+    ctx.lineTo(s * 0.13, s * 0.68);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = "#fef9c3";
+    ctx.beginPath();
+    ctx.moveTo(-s * 0.06, s * 0.68);
+    ctx.lineTo(0, s * (0.90 * flicker));
+    ctx.lineTo(s * 0.06, s * 0.68);
     ctx.closePath();
     ctx.fill();
   } else if (variant === "missile_aeroballistic" || variant === "missile_ballistic") {
-    const flare = 1 + 0.24 * Math.sin(timeMs / 75);
-    ctx.fillStyle = variant === "missile_aeroballistic" ? "#fda4af" : "#fef08a";
+    const flare = 1 + 0.25 * Math.sin(timeMs / 75);
+    ctx.fillStyle = variant === "missile_aeroballistic" ? "#ff1e56" : "#f97316";
     ctx.beginPath();
-    ctx.moveTo(-s * 0.14, s * 0.84);
-    ctx.lineTo(0, s * (1.26 * flare));
-    ctx.lineTo(s * 0.14, s * 0.84);
+    ctx.moveTo(-s * 0.15, s * 0.84);
+    ctx.lineTo(0, s * (1.32 * flare));
+    ctx.lineTo(s * 0.15, s * 0.84);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = "#fef9c3";
+    ctx.beginPath();
+    ctx.moveTo(-s * 0.07, s * 0.84);
+    ctx.lineTo(0, s * (1.08 * flare));
+    ctx.lineTo(s * 0.07, s * 0.84);
     ctx.closePath();
     ctx.fill();
   } else if (variant === "missile_cruise") {
-    ctx.fillStyle = "#fef08a";
+    const cFlicker = 1 + 0.14 * Math.sin(timeMs / 100);
+    ctx.fillStyle = "#f97316";
     ctx.beginPath();
-    ctx.arc(0, s * 0.90, s * 0.12, 0, Math.PI * 2);
+    ctx.moveTo(-s * 0.09, s * 0.86);
+    ctx.lineTo(0, s * (1.10 * cFlicker));
+    ctx.lineTo(s * 0.09, s * 0.86);
+    ctx.closePath();
     ctx.fill();
+  } else if (variant === "fpv_quad") {
+    const spin = ((timeMs / 6) % 360) * (Math.PI / 180);
+    const cosS = Math.cos(spin) * s * 0.24;
+    const sinS = Math.sin(spin) * s * 0.24;
+    ctx.strokeStyle = "rgba(233, 213, 255, 0.78)";
+    ctx.lineWidth = 1.1;
+    for (const [rx, ry] of [
+      [-s * 0.60, -s * 0.60],
+      [s * 0.60, -s * 0.60],
+      [-s * 0.60, s * 0.60],
+      [s * 0.60, s * 0.60]
+    ]) {
+      ctx.beginPath();
+      ctx.moveTo(rx - cosS, ry - sinS);
+      ctx.lineTo(rx + cosS, ry + sinS);
+      ctx.stroke();
+    }
   } else if (variant === "helicopter") {
     const rotAngle = ((timeMs / 9) % 360) * (Math.PI / 180);
     ctx.save();
     ctx.translate(0, -s * 0.14);
     ctx.rotate(rotAngle);
-    ctx.strokeStyle = "#ecfdf5";
-    ctx.lineWidth = 1.3;
+    ctx.strokeStyle = "rgba(226, 232, 240, 0.90)";
+    ctx.lineWidth = 1.4;
     ctx.beginPath();
-    ctx.moveTo(-s * 0.80, 0);
-    ctx.lineTo(s * 0.80, 0);
-    ctx.moveTo(0, -s * 0.80);
-    ctx.lineTo(0, s * 0.80);
+    ctx.moveTo(-s * 0.86, 0);
+    ctx.lineTo(s * 0.86, 0);
+    ctx.moveTo(0, -s * 0.86);
+    ctx.lineTo(0, s * 0.86);
     ctx.stroke();
     ctx.restore();
   }

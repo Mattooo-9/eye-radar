@@ -159,4 +159,26 @@ describe("Alert State Machine (NEW -> APPROACHING -> CRITICAL -> PASSED/CLEARED)
     expect(resCrit.state).toBe("CRITICAL");
     expect(resCrit.shouldNotify).toBe(true);
   });
+
+  it("notifies for OSINT UAV (speed=0, known heading) at 22km within 25km radius beyond old 18km cap", () => {
+    const t0 = 1700000000000;
+    const osintUav: TrackState = {
+      id: "osint-uav-22km",
+      type: "uav",
+      lat: 50.45 + 22 / 111,
+      lon: 30.52,
+      heading: 180,
+      speed: 0,
+      timestamp: t0,
+      confidence: 0.78,
+      threatLevel: "high",
+      dataCategory: "osint_message",
+      model: "Ударний БпЛА",
+      sources: new Set(["osint"])
+    };
+
+    const res = sm.evaluateTrack(userPref, osintUav, t0);
+    expect(res.state).toBe("APPROACHING");
+    expect(res.shouldNotify).toBe(true);
+  });
 });

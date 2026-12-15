@@ -2626,18 +2626,21 @@ export const MapView = memo(({
       const elev =
         mode === "day" ? 25 : mode === "night" ? -18 : localSun.elevationDeg;
 
-      let targetBrightness = 0.96;
-      let targetSaturation = -0.04;
-      let targetContrast = 0.12;
+      const isExplicitNight = mode === "night";
+      const minBrightness = isExplicitNight ? 0.52 : 0.80;
+      const minSaturation = isExplicitNight ? -0.24 : -0.04;
+      let targetBrightness = 0.98;
+      let targetSaturation = 0.02;
+      let targetContrast = 0.14;
       if (elev <= -8) {
-        targetBrightness = 0.36;
-        targetSaturation = -0.48;
-        targetContrast = 0.24;
+        targetBrightness = minBrightness;
+        targetSaturation = minSaturation;
+        targetContrast = isExplicitNight ? 0.20 : 0.15;
       } else if (elev < 5) {
         const dayFactor = (elev + 8) / 13; // 0.0 at -8° (night) -> 1.0 at +5° (daylight)
-        targetBrightness = Number((0.36 + dayFactor * 0.60).toFixed(2));
-        targetSaturation = Number((-0.48 + dayFactor * 0.44).toFixed(2));
-        targetContrast = Number((0.24 - dayFactor * 0.12).toFixed(2));
+        targetBrightness = Number((minBrightness + dayFactor * (0.98 - minBrightness)).toFixed(2));
+        targetSaturation = Number((minSaturation + dayFactor * (0.02 - minSaturation)).toFixed(2));
+        targetContrast = Number((0.18 - dayFactor * 0.04).toFixed(2));
       }
       return { elev, effectiveDate, targetBrightness, targetSaturation, targetContrast };
     };
@@ -2666,6 +2669,19 @@ export const MapView = memo(({
             const tf = (lyr.layout as any)?.["text-field"];
             if (lyr.type !== "symbol" || !tf) continue;
             const tfStr = typeof tf === "string" ? tf : JSON.stringify(tf);
+            if (!lyr.id.startsWith("ofm-")) {
+              try {
+                m.setPaintProperty(lyr.id, "text-opacity", [
+                  "interpolate",
+                  ["linear"],
+                  ["zoom"],
+                  15.8,
+                  1.0,
+                  16.8,
+                  0.0
+                ]);
+              } catch {}
+            }
             if (
               lyr.id.includes("housenumber") ||
               lyr.id.includes("shield") ||
@@ -2674,19 +2690,6 @@ export const MapView = memo(({
               tfStr.includes('"ele"')
             ) {
               continue;
-            }
-            if (!lyr.id.startsWith("ofm-")) {
-              try {
-                m.setPaintProperty(lyr.id, "text-opacity", [
-                  "interpolate",
-                  ["linear"],
-                  ["zoom"],
-                  16.0,
-                  1.0,
-                  17.0,
-                  0.0
-                ]);
-              } catch {}
             }
             if (tfStr.includes("name")) {
               m.setLayoutProperty(lyr.id, "text-field", [

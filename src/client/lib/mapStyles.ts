@@ -283,7 +283,7 @@ export function buildRealisticSatelliteStyle(options: {
         "text-color": "#ffffff",
         "text-halo-color": "rgba(2, 6, 23, 0.96)",
         "text-halo-width": 2.0,
-        "text-opacity": ["interpolate", ["linear"], ["zoom"], 16.0, 1.0, 17.0, 0.0]
+        "text-opacity": ["interpolate", ["linear"], ["zoom"], 15.8, 1.0, 16.8, 0.0]
       }
     });
 
@@ -305,7 +305,7 @@ export function buildRealisticSatelliteStyle(options: {
         "text-color": "rgba(241, 245, 249, 0.94)",
         "text-halo-color": "rgba(2, 6, 23, 0.95)",
         "text-halo-width": 1.5,
-        "text-opacity": ["interpolate", ["linear"], ["zoom"], 16.4, 0.95, 17.2, 0.0]
+        "text-opacity": ["interpolate", ["linear"], ["zoom"], 16.0, 0.95, 17.0, 0.0]
       }
     });
   }
@@ -349,7 +349,7 @@ export function buildRealisticSatelliteStyle(options: {
         "text-halo-color": "rgba(2, 6, 23, 0.94)",
         "text-halo-width": 1.8,
         "text-halo-blur": 0.4,
-        "text-opacity": ["interpolate", ["linear"], ["zoom"], 15.8, 1.0, 16.8, 0.0]
+        "text-opacity": ["interpolate", ["linear"], ["zoom"], 15.5, 1.0, 16.5, 0.0]
       }
     },
     ...overviewVectorLayers
