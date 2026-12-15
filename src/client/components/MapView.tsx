@@ -2244,7 +2244,7 @@ export const MapView = memo(({
 
   useEffect(() => {
     const map = mapRef.current;
-    if (map && map.isStyleLoaded()) {
+    if (map && (map as any).style) {
       syncUkraineAlerts(
         map,
         activeAlerts,
@@ -2253,15 +2253,15 @@ export const MapView = memo(({
         missileThreatOblasts
       );
     }
-    renderRef.current?.();
+    syncRenderRef.current?.() ?? renderRef.current?.();
   }, [activeAlerts, missileThreatOblasts, showAlerts, alertStatus]);
 
   useEffect(() => {
     const map = mapRef.current;
-    if (map && map.isStyleLoaded()) {
+    if (map && (map as any).style) {
       syncUkraineBorders(map, showFrontline !== false);
     }
-    renderRef.current?.();
+    syncRenderRef.current?.() ?? renderRef.current?.();
   }, [showFrontline]);
 
   const timelineOffsetRef = useRef(timelineOffsetSec);
@@ -2359,19 +2359,20 @@ export const MapView = memo(({
   const cachedTerminatorRef = useRef<Array<[number, number]>>([]);
   const lastTerminatorCalcRef = useRef<number>(0);
   const renderRef = useRef<(() => void) | null>(null);
+  const syncRenderRef = useRef<(() => void) | null>(null);
   const targetInterpRef = useRef<Record<string, { lat: number; lon: number; heading: number; speed: number; lastTime: number }>>({});
   const lastInterpPruneRef = useRef<number>(0);
 
-  // Safe canvas resizer: ONLY updates dimensions if they have changed, never clears buffer on subpixel drift
+  // Safe canvas resizer: ONLY updates dimensions if they have changed, matched 1:1 to MapLibre WebGL DPR
   const resizeCanvasSafe = () => {
     const canvas = canvasRef.current;
     const container = mapContainerRef.current;
     if (!canvas || !container) return;
 
-    const tierCfg = getTierConfig(performanceTierRef.current || "NORMAL");
-    const ratio = Math.min(window.devicePixelRatio || 1, tierCfg.maxDpr);
-    const w = container.clientWidth;
-    const h = container.clientHeight;
+    const ratio = computeAdaptiveMapConfig(performanceTierRef.current || "NORMAL").pixelRatio;
+    const mapCanvas = mapRef.current?.getCanvas();
+    const w = mapCanvas?.clientWidth || container.clientWidth;
+    const h = mapCanvas?.clientHeight || container.clientHeight;
     if (w <= 0 || h <= 0) return;
 
     const targetW = Math.round(w * ratio);
@@ -2565,7 +2566,11 @@ export const MapView = memo(({
       onSelectTargetRef.current?.(null as any);
     };
 
+    const isCoarsePointer =
+      typeof window !== "undefined" &&
+      Boolean(window.matchMedia?.("(pointer: coarse)")?.matches);
     const handleMouseMove = (e: maplibregl.MapMouseEvent) => {
+      if (isCoarsePointer) return;
       const clickX = e.point.x;
       const clickY = e.point.y;
       let isHover = false;
@@ -2594,10 +2599,20 @@ export const MapView = memo(({
       map.getCanvas().style.cursor = isHover ? "pointer" : "";
     };
 
+    let lastViewportW = 0;
+    let lastViewportH = 0;
     const handleWindowResize = () => {
+      const cont = mapContainerRef.current;
+      const cw = cont?.clientWidth || 0;
+      const ch = cont?.clientHeight || 0;
+      if (cw <= 0 || ch <= 0) return;
+      if (cw === lastViewportW && ch === lastViewportH) return;
+      lastViewportW = cw;
+      lastViewportH = ch;
       map.resize();
       resizeCanvasSafe();
-      if (renderRef.current) renderRef.current();
+      if (syncRenderRef.current) syncRenderRef.current();
+      else if (renderRef.current) renderRef.current();
     };
 
     window.addEventListener("resize", handleWindowResize);
@@ -2613,7 +2628,9 @@ export const MapView = memo(({
     const initResizeRaf = window.requestAnimationFrame(handleWindowResize);
 
     const triggerInstantRedraw = () => {
-      if (renderRef.current) {
+      if (syncRenderRef.current) {
+        syncRenderRef.current();
+      } else if (renderRef.current) {
         renderRef.current();
       }
     };
@@ -2720,20 +2737,16 @@ export const MapView = memo(({
       triggerInstantRedraw();
     });
     map.on("idle", () => {
-      if (
-        !map.getLayer("ukraine-alerts-fill") ||
-        !map.getLayer("ukraine-missile-alerts-fill") ||
-        !map.getLayer("frontline-dash")
-      ) {
+      if (!map.getLayer("frontline-dash") || !map.getLayer("frontline-occupied-fill")) {
         syncUkraineBorders(map, showFrontlineRef.current !== false);
-        syncUkraineAlerts(
-          map,
-          activeAlertsRef.current,
-          showAlertsRef.current === true,
-          alertStatusRef.current !== "fresh",
-          missileThreatOblastsRef.current
-        );
       }
+      syncUkraineAlerts(
+        map,
+        activeAlertsRef.current,
+        showAlertsRef.current === true,
+        alertStatusRef.current !== "fresh",
+        missileThreatOblastsRef.current
+      );
     });
     map.on("resize", () => {
       resizeCanvasSafe();
@@ -2923,13 +2936,7 @@ export const MapView = memo(({
       }
     };
 
-    renderRef.current = requestRender;
-    (window as any).__eyeRadarWakeCanvas = requestRender;
-
-    const render = (_time = performance.now()) => {
-      rafId = null;
-      throttleTimerId = null;
-
+    const drawFrame = (syncCameraImmediate: boolean) => {
       if (typeof document !== "undefined" && document.hidden) {
         isLoopRunning = false;
         return;
@@ -2943,9 +2950,10 @@ export const MapView = memo(({
 
       if (map && canvas && ctx && container) {
         const tierCfg = getTierConfig(performanceTierRef.current || "NORMAL");
-        const ratio = Math.min(window.devicePixelRatio || 1, tierCfg.maxDpr);
-        const width = container.clientWidth;
-        const height = container.clientHeight;
+        const ratio = computeAdaptiveMapConfig(performanceTierRef.current || "NORMAL").pixelRatio;
+        const mapCanvas = map.getCanvas();
+        const width = mapCanvas.clientWidth || container.clientWidth;
+        const height = mapCanvas.clientHeight || container.clientHeight;
         if (width <= 0 || height <= 0) {
           isLoopRunning = false;
           return;
@@ -2961,12 +2969,12 @@ export const MapView = memo(({
         ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
 
         const now = Date.now();
-        // Native 60/120 FPS camera-locked rendering while panning/zooming (zero rubber-banding/stiffness);
-        // apply tier FPS throttling ONLY while the map camera is stationary.
-        const isCameraActive = map.isMoving() || map.isZooming() || map.isRotating();
+        // Native 60/120 FPS synchronous camera-locked rendering while panning/zooming (0px lag);
+        // apply tier FPS throttling ONLY while camera is stationary on rAF.
+        const isCameraActive = syncCameraImmediate || map.isMoving() || map.isZooming() || map.isRotating();
         const delta = now - lastFrameTimeRef.current;
         if (!isCameraActive && delta < tierCfg.frameBudgetMs) {
-          if (isLoopRunning) {
+          if (isLoopRunning && !throttleTimerId) {
             const remainMs = Math.max(1, tierCfg.frameBudgetMs - delta);
             throttleTimerId = window.setTimeout(() => {
               throttleTimerId = null;
@@ -3583,7 +3591,7 @@ export const MapView = memo(({
               isSelected: item.isSelected,
               model: item.packetModel,
               speedKmh: item.speedKmh,
-              isLowTier: isLowTier || isCameraActive,
+              isLowTier: false,
               zoom,
               confidence: item.confidence,
               timeMs: now,
@@ -3638,7 +3646,7 @@ export const MapView = memo(({
               isSelected: item.isSelected,
               model: item.packetModel,
               speedKmh: item.speedKmh,
-              isLowTier: isLowTier || isCameraActive,
+              isLowTier: false,
               zoom,
               confidence: item.confidence,
               timeMs: now,
@@ -3797,8 +3805,10 @@ export const MapView = memo(({
 
         if (isMapMoving || hasMovingVisibleTargets || hasActiveSensorEvents || settleFramesLeft > 0) {
           if (settleFramesLeft > 0) settleFramesLeft--;
-          isLoopRunning = true;
-          rafId = requestAnimationFrame((t) => render(t));
+          if (!syncCameraImmediate && !rafId) {
+            isLoopRunning = true;
+            rafId = requestAnimationFrame((t) => render(t));
+          }
         } else {
           isLoopRunning = false;
         }
@@ -3806,6 +3816,18 @@ export const MapView = memo(({
         isLoopRunning = false;
       }
     };
+
+    const render = (_time = performance.now()) => {
+      rafId = null;
+      throttleTimerId = null;
+      drawFrame(false);
+    };
+
+    syncRenderRef.current = () => {
+      drawFrame(true);
+    };
+    renderRef.current = requestRender;
+    (window as any).__eyeRadarWakeCanvas = requestRender;
 
     // Kick off initial frame
     requestRender();
@@ -3836,6 +3858,7 @@ export const MapView = memo(({
       if (idleHeartbeatTimer) clearInterval(idleHeartbeatTimer);
       document.removeEventListener("visibilitychange", onVisibilityChange);
       isLoopRunning = false;
+      syncRenderRef.current = null;
       renderRef.current = null;
     };
   }, []);
@@ -3848,7 +3871,6 @@ export const MapView = memo(({
     >
       <div ref={mapContainerRef} className="map-root" />
       <canvas ref={canvasRef} className="map-overlay" />
-      <div className="space-vignette" />
       {isPickingLocation && (
         <div className="picking-prompt-pill">
           Клікніть на карті для встановлення точки спостереження

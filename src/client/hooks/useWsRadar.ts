@@ -98,6 +98,7 @@ export const useWsRadar = (
   const lastSetPacketsTime = useRef<number>(0);
   const lastSessionSaveRef = useRef<number>(0);
   const lastTrackSigRef = useRef<string>("");
+  const workerPendingSinceRef = useRef<number>(0);
   const pendingPackets = useRef<TrackPacket[] | null>(null);
   const setPacketsThrottleTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   // 600ms React state throttle keeps drawer/cards snappy without 5x/sec full React DOM tree re-renders on old smartphones,
@@ -155,6 +156,7 @@ export const useWsRadar = (
           type: "module"
         });
         worker.onmessage = (e: MessageEvent) => {
+          workerPendingSinceRef.current = 0;
           if (unmounted) return;
           const { type, tracks, removedIds, events, expectedSeq, message } = e.data;
           if (type === "TRACKS_UPDATED" && Array.isArray(tracks)) {
@@ -439,13 +441,23 @@ export const useWsRadar = (
             const kind = view.getUint8(3);
 
             if (workerRef.current) {
-              // Offload decoding to Web Worker using transferable ArrayBuffer
-              if (kind === 0x00 || kind === 0x01) {
-                workerRef.current.postMessage({ type: "PROCESS_BINARY", buffer }, [buffer]);
-              } else if (kind === 0x02) {
-                workerRef.current.postMessage({ type: "PROCESS_IMPACTS", buffer }, [buffer]);
+              // Watchdog: if mobile WebView worker stalls > 1500ms without replying, terminate & decode on main thread
+              if (workerPendingSinceRef.current > 0 && Date.now() - workerPendingSinceRef.current > 1500) {
+                try {
+                  workerRef.current.terminate();
+                } catch {}
+                workerRef.current = null;
+                workerPendingSinceRef.current = 0;
+              } else {
+                workerPendingSinceRef.current = workerPendingSinceRef.current || Date.now();
+                // Offload decoding to Web Worker using transferable ArrayBuffer
+                if (kind === 0x00 || kind === 0x01) {
+                  workerRef.current.postMessage({ type: "PROCESS_BINARY", buffer }, [buffer]);
+                } else if (kind === 0x02) {
+                  workerRef.current.postMessage({ type: "PROCESS_IMPACTS", buffer }, [buffer]);
+                }
+                return;
               }
-              return;
             }
 
             // Main-thread fallback if Web Worker is disabled

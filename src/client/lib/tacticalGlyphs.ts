@@ -77,12 +77,11 @@ function drawStaticAirframe(
   isLowTier: boolean,
   isDetailed = false
 ): void {
-  if (!isLowTier) {
-    ctx.shadowColor = "rgba(2, 6, 23, 0.56)";
-    ctx.shadowBlur = isDetailed ? 5.5 : 4.0;
-    ctx.shadowOffsetX = s * 0.10;
-    ctx.shadowOffsetY = s * 0.16;
-  }
+  // Clean unshaded airframe crisp edge without dark ground shadow blotches
+  ctx.shadowColor = "transparent";
+  ctx.shadowBlur = 0;
+  ctx.shadowOffsetX = 0;
+  ctx.shadowOffsetY = 0;
 
   ctx.lineJoin = "round";
   ctx.lineCap = "round";
@@ -548,15 +547,15 @@ function drawStaticAirframe(
   }
 
   if (variant === "uav_geran5") {
-    // Geran-5: elongated streamlined dark graphite jet-strike fuselage with swept wings & V-tail stabilizers
+    // Geran-5: bright titanium-silver jet fuselage with red leading-edge accent & V-tail stabilizers (zero dark muddy tones)
     const g5Grad = ctx.createLinearGradient(-s * 0.75, -s * 1.0, s * 0.75, s * 0.8);
-    g5Grad.addColorStop(0, "#64748b");
-    g5Grad.addColorStop(0.3, "#1f2937");
-    g5Grad.addColorStop(0.75, "#0f172a");
-    g5Grad.addColorStop(1, "#030712");
-    ctx.fillStyle = isLowTier ? "#111827" : g5Grad;
-    ctx.strokeStyle = isSelected ? "#ffffff" : "rgba(244, 63, 94, 0.70)";
-    ctx.lineWidth = isSelected ? 1.45 : 0.85;
+    g5Grad.addColorStop(0, "#f8fafc");
+    g5Grad.addColorStop(0.35, "#cbd5e1");
+    g5Grad.addColorStop(0.75, "#94a3b8");
+    g5Grad.addColorStop(1, "#64748b");
+    ctx.fillStyle = isLowTier ? "#cbd5e1" : g5Grad;
+    ctx.strokeStyle = isSelected ? "#ffffff" : "#f43f5e";
+    ctx.lineWidth = isSelected ? 1.55 : 1.05;
 
     ctx.beginPath();
     ctx.moveTo(0, -s * 1.12);
@@ -592,15 +591,15 @@ function drawStaticAirframe(
   }
 
   if (variant === "uav_geran4") {
-    // Geran-4: widened heavy composite delta with olive-charcoal armored nose, dual pod wingtips & pusher cowling
+    // Geran-4: high-visibility silver-warm delta composite with orange wingtip pods & crisp silhouette
     const g4Grad = ctx.createLinearGradient(-s * 0.8, -s * 0.95, s * 0.8, s * 0.7);
-    g4Grad.addColorStop(0, "#78716c");
-    g4Grad.addColorStop(0.32, "#44403c");
-    g4Grad.addColorStop(0.75, "#292524");
-    g4Grad.addColorStop(1, "#1c1917");
-    ctx.fillStyle = isLowTier ? "#44403c" : g4Grad;
-    ctx.strokeStyle = isSelected ? "#ffffff" : "rgba(251, 146, 60, 0.55)";
-    ctx.lineWidth = isSelected ? 1.45 : 0.85;
+    g4Grad.addColorStop(0, "#f5f5f4");
+    g4Grad.addColorStop(0.35, "#d6d3d1");
+    g4Grad.addColorStop(0.75, "#a8a29e");
+    g4Grad.addColorStop(1, "#78716c");
+    ctx.fillStyle = isLowTier ? "#d6d3d1" : g4Grad;
+    ctx.strokeStyle = isSelected ? "#ffffff" : "#fb923c";
+    ctx.lineWidth = isSelected ? 1.55 : 1.05;
 
     ctx.beginPath();
     ctx.moveTo(0, -s * 1.05);
@@ -660,15 +659,15 @@ function drawStaticAirframe(
 
   if (variant === "uav_jet") {
     // Jet-powered Strike UAV (Shahed-238 / Geran-3):
-    // Realistic matte obsidian stealth carbon blended delta + curved ogive nose + side ducts + metallic exhaust cowl
+    // High-contrast crisp titanium-slate delta with ruby jet accent (zero dark wash disappearance)
     const carbonGrad = ctx.createLinearGradient(-s * 0.7, -s * 0.9, s * 0.7, s * 0.7);
-    carbonGrad.addColorStop(0, "#475569");
-    carbonGrad.addColorStop(0.28, "#1e293b");
-    carbonGrad.addColorStop(0.70, "#111827");
-    carbonGrad.addColorStop(1, "#09090b");
-    ctx.fillStyle = isLowTier ? "#18181b" : carbonGrad;
-    ctx.strokeStyle = isSelected ? "#ffffff" : "rgba(244, 63, 94, 0.52)";
-    ctx.lineWidth = isSelected ? 1.4 : 0.75;
+    carbonGrad.addColorStop(0, "#f1f5f9");
+    carbonGrad.addColorStop(0.3, "#cbd5e1");
+    carbonGrad.addColorStop(0.7, "#94a3b8");
+    carbonGrad.addColorStop(1, "#64748b");
+    ctx.fillStyle = isLowTier ? "#cbd5e1" : carbonGrad;
+    ctx.strokeStyle = isSelected ? "#ffffff" : "#f43f5e";
+    ctx.lineWidth = isSelected ? 1.55 : 1.05;
 
     ctx.beginPath();
     ctx.moveTo(0, -s * 1.05);
@@ -727,17 +726,16 @@ function drawStaticAirframe(
   }
 
   // Default: Strike UAV (Shahed-136 / Geran-2)
-  // Photorealistic composite matte slate-gray blended cropped delta with smooth curved nose cone,
-  // sculpted wingtip vertical endplates, rear pusher cowling & realistic composite panel lines (zero loud arcade outline)
+  // Crisp bright silver-slate cropped delta with sunlit highlights (zero darkening)
   const shahedGrad = ctx.createLinearGradient(-s * 0.75, -s * 0.95, s * 0.75, s * 0.65);
-  shahedGrad.addColorStop(0, "#9ca3af");
-  shahedGrad.addColorStop(0.28, "#64748b");
-  shahedGrad.addColorStop(0.68, "#334155");
-  shahedGrad.addColorStop(1, "#1e293b");
-  ctx.fillStyle = isLowTier ? "#475569" : shahedGrad;
-  const subtleRim = color && isSelected ? "#ffffff" : "rgba(226, 232, 240, 0.36)";
+  shahedGrad.addColorStop(0, "#f8fafc");
+  shahedGrad.addColorStop(0.32, "#e2e8f0");
+  shahedGrad.addColorStop(0.70, "#cbd5e1");
+  shahedGrad.addColorStop(1, "#94a3b8");
+  ctx.fillStyle = isLowTier ? "#e2e8f0" : shahedGrad;
+  const subtleRim = isSelected ? "#ffffff" : (color || "#ef4444");
   ctx.strokeStyle = subtleRim;
-  ctx.lineWidth = isSelected ? 1.45 : 0.75;
+  ctx.lineWidth = isSelected ? 1.55 : 1.0;
 
   ctx.beginPath();
   ctx.moveTo(0, -s * 1.02); // Smooth curved ogive warhead tip
@@ -816,21 +814,20 @@ function drawStaticAirframe(
   }
 }
 
+const CANONICAL_SPRITE_SIZE = 28;
+
 function getOrBakeSprite(
   variant: GlyphVariant,
-  quantizedSize: number,
   color: string,
-  isSelected: boolean,
-  isLowTier: boolean,
-  isDetailed: boolean
+  isSelected: boolean
 ): CachedSprite | null {
   if (typeof document === "undefined") return null;
-  const key = `${variant}:${quantizedSize}:${color}:${isSelected ? 1 : 0}:${isLowTier ? 1 : 0}:${isDetailed ? "hi" : "std"}`;
+  const key = `${variant}:${color}:${isSelected ? 1 : 0}`;
   const hit = SPRITE_CACHE.get(key);
   if (hit) return hit;
 
-  const dpr = isLowTier ? 1.5 : isDetailed ? 3 : 2.5;
-  const logicalHalf = Math.ceil(quantizedSize * 1.65 + 8);
+  const dpr = 2;
+  const logicalHalf = Math.ceil(CANONICAL_SPRITE_SIZE * 1.65 + 8);
   const pixelDim = Math.ceil(logicalHalf * 2 * dpr);
   const off = document.createElement("canvas");
   off.width = pixelDim;
@@ -838,29 +835,8 @@ function getOrBakeSprite(
   const octx = off.getContext("2d");
   if (!octx) return null;
 
-  // Projected semi-transparent ground silhouette pass under aerial airframes on non-low-tier devices
-  if (!isLowTier) {
-    const silCanvas = document.createElement("canvas");
-    silCanvas.width = pixelDim;
-    silCanvas.height = pixelDim;
-    const sctx = silCanvas.getContext("2d");
-    if (sctx) {
-      sctx.setTransform(dpr, 0, 0, dpr, logicalHalf * dpr, logicalHalf * dpr);
-      drawStaticAirframe(sctx, variant, quantizedSize, color, isSelected, true, false);
-      sctx.setTransform(1, 0, 0, 1, 0, 0);
-      sctx.globalCompositeOperation = "source-in";
-      sctx.fillStyle = "rgba(2, 6, 23, 0.34)";
-      sctx.fillRect(0, 0, pixelDim, pixelDim);
-
-      octx.save();
-      octx.setTransform(1, 0, 0, 1, 0, 0);
-      octx.drawImage(silCanvas, Math.round(quantizedSize * 0.16 * dpr), Math.round(quantizedSize * 0.22 * dpr));
-      octx.restore();
-    }
-  }
-
   octx.setTransform(dpr, 0, 0, dpr, logicalHalf * dpr, logicalHalf * dpr);
-  drawStaticAirframe(octx, variant, quantizedSize, color, isSelected, isLowTier, isDetailed);
+  drawStaticAirframe(octx, variant, CANONICAL_SPRITE_SIZE, color, isSelected, false, true);
 
   if (SPRITE_CACHE.size >= MAX_SPRITE_CACHE) {
     const oldest = SPRITE_CACHE.keys().next().value;
@@ -872,8 +848,8 @@ function getOrBakeSprite(
 }
 
 /**
- * Renders a photorealistic freestanding top-down aerial target silhouette at (0, 0) oriented along -Y (0 deg).
- * Uses a 3x HiDPI offscreen sprite cache for the airframe body and draws lightweight animated rotor/plume cues on top.
+ * Renders a bright unshaded top-down aerial target silhouette at (0, 0) oriented along -Y (0 deg).
+ * Uses a zero-allocation canonical HiDPI sprite cache so pinch-zoom never allocates offscreen canvases.
  */
 export function renderTacticalGlyph(
   ctx: CanvasRenderingContext2D,
@@ -894,7 +870,6 @@ export function renderTacticalGlyph(
 
   const isDetailed = zoom >= 8.5 && !isLowTier;
   const s = Math.max(16, Math.min(30, size * 1.02));
-  const quantizedS = Math.round(s * 2) / 2;
   const variant = resolveGlyphVariant(type, model);
 
   // Subtle selection lock ring strictly when tapped/selected
@@ -948,18 +923,19 @@ export function renderTacticalGlyph(
     return;
   }
 
-  // Fast single-drawImage HiDPI cached silhouette blit (falls back to direct draw in non-DOM test env)
-  const sprite = getOrBakeSprite(variant, quantizedS, color, isSelected, isLowTier, isDetailed);
+  // Fast single-drawImage canonical HiDPI sprite blit (zero zoom-time allocations on mobile/desktop)
+  const sprite = getOrBakeSprite(variant, color, isSelected);
   if (sprite) {
+    const drawHalf = sprite.logicalHalf * (s / CANONICAL_SPRITE_SIZE);
     ctx.drawImage(
       sprite.canvas,
-      -sprite.logicalHalf,
-      -sprite.logicalHalf,
-      sprite.logicalHalf * 2,
-      sprite.logicalHalf * 2
+      -drawHalf,
+      -drawHalf,
+      drawHalf * 2,
+      drawHalf * 2
     );
   } else {
-    drawStaticAirframe(ctx, variant, quantizedS, color, isSelected, isLowTier, isDetailed);
+    drawStaticAirframe(ctx, variant, s, color, isSelected, isLowTier, isDetailed);
   }
 
   // Lightweight animated spinning props, blurred rotor discs & subtle Mach-diamond plumes
