@@ -66,7 +66,7 @@ export class AlertStateMachine {
     const criticalEtaMin = isMissile ? 3.0 : 2.0;
     const criticalEtaCapKm = isMissile ? 30.0 : 8.0;
     const approachingRadiusKm = isMissile ? Math.max(pref.radiusKm, 65.0) : pref.radiusKm;
-    const approachingAreaCapKm = isMissile ? Math.max(pref.radiusKm, 45.0) : Math.min(pref.radiusKm, 20.0);
+    const approachingAreaCapKm = isMissile ? Math.max(pref.radiusKm, 55.0) : Math.min(pref.radiusKm, 30.0);
     const clearedMarginKm = isMissile ? Math.max(pref.radiusKm + 55, 90) : pref.radiusKm + 25;
 
     // Calculate angular divergence between track heading and bearing to user (only when heading is genuinely known)

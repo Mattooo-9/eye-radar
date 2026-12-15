@@ -22,6 +22,12 @@ import {
   inspectPacketTruthfulness
 } from "../client/lib/uiTruthfulnessGuard.js";
 import type { TrackPacket } from "../client/hooks/useWsRadar.js";
+import {
+  formatBotRegionalAlertNotification,
+  formatBotTrackNotification
+} from "../server/bot/telegramBot.js";
+import type { TrackAlertEvaluation } from "../server/core/alertStateMachine.js";
+import type { TrackState, UserAlertPreference } from "../server/domain/types.js";
 
 describe("Compiled rustc wasm32 geo/IMM engine & unverified OSINT signals", () => {
   it("runs genuine rustc-compiled wasm32 binary with exact geodesy, polygon, IMM Kalman & 60fps flight math", () => {
@@ -198,5 +204,126 @@ describe("Compiled rustc wasm32 geo/IMM engine & unverified OSINT signals", () =
       isJet: true
     });
     expect(jet8m.liveSpeedMs).toBeGreaterThanOrEqual(65);
+  });
+
+  it("formats Telegram bot track and regional notifications strictly from known facts without unknown/zero-speed filler", () => {
+    const now = Date.now();
+    const pref: UserAlertPreference = {
+      chatId: 12345,
+      lat: 50.45,
+      lon: 30.52,
+      radiusKm: 45,
+      cityName: "Київ",
+      enabled: true,
+      updatedAt: now
+    };
+
+    const osintTrack: TrackState = {
+      id: "osint-geran5-1",
+      type: "uav",
+      dataCategory: "osint_message",
+      lat: 50.25,
+      lon: 31.15,
+      heading: 295,
+      speed: 0,
+      timestamp: now - 45_000,
+      confidence: 0.84,
+      uncertaintyRadius: 6500,
+      threatLevel: "high",
+      model: "Герань-5 (реактивний БПЛА)",
+      callsign: "ПС_ЗСУ",
+      sources: new Set(["osint"]),
+      evidenceFamilies: ["osint"],
+      provenanceChain: [
+        {
+          source: "public_osint",
+          sourceFamily: "osint",
+          observedAt: now - 45_000,
+          receivedAt: now - 40_000,
+          processedAt: now - 40_000,
+          latencyMs: 5000,
+          confidence: 0.84,
+          evidence: [],
+          provenanceStr: "PUBLIC_OSINT: Герань-5 курсом на Київ через Баришівку https://t.me/test @channel_opsec"
+        }
+      ]
+    };
+
+    const osintEval: TrackAlertEvaluation = {
+      trackId: osintTrack.id,
+      chatId: pref.chatId,
+      state: "APPROACHING",
+      previousState: "NEW",
+      shouldNotify: true,
+      reason: "approaching",
+      distanceKm: 50,
+      etaMinutes: null,
+      bearingDeg: 295,
+      speedKmh: 0,
+      targetModel: osintTrack.model!,
+      targetType: "uav"
+    };
+
+    const osintMsg = formatBotTrackNotification({ track: osintTrack, evalResult: osintEval, pref, now });
+    expect(osintMsg).not.toMatch(/невідомо|0 км\/год|не вимірюється/i);
+    expect(osintMsg).toContain("Герань-5");
+    expect(osintMsg).toContain("реактивний ударний БПЛА");
+    expect(osintMsg).toContain("295°");
+    expect(osintMsg).toContain("ПС\\_ЗСУ");
+    expect(osintMsg).not.toContain("t.me/");
+    expect(osintMsg).not.toContain("@channel_opsec");
+
+    const sensorTrack: TrackState = {
+      id: "adsb-1",
+      type: "aircraft",
+      dataCategory: "sensor_observation",
+      lat: 50.1,
+      lon: 30.8,
+      heading: 315,
+      measuredHeading: 315,
+      speed: 220,
+      measuredSpeed: 220,
+      measuredAltitude: 8400,
+      timestamp: now - 8_000,
+      confidence: 0.96,
+      uncertaintyRadius: 1200,
+      threatLevel: "medium",
+      model: "Су-34",
+      callsign: "RFF_01",
+      sources: new Set(["adsb.lol"]),
+      evidenceFamilies: ["adsb"]
+    };
+
+    const sensorEval: TrackAlertEvaluation = {
+      trackId: sensorTrack.id,
+      chatId: pref.chatId,
+      state: "CRITICAL",
+      previousState: "APPROACHING",
+      shouldNotify: true,
+      reason: "critical",
+      distanceKm: 44,
+      etaMinutes: 3,
+      bearingDeg: 315,
+      speedKmh: 792,
+      targetModel: "Су-34",
+      targetType: "aircraft"
+    };
+
+    const sensorMsg = formatBotTrackNotification({ track: sensorTrack, evalResult: sensorEval, pref, now });
+    expect(sensorMsg).not.toMatch(/невідомо|0 км\/год/i);
+    expect(sensorMsg).toContain("792 км/год");
+    expect(sensorMsg).toContain("~8400 м");
+    expect(sensorMsg).toContain("підліт *~3 хв*");
+
+    const regionalMsg = formatBotRegionalAlertNotification({
+      level: "missile",
+      pref,
+      nearest: { nameUk: "Київ", oblast: "Київська" },
+      tracks: [osintTrack],
+      now
+    });
+    expect(regionalMsg).not.toMatch(/невідомо|Координати ракети наразі не підтверджено/i);
+    expect(regionalMsg).toContain("РАКЕТНА НЕБЕЗПЕКА");
+    expect(regionalMsg).toContain("Герань-5");
   });
 });

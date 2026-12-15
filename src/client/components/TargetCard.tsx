@@ -299,13 +299,15 @@ export const TargetCard = ({
               <span className="vector-text">
                 {isThermal
                   ? "Напрямок: Наземна теплова точка (не рухається)"
-                  : isSensor
-                  ? headingDesc.forwardSummary
                   : hasKnownHeading
-                  ? liveDiag?.evidence?.includes("inferred_frontline_approach")
+                  ? isSensor
+                    ? headingDesc.forwardSummary
+                    : liveDiag?.evidence?.includes("inferred_frontline_approach")
                     ? `Орієнтовний вектор підльоту (з лінії фронту): ${headingDesc.forwardSummary}`
                     : `Напрямок за зведенням: ${headingDesc.forwardSummary}`
-                  : "Напрямок: Невідомо (курс не вказано у зведенні)"}
+                  : isSensor
+                    ? "Транспондер ADS-B активний (вектор оновлюється)"
+                    : "Районна фіксація за зведенням ППО/OSINT"}
               </span>
               {destinationPrediction && (
                 <div className="destination-predicted">
@@ -316,51 +318,33 @@ export const TargetCard = ({
           </div>
         </div>
 
-        {/* Strictly Factual Telemetry Grid (Unknown stays Unknown) */}
+        {/* Strictly Factual Telemetry Grid (Only genuinely known facts) */}
         <div className="target-card-grid">
-          <div className="metric">
-            <span className="label">Швидкість</span>
-            <span className={`value ${measuredSpeedKmh !== null ? "highlight" : "unknown-val"}`}>
-              {measuredSpeedKmh !== null ? `${measuredSpeedKmh} км/год` : "Невідомо"}
-            </span>
-            <span className="sub-value">
-              {isThermal
-                ? "Наземна термоточка"
-                : measuredSpeedKmh !== null
-                ? "Транспондер ADS-B"
-                : isSensor
-                ? "Дані відсутні"
-                : "Не вимірюється у зведенні"}
-            </span>
-          </div>
+          {measuredSpeedKmh !== null && measuredSpeedKmh > 0 && (
+            <div className="metric">
+              <span className="label">Швидкість</span>
+              <span className="value highlight">{`${measuredSpeedKmh} км/год`}</span>
+              <span className="sub-value">Транспондер ADS-B</span>
+            </div>
+          )}
 
-          <div className="metric">
-            <span className="label">Висота польоту</span>
-            <span className={`value ${altSummary ? "highlight" : "unknown-val"}`}>
-              {altSummary ? `${altSummary.altitudeM} м` : "Невідомо"}
-            </span>
-            <span className="sub-value">
-              {isThermal
-                ? "Поверхня землі (VIIRS)"
-                : altSummary
-                ? `${altSummary.flightLevel} • ${altSummary.bandLabel}`
-                : isSensor
-                ? "Дані відсутні"
-                : "Не вимірюється у зведенні"}
-            </span>
-          </div>
+          {altSummary && (
+            <div className="metric">
+              <span className="label">Висота польоту</span>
+              <span className="value highlight">{`${altSummary.altitudeM} м`}</span>
+              <span className="sub-value">{`${altSummary.flightLevel} • ${altSummary.bandLabel}`}</span>
+            </div>
+          )}
 
-          <div className="metric">
-            <span className="label">До вашої позиції</span>
-            <span className="value">{distanceKm !== null ? `${distanceKm} км` : "Невідомо"}</span>
-            <span className="sub-value">
-              {location
-                ? distanceKm !== null && distanceKm < 35
-                  ? "У ближньому радіусі"
-                  : "Поза ближнім радіусом"
-                : "Локацію не задано"}
-            </span>
-          </div>
+          {distanceKm !== null && (
+            <div className="metric">
+              <span className="label">До вашої позиції</span>
+              <span className="value">{`${distanceKm} км`}</span>
+              <span className="sub-value">
+                {distanceKm < 35 ? "У ближньому радіусі" : "Поза ближнім радіусом"}
+              </span>
+            </div>
+          )}
 
           <div className="metric">
             <span className="label">Точність позиції</span>

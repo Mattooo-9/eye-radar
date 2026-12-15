@@ -21,17 +21,298 @@ import {
 import { AiBriefingService } from "../core/aiBriefing.js";
 import { StorageManager } from "../core/storage.js";
 import { ThreatEngine } from "../core/threatEngine.js";
+import { bearingDegrees, haversineMeters } from "../domain/geo.js";
 import type { AlertRegion, TrackState, UserAlertPreference } from "../domain/types.js";
 import type { AlertsInUaSource } from "../sources/alertsInUa.js";
 import type { SourceHealthTracker } from "../sources/sourceHealth.js";
 import { findCityInText, isControlledUkraineLocation, UKRAINE_CITIES } from "../sources/ukraineGeo.js";
-import { alertStateMachine } from "../core/alertStateMachine.js";
+import { alertStateMachine, type TrackAlertEvaluation } from "../core/alertStateMachine.js";
 import { parseOsintText } from "../ingest/osintParser.js";
 import type { Observation } from "../domain/types.js";
 import {
   isCitizenAirDefenseOrMilitaryReport,
   isProtectedDefenseInfrastructureText
 } from "../domain/opsecGuard.js";
+
+export function escapeTelegramMd(text: string): string {
+  return String(text || "").replace(/([_*`\[])/g, "\\$1");
+}
+
+function compassDirectionUk(deg: number): { short: string; phraseFromUser: string } {
+  const norm = ((deg % 360) + 360) % 360;
+  if (norm >= 337.5 || norm < 22.5) return { short: "Пн", phraseFromUser: "на північ від вас" };
+  if (norm < 67.5) return { short: "Пн-Сх", phraseFromUser: "на північний схід від вас" };
+  if (norm < 112.5) return { short: "Сх", phraseFromUser: "на схід від вас" };
+  if (norm < 157.5) return { short: "Пд-Сх", phraseFromUser: "на південний схід від вас" };
+  if (norm < 202.5) return { short: "Пд", phraseFromUser: "на південь від вас" };
+  if (norm < 247.5) return { short: "Пд-Зх", phraseFromUser: "на південний захід від вас" };
+  if (norm < 292.5) return { short: "Зх", phraseFromUser: "на захід від вас" };
+  return { short: "Пн-Зх", phraseFromUser: "на північний захід від вас" };
+}
+
+function courseDirectionUk(deg: number): string {
+  const norm = Math.round(((deg % 360) + 360) % 360) % 360;
+  if (norm >= 337.5 || norm < 22.5) return `на північ (${norm}°)`;
+  if (norm < 67.5) return `на північний схід (${norm}°)`;
+  if (norm < 112.5) return `на схід (${norm}°)`;
+  if (norm < 157.5) return `на південний схід (${norm}°)`;
+  if (norm < 202.5) return `на південь (${norm}°)`;
+  if (norm < 247.5) return `на південний захід (${norm}°)`;
+  if (norm < 292.5) return `на захід (${norm}°)`;
+  return `на північний захід (${norm}°)`;
+}
+
+function findNearestCityInfo(lat: number, lon: number): { nameUk: string; oblast: string; distKm: number } | null {
+  let best: { nameUk: string; oblast: string; distKm: number } | null = null;
+  let bestMeters = Infinity;
+  for (const city of Object.values(UKRAINE_CITIES)) {
+    const meters = haversineMeters(lat, lon, city.lat, city.lon);
+    if (meters < bestMeters) {
+      bestMeters = meters;
+      best = {
+        nameUk: city.nameUk,
+        oblast: city.oblast || "",
+        distKm: Math.round(meters / 1000)
+      };
+    }
+  }
+  return best;
+}
+
+function getBriefModelProfileUk(model: string, type: string): string | null {
+  const m = String(model || "");
+  if (/герань-?5|geran-?5|shahed-?238|реактив/i.test(m)) return "реактивний ударний БПЛА великої дальності";
+  if (/герань-?4|geran-?4/i.test(m)) return "ударний БПЛА зі збільшеною бойовою частиною";
+  if (/герань-?3|geran-?3/i.test(m)) return "швидкісний БПЛА сімейства Герань";
+  if (/герань|shahed|шахед|ґерань|geran/i.test(m)) return "ударний БПЛА дальньої дії";
+  if (/гербера|gerbera/i.test(m)) return "легкий БПЛА-імітатор / розвідник";
+  if (/пародія|parody/i.test(m)) return "БПЛА-хибна ціль";
+  if (/італмас|italmas/i.test(m)) return "баражуючий ударний БПЛА";
+  if (/молнія|molniya|бм-?35|привіт-?82/i.test(m)) return "тактичний ударний БПЛА";
+  if (/ланцет|lancet/i.test(m)) return "баражуючий боєприпас";
+  if (/орлан|zala|supercam|суперкам|розвід|форпост|мерлін/i.test(m)) return "розвідувальний БПЛА";
+  if (/кинджал|kinzhal|х-?47|циркон|zircon/i.test(m)) return "гіперзвукова / аеробалістична ракета";
+  if (/іскандер|iskander|баліст|ballistic|kn-?23/i.test(m)) return "балістична ракета";
+  if (/калібр|kalibr|х-?101|х-?555|х-?59|х-?69|крилат|cruise/i.test(m)) return "крилата ракета";
+  if (/каб|умпб|фаб|bomb/i.test(m)) return "керована авіаційна бомба";
+  if (type === "aircraft" || /ту-?95|ту-?22|міг-?31|су-?34|су-?35|а-?50/i.test(m)) return "повітряний борт / носій";
+  return null;
+}
+
+function extractSanitizedDispatchQuote(track: TrackState): string | null {
+  const raw = track.provenanceChain?.slice(-1)[0]?.provenanceStr;
+  if (!raw) return null;
+  let cleaned = raw
+    .replace(/^(PUBLIC_OSINT|\[PUBLIC_OSINT\]|OSINT|EYEWITNESS)\s*:?\s*/i, "")
+    .replace(/https?:\/\/\S+/gi, "")
+    .replace(/t\.me\/\S+/gi, "")
+    .replace(/@[A-Za-z0-9_]+/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!cleaned || cleaned.length < 6) return null;
+  if (isProtectedDefenseInfrastructureText(cleaned)) return null;
+  if (cleaned.length > 180) {
+    cleaned = `${cleaned.slice(0, 177).trimEnd()}…`;
+  }
+  return cleaned;
+}
+
+function formatFreshnessUk(timestampMs: number, now: number): string | null {
+  if (!Number.isFinite(timestampMs) || timestampMs <= 0) return null;
+  const ageSec = Math.max(0, Math.round((now - timestampMs) / 1000));
+  if (ageSec > 3600) return null;
+  if (ageSec <= 10) return "щойно";
+  if (ageSec < 60) return `${ageSec} с тому`;
+  return `${Math.round(ageSec / 60)} хв тому`;
+}
+
+export function formatBotRegionalAlertNotification(params: {
+  level: "missile" | "air_raid" | "clear";
+  pref: UserAlertPreference;
+  nearest: { nameUk: string; oblast: string };
+  tracks?: TrackState[];
+  now?: number;
+}): string {
+  const { level, pref, nearest, tracks = [], now = Date.now() } = params;
+  const sectorLabel = `${escapeTelegramMd(pref.cityName || nearest.nameUk)} (${escapeTelegramMd(nearest.oblast)} область)`;
+
+  if (level === "clear") {
+    return (
+      `🟢 *ВІДБІЙ ПОВІТРЯНОЇ ТРИВОГИ*\n\n` +
+      `📍 Сектор: *${sectorLabel}*\n` +
+      `🛡️ Офіційний сигнал тривоги скасовано. Попередження буде автоматично видалено через 30 хвилин.`
+    );
+  }
+
+  const scanRadiusKm = Math.max(120, (pref.radiusKm || 50) + 45);
+  const sectorThreats = tracks
+    .filter((tr) => {
+      if (tr.isSynthetic || tr.type === "thermal") return false;
+      if (now - tr.timestamp > 35 * 60 * 1000) return false;
+      const distKm = haversineMeters(pref.lat, pref.lon, tr.lat, tr.lon) / 1000;
+      return distKm <= scanRadiusKm;
+    })
+    .map((tr) => ({
+      track: tr,
+      distKm: Math.round(haversineMeters(pref.lat, pref.lon, tr.lat, tr.lon) / 1000)
+    }))
+    .sort((a, b) => a.distKm - b.distKm)
+    .slice(0, 4);
+
+  const threatLines = sectorThreats.map(({ track, distKm }) => {
+    const dirFromUser = compassDirectionUk(bearingDegrees(pref.lat, pref.lon, track.lat, track.lon));
+    const nearestCity = findNearestCityInfo(track.lat, track.lon);
+    const knownHeading =
+      Number.isFinite(track.measuredHeading) && (track.measuredHeading ?? -1) >= 0
+        ? track.measuredHeading!
+        : Number.isFinite(track.heading) && track.heading >= 0
+        ? track.heading
+        : null;
+    const modelName = escapeTelegramMd(
+      track.model || (track.type === "munition" ? "Ракета" : track.type === "aircraft" ? "Авіація" : "БПЛА")
+    );
+    const areaPart = nearestCity ? `р-н ${escapeTelegramMd(nearestCity.nameUk)}, ` : "";
+    const coursePart = knownHeading !== null ? `, курс ${courseDirectionUk(knownHeading)}` : "";
+    return `• *${modelName}* — ${areaPart}~${distKm} км ${dirFromUser.phraseFromUser}${coursePart}`;
+  });
+
+  if (level === "missile") {
+    const lines = [
+      `🚀 *РАКЕТНА НЕБЕЗПЕКА!*`,
+      ``,
+      `📍 Сектор: *${sectorLabel}*`
+    ];
+    if (threatLines.length > 0) {
+      lines.push(`🎯 *Зафіксовані загрози в радіусі ${scanRadiusKm} км:*`);
+      lines.push(...threatLines);
+    } else {
+      lines.push(`⚠️ Зафіксовано ракетну загрозу на рівні тривоги області. Негайно прямуйте в капітальне укриття!`);
+    }
+    lines.push(`🚨 *Стежте за оновленнями — щойно з'явиться точніший вектор, надійде нове сповіщення.*`);
+    return lines.join("\n");
+  }
+
+  const lines = [
+    `🚨 *ПОВІТРЯНА ТРИВОГА!*`,
+    ``,
+    `📍 Сектор: *${sectorLabel}*`
+  ];
+  if (threatLines.length > 0) {
+    lines.push(`🎯 *Відомі цілі поблизу сектора:*`);
+    lines.push(...threatLines);
+  } else {
+    lines.push(`⚠️ Оголошено офіційний сигнал повітряної тривоги у вашому районі.`);
+  }
+  lines.push(`🛡️ Пройдіть в найближче укриття та дотримуйтесь правила двох стін.`);
+  return lines.join("\n");
+}
+
+export function formatBotTrackNotification(params: {
+  track: TrackState;
+  evalResult: TrackAlertEvaluation;
+  pref: UserAlertPreference;
+  now?: number;
+}): string {
+  const { track, evalResult, pref, now = Date.now() } = params;
+  if (evalResult.state === "NEW") return "";
+
+  const isMissileTrack = evalResult.targetType === "munition";
+  const isOsint = track.dataCategory === "osint_message" || track.evidenceFamilies?.includes("osint");
+  const isUnverifiedTrack =
+    track.id.startsWith("osint-unverified-") ||
+    /неперевірен|неофіційн/i.test(track.callsign || "");
+
+  const headerByState: Record<string, string> = {
+    CRITICAL: isMissileTrack ? `🚀 *РАКЕТНА ЗАГРОЗА ПОРУЧ!*` : `🔴 *ПОВІТРЯНА ЗАГРОЗА В СЕКТОРІ*`,
+    APPROACHING: isMissileTrack ? `🚀 *РАКЕТА У НАПРЯМКУ ВАШОГО СЕКТОРУ*` : `⚠️ *ЗАГРОЗА РУХАЄТЬСЯ У ВАШОМУ НАПРЯМКУ*`,
+    PASSED: `ℹ️ *ЦІЛЬ ВІДДАЛЯЄТЬСЯ ВІД ВАС*`,
+    CLEARED: `ℹ️ *ОНОВЛЕННЯ ПО ЦІЛІ ЗАВЕРШЕНО*`
+  };
+  const header = headerByState[evalResult.state];
+  if (!header) return "";
+
+  const modelLabel = escapeTelegramMd(evalResult.targetModel || "Повітряна ціль");
+  const profileUk = getBriefModelProfileUk(evalResult.targetModel || track.model || "", evalResult.targetType);
+  const nearestCity = findNearestCityInfo(track.lat, track.lon);
+  const dirFromUser = compassDirectionUk(bearingDegrees(pref.lat, pref.lon, track.lat, track.lon));
+
+  const lines: string[] = [header, ``];
+  lines.push(`🎯 *Об'єкт:* *${modelLabel}*${profileUk ? ` (${escapeTelegramMd(profileUk)})` : ""}`);
+
+  if (evalResult.state !== "CLEARED") {
+    const cityText = nearestCity
+      ? `р-н *${escapeTelegramMd(nearestCity.nameUk)}*${nearestCity.oblast ? ` (${escapeTelegramMd(nearestCity.oblast)} обл.)` : ""}`
+      : `ваш сектор`;
+    lines.push(`📍 *Локація:* ${cityText} · *~${evalResult.distanceKm} км* ${dirFromUser.phraseFromUser}`);
+  } else if (nearestCity) {
+    lines.push(`📍 *Останній відомий район:* ${escapeTelegramMd(nearestCity.nameUk)}${nearestCity.oblast ? ` (${escapeTelegramMd(nearestCity.oblast)} обл.)` : ""}`);
+  }
+
+  const knownCourse =
+    Number.isFinite(track.measuredHeading) && (track.measuredHeading ?? -1) >= 0
+      ? track.measuredHeading!
+      : Number.isFinite(track.heading) && track.heading >= 0
+      ? track.heading
+      : null;
+  if (knownCourse !== null && evalResult.state !== "CLEARED") {
+    lines.push(`🧭 *Курс руху:* *${courseDirectionUk(knownCourse)}*`);
+  }
+
+  const measuredSpeedKmh =
+    !isOsint && typeof track.measuredSpeed === "number" && track.measuredSpeed > 0
+      ? Math.round(track.measuredSpeed * 3.6)
+      : !isOsint && track.dataCategory === "sensor_observation" && evalResult.speedKmh > 0
+      ? evalResult.speedKmh
+      : null;
+  const measuredAltM =
+    !isOsint && typeof track.measuredAltitude === "number" && track.measuredAltitude > 0
+      ? Math.round(track.measuredAltitude)
+      : null;
+
+  if (measuredSpeedKmh !== null || measuredAltM !== null) {
+    const telemetryParts: string[] = [];
+    if (measuredSpeedKmh !== null) telemetryParts.push(`*${measuredSpeedKmh} км/год*`);
+    if (measuredAltM !== null) telemetryParts.push(`висота *~${measuredAltM} м*`);
+    if (evalResult.etaMinutes !== null && evalResult.etaMinutes > 0) {
+      telemetryParts.push(`підліт *~${evalResult.etaMinutes} хв*`);
+    }
+    lines.push(`⚡ *Сенсорна телеметрія:* ${telemetryParts.join(" · ")}`);
+  }
+
+  const accuracyKm = Math.max(1, Math.round((track.uncertaintyRadius || (isOsint ? 6000 : 1200)) / 1000));
+  const freshness = formatFreshnessUk(track.timestamp, now);
+  const sourceBase = isUnverifiedTrack
+    ? "публічний моніторинг"
+    : isOsint
+    ? "зведення ППО / OSINT"
+    : "сенсор ADS-B";
+  const sourceDetail = track.callsign ? `${sourceBase} (${escapeTelegramMd(track.callsign)})` : sourceBase;
+  lines.push(
+    `📡 *Джерело:* ${sourceDetail} · точність *~±${accuracyKm} км*${freshness ? ` · ${freshness}` : ""}`
+  );
+
+  const quote = extractSanitizedDispatchQuote(track);
+  if (quote) {
+    lines.push(`💬 _«${escapeTelegramMd(quote)}»_`);
+  }
+
+  lines.push(``);
+  if (evalResult.state === "CRITICAL") {
+    lines.push(`🚨 *Перебувайте в укритті та стежте за офіційним сигналом тривоги!*`);
+  } else if (evalResult.state === "APPROACHING") {
+    lines.push(
+      isMissileTrack
+        ? `🚨 *Негайно прямуйте в капітальне укриття!*`
+        : `🛡️ *Перейдіть у безпечне місце / правило двох стін.*`
+    );
+  } else if (evalResult.state === "PASSED") {
+    lines.push(`⏳ Не залишайте укриття до офіційного відбою тривоги.`);
+  } else {
+    lines.push(`🛡️ Нових даних по цьому треку не надходило. Орієнтуйтесь на офіційний відбій тривоги.`);
+  }
+
+  return lines.join("\n");
+}
 
 function findNearestOblast(lat: number, lon: number): { nameUk: string; oblast: string } {
   let closest = UKRAINE_CITIES.kyiv;
@@ -897,34 +1178,16 @@ export class EyeRadarBotManager {
 
           try {
             let alertSendRes: { blocked?: boolean } | undefined;
-            if (targetAlertLevel === "missile") {
-              const hasConfirmedMissileTrack = tracks.some(
-                (tr) =>
-                  tr.type === "munition" &&
-                  Math.hypot((tr.lat - pref.lat) * 111.1, (tr.lon - pref.lon) * 73) <= Math.max(85, pref.radiusKm)
-              );
+            if (targetAlertLevel === "missile" || targetAlertLevel === "air_raid") {
               alertSendRes = await sendBotMessage(
                 pref.chatId,
-                `🚀 *РАКЕТНА НЕБЕЗПЕКА!*\n\n` +
-                  `📍 Сектор: *${pref.cityName || nearest.nameUk}* (${nearest.oblast} область)\n` +
-                  (hasConfirmedMissileTrack
-                    ? `🔴 У вашому секторі зафіксовано ракетну загрозу з високою швидкістю підльоту.`
-                    : `⚠️ Оголошено ракетну небезпеку. *Координати ракети наразі не підтверджено* — негайно прямуйте в капітальне укриття!`),
-                {
-                  parse_mode: "Markdown",
-                  category: "standard",
-                  ttlMs: THIRTY_MINUTES_MS,
-                  dedupKey: `oblast_alert:${userOblastKey}`,
-                  holdUntilClear: false
-                }
-              );
-            } else if (targetAlertLevel === "air_raid") {
-              alertSendRes = await sendBotMessage(
-                pref.chatId,
-                `🚨 *ПОВІТРЯНА ТРИВОГА!*\n\n` +
-                  `📍 Сектор: *${pref.cityName || nearest.nameUk}* (${nearest.oblast} область)\n` +
-                  `⚠️ У вашому районі оголошено офіційний сигнал повітряної тривоги!\n` +
-                  `Пройдіть в найближче укриття та дотримуйтесь правила двох стін.`,
+                formatBotRegionalAlertNotification({
+                  level: targetAlertLevel,
+                  pref,
+                  nearest,
+                  tracks,
+                  now
+                }),
                 {
                   parse_mode: "Markdown",
                   category: "standard",
@@ -938,9 +1201,13 @@ export class EyeRadarBotManager {
               await messageDeletionService.releaseActiveWarningsOnAllClear(pref.chatId, THIRTY_MINUTES_MS, now);
               alertSendRes = await sendBotMessage(
                 pref.chatId,
-                `🟢 *ВІДБІЙ ПОВІТРЯНОЇ ТРИВОГИ*\n\n` +
-                  `📍 Сектор: *${pref.cityName || nearest.nameUk}* (${nearest.oblast} область)\n` +
-                  `🛡️ Офіційний сигнал тривоги скасовано. Попередження буде автоматично видалено через 30 хвилин.`,
+                formatBotRegionalAlertNotification({
+                  level: "clear",
+                  pref,
+                  nearest,
+                  tracks,
+                  now
+                }),
                 {
                   parse_mode: "Markdown",
                   ttlMs: THIRTY_MINUTES_MS,
@@ -971,55 +1238,12 @@ export class EyeRadarBotManager {
               pref.lastNotified = now;
               this.storage.savePreference(pref);
 
-              const isOsint = track.dataCategory === "osint_message" || track.evidenceFamilies?.includes("osint");
-              const isUnverifiedTrack =
-                track.id.startsWith("osint-unverified-") ||
-                /неперевірен|неофіційн/i.test(track.callsign || "");
-              const sourceLine = isUnverifiedTrack
-                ? `⚠️ Джерело: неперевірене повідомлення (${track.callsign || "OSINT"}, ±${Math.round((track.uncertaintyRadius || 5500) / 1000)} км)\n`
-                : isOsint
-                ? `📡 Джерело: текстове повідомлення ППО (${track.callsign || "OSINT"}, точність ~±${Math.round((track.uncertaintyRadius || 6500) / 1000)} км)\n`
-                : `📡 Джерело: фактичне спостереження сенсора (${track.callsign || "ADS-B"})\n`;
-              const measuredKinematicsLine =
-                !isOsint && track.measuredSpeed !== undefined
-                  ? `🧭 Швидкість: *${evalResult.speedKmh} км/год*` +
-                    (evalResult.etaMinutes !== null ? ` · орієнтовно *~${evalResult.etaMinutes} хв*\n` : "\n")
-                  : `🧭 Швидкість та висота: *невідомо* (текстове повідомлення)\n`;
-
-              let msg = "";
-              const isMissileTrack = evalResult.targetType === "munition";
-              if (evalResult.state === "CRITICAL") {
-                msg =
-                  (isMissileTrack
-                    ? `🚀 *РАКЕТНА ЗАГРОЗА ПОРУЧ!*\n\n`
-                    : `🔴 *ПІДВИЩЕНА НЕБЕЗПЕКА В СЕКТОРІ*\n\n`) +
-                  `🎯 Об'єкт: *${evalResult.targetModel}*\n` +
-                  sourceLine +
-                  `📏 Орієнтовна відстань: *~${evalResult.distanceKm} км*\n` +
-                  measuredKinematicsLine +
-                  `\n🚨 *Перебувайте в укритті та стежте за офіційним сигналом тривоги!*`;
-              } else if (evalResult.state === "APPROACHING") {
-                msg =
-                  (isMissileTrack
-                    ? `🚀 *РАКЕТА У НАПРЯМКУ ВАШОГО СЕКТОРУ*\n\n`
-                    : `⚠️ *УВАГА: ПОВІДОМЛЕННЯ ПРО РУХ У ВАШОМУ НАПРЯМКУ*\n\n`) +
-                  `🎯 Об'єкт: *${evalResult.targetModel}*\n` +
-                  sourceLine +
-                  `📏 Орієнтовна відстань: *~${evalResult.distanceKm} км*\n` +
-                  measuredKinematicsLine +
-                  `\n🛡️ Перейдіть у безпечне місце / правило двох стін.`;
-              } else if (evalResult.state === "PASSED") {
-                msg =
-                  `ℹ️ *ДИСТАНЦІЯ ДО ОБ'ЄКТА ЗБІЛЬШУЄТЬСЯ*\n\n` +
-                  `🎯 Об'єкт: *${evalResult.targetModel}*\n` +
-                  `📏 Орієнтовна відстань: *~${evalResult.distanceKm} км*\n` +
-                  `Не залишайте укриття до офіційного відбою тривоги.`;
-              } else if (evalResult.state === "CLEARED") {
-                msg =
-                  `ℹ️ *ОНОВЛЕННЯ ПО ОБ'ЄКТУ ПРИПИНИЛИСЯ*\n\n` +
-                  `🎯 Об'єкт: *${evalResult.targetModel}*\n` +
-                  `Нових повідомлень по цьому треку не надходило. Орієнтуйтесь на офіційний відбій тривоги.`;
-              }
+              const msg = formatBotTrackNotification({
+                track,
+                evalResult,
+                pref,
+                now
+              });
 
               if (msg) {
                 try {
