@@ -61,11 +61,11 @@ export const useWsRadar = (
 ) => {
   const [packets, setPackets] = useState<TrackPacket[]>(() => {
     try {
-      if (typeof sessionStorage !== "undefined") {
-        const raw = sessionStorage.getItem("eye-radar-tracks-v1");
+      if (typeof localStorage !== "undefined") {
+        const raw = localStorage.getItem("eye-radar-tracks-v2");
         if (raw) {
           const parsed = JSON.parse(raw) as { ts?: number; tracks?: TrackPacket[] };
-          if (parsed?.ts && Date.now() - parsed.ts < 3 * 60_000 && Array.isArray(parsed.tracks) && parsed.tracks.length > 0) {
+          if (parsed?.ts && Date.now() - parsed.ts < 90_000 && Array.isArray(parsed.tracks) && parsed.tracks.length > 0) {
             const cleanTracks = filterTruthfulDisplayPackets(parsed.tracks);
             trackStore.replaceSnapshot(cleanTracks);
             return cleanTracks;
@@ -109,6 +109,12 @@ export const useWsRadar = (
       (window as any).__eyeRadarWakeCanvas?.();
     } catch {}
     const now = Date.now();
+    if (now - lastSessionSaveRef.current > 3_000 || (cleanTracks.length === 0 && packets.length > 0)) {
+      lastSessionSaveRef.current = now;
+      try {
+        localStorage.setItem("eye-radar-tracks-v2", JSON.stringify({ ts: now, tracks: cleanTracks }));
+      } catch {}
+    }
     if (immediate || now - lastSetPacketsTime.current > THROTTLE_MS) {
       lastSetPacketsTime.current = now;
       if (setPacketsThrottleTimer.current) {
@@ -244,14 +250,15 @@ export const useWsRadar = (
       return null;
     };
 
-    const pollFallback = async (forceTargets = false) => {
-      if (unmounted) return;
+    const pollFallback = async (forceTargets = false): Promise<boolean> => {
+      if (unmounted) return false;
       const nowPoll = Date.now();
       const wsHealthyAndFresh =
         socketRef.current?.readyState === WebSocket.OPEN &&
         nowPoll - lastTrackSyncAtRef.current < 10_000;
       const dueForPeriodicReconcile = nowPoll - lastHttpReconcileAtRef.current >= 18_000;
       const shouldFetchTargets = forceTargets || !wsHealthyAndFresh || dueForPeriodicReconcile;
+      let syncedTargets = false;
 
       // Isolated parallel fetches: a failure in impacts or thermal/uncertainty NEVER blocks live targets!
       const [targetsOutcome, impactsOutcome, uncertaintyOutcome] = await Promise.allSettled([
@@ -260,12 +267,13 @@ export const useWsRadar = (
         fetchEndpointWithCloudFallback("/api/uncertainty-events")
       ]);
 
-      if (unmounted) return;
+      if (unmounted) return false;
 
       if (targetsOutcome.status === "fulfilled" && targetsOutcome.value) {
         try {
           const data = (await targetsOutcome.value.json()) as TargetApiResponse;
           if (Array.isArray(data.tracks)) {
+            syncedTargets = true;
             const converted: TrackPacket[] = data.tracks.map((t) => {
               const isTextual =
                 t.dataCategory === "osint_message" ||
@@ -309,10 +317,10 @@ export const useWsRadar = (
             }
             throttledSetPackets(cleanConverted, true);
             const nowSave = Date.now();
-            if (nowSave - lastSessionSaveRef.current > 15_000 || cleanConverted.length === 0) {
+            if (nowSave - lastSessionSaveRef.current > 3_000 || cleanConverted.length === 0) {
               lastSessionSaveRef.current = nowSave;
               try {
-                sessionStorage.setItem("eye-radar-tracks-v1", JSON.stringify({ ts: nowSave, tracks: cleanConverted }));
+                localStorage.setItem("eye-radar-tracks-v2", JSON.stringify({ ts: nowSave, tracks: cleanConverted }));
               } catch {}
             }
           }
@@ -338,6 +346,8 @@ export const useWsRadar = (
           }
         } catch {}
       }
+
+      return syncedTargets;
     };
 
     let activeWsUrl = determineWsUrl();
@@ -568,8 +578,18 @@ export const useWsRadar = (
       window.addEventListener("focus", handleResumeSync);
     }
 
+    const startupRetryTimers: number[] = [];
     void connect();
-    void pollFallback(true);
+    void pollFallback(true).then((synced) => {
+      if (unmounted || synced) return;
+      for (const delayMs of [1500, 3000, 5000]) {
+        const tid = window.setTimeout(() => {
+          if (unmounted || lastTrackSyncAtRef.current > 0) return;
+          void pollFallback(true);
+        }, delayMs);
+        startupRetryTimers.push(tid);
+      }
+    });
     pollTimerRef.current = window.setInterval(() => {
       const ws = socketRef.current;
       if (ws && ws.readyState === WebSocket.OPEN && Date.now() - lastWsFrameAtRef.current > 20_000) {
@@ -609,6 +629,7 @@ export const useWsRadar = (
       }
       if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
       if (pollTimerRef.current) clearInterval(pollTimerRef.current);
+      for (const tid of startupRetryTimers) clearTimeout(tid);
       clearInterval(telemetryInterval);
       if (workerRef.current) {
         workerRef.current.terminate();

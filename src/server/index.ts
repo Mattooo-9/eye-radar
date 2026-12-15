@@ -1978,9 +1978,9 @@ startIsolatedPoller("alerts.in.ua", 10_000, 20, async () => {
   }
 }, 15_000, { maxRetries: 1 });
 
-// 5. Public State Air-Defense & Civil-Defense Bulletins Scanner (UkraineAlarm v3 + alerts.in.ua SITREP + 18 verified RSS feeds, isolated 10s loop)
-// Starts at 1.8s so alerts.in.ua and deepstate.frontline populate live alerts + frontline geometry BEFORE the first OSINT pass!
-startIsolatedPoller("public.osint", 10_000, 1_800, async () => {
+// 5. Public State Air-Defense & Civil-Defense Bulletins Scanner (UkraineAlarm v3 + alerts.in.ua SITREP + 31 verified RSS feeds, isolated 10s loop)
+// Starts at 300ms for immediate cold-start threat population while alerts.in.ua / frontline fetch in parallel.
+startIsolatedPoller("public.osint", 10_000, 300, async () => {
   const tOsint = Date.now();
   try {
     const osintObs = await publicOsintSource.fetchPublicOsintObservations();
@@ -2220,17 +2220,7 @@ const main = async (): Promise<void> => {
   // 1. Initialize Postgres schema migrations
   await initSchema();
 
-  // 1b. Hydrate recent empirical OSINT air-defense bulletins from Neon Postgres (zero blind-spot boot)
-  try {
-    const hydratedCount = await publicOsintSource.hydrateFromDb();
-    if (hydratedCount > 0) {
-      log.info({ hydratedCount }, "Hydrated live OSINT bulletins from Neon Postgres");
-    }
-  } catch (err) {
-    failureMonitor.recordRuntimeError("osint_hydrate", err);
-  }
-
-  // 2. Restore latest track checkpoint from Neon Postgres / local backup
+  // 2. Restore latest track checkpoint from Neon Postgres / local backup so server listens with hot state
   try {
     const checkpoint = await checkpointService.loadLatestCheckpoint();
     if (checkpoint && checkpoint.tracks && checkpoint.tracks.length > 0) {
@@ -2336,6 +2326,18 @@ const main = async (): Promise<void> => {
   server.listen(env.port, env.host, async () => {
     log.info({ host: env.host, port: env.port, releaseSha: RELEASE_SHA }, "Eye Radar HTTP/WS server listening");
   });
+
+  // Hydrate recent empirical OSINT air-defense bulletins non-blocking so /health & /api/targets serve immediately on wake
+  void publicOsintSource
+    .hydrateFromDb()
+    .then((hydratedCount) => {
+      if (hydratedCount > 0) {
+        log.info({ hydratedCount }, "Hydrated live OSINT bulletins from Neon Postgres");
+      }
+    })
+    .catch((err) => {
+      failureMonitor.recordRuntimeError("osint_hydrate", err);
+    });
 
   // Autonomous production self-keepalive (9 min cadence) so free-tier container stays warm 24/7 even if external cron jitters
   if (process.env.NODE_ENV === "production") {

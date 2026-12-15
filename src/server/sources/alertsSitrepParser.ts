@@ -268,7 +268,7 @@ const UK_END = "(?![а-яіїєґ'’])";
 // Negative lookahead prevents "from the north of Chernihiv region" or "з півночі Київщини"
 // (which name geographic subregions!) from being misread as pure 180°/0°/270°/90° compass vectors!
 const NO_OF = "(?!\\s+of\\b)";
-const UK_NO_REG = "(?!\\s+[а-яіїєґ'’-]+(?:щин|ччин|област|р-н|район))";
+const UK_NO_REG = "(?!\\s+(?:област|[а-яіїєґ'’-]+(?:щин|ччин|област|р-н|район)))";
 
 const DIRECTION_RULES: Array<{ heading: number; re: RegExp }> = [
   {
@@ -714,141 +714,179 @@ export function parseAlertsInUaSitrep(markdown: string, now = Date.now()): Parse
 
     const timeStr = m[1];
     const sourceRaw = m[2].replace(/,\s*official/i, "").replace(/,\s*unofficial.*$/i, "").trim();
-    const body = m[3].replace(/\s*\|\s*/g, " ").trim();
-    // Preserve chronological order within the same HH:MM minute (index 0 = newest)
+    const fullBody = m[3].replace(/\s*\|\s*/g, " ").trim();
     const basePublishedAt = parseKyivTimeToUtcMs(timeStr, now);
-    const publishedAt = Math.max(0, basePublishedAt - idx * 250);
 
-    if (/ballistic.*lifted|відбій.*баліст/i.test(body)) {
-      ballisticLiftedAt = Math.max(ballisticLiftedAt, basePublishedAt);
-      continue;
-    }
-    if (
-      LIFTED_NOTICE_RE.test(body) ||
-      ADVISORY_OR_AFTERMATH_RE.test(body) ||
-      /explosions\s+(?:have\s+been\s+reported|in\s+the)/i.test(body)
-    ) {
-      continue;
-    }
+    // Split concatenated multi-oblast §6 dispatches (e.g. "... з півночі Сумщина: ... Чернігівщина: ... Чернігівщина: ...")
+    const splitBodies = fullBody
+      .split(/(?=(?:^|\s)[А-ЯІЇЄҐ][а-яіїєґ'’-]+(?:щина|ччина)\s*:|\b[A-Z][a-z'’-]+\s+(?:region|oblast)\s*:)/gu)
+      .map((s) => s.trim())
+      .filter((s) => s.length >= 6);
 
-    sec6Bodies.push({ publishedAt: basePublishedAt, body });
+    for (let subIdx = 0; subIdx < splitBodies.length; subIdx++) {
+      const body = splitBodies[subIdx];
+      // Preserve sub-minute chronological order within same HH:MM bullet
+      const publishedAt = Math.max(0, basePublishedAt - (idx * 10 + subIdx) * 200);
 
-    const oblastHintSec6 = inferOblastHint(body);
-    const rawPlaceBody = stripRegionPrefix(body);
-    const nonRegionBody = rawPlaceBody.replace(
-      /\b(?:in\s+(?:the\s+)?|of\s+(?:the\s+)?)?(?:northern|southern|eastern|western|central)?\s*[A-Z][a-z'’-]+\s+(?:region|oblast)\b/gi,
-      " "
-    );
-    const allowRegionalLaunchFallback = /\blaunches\s+of\s+guided\s+aerial\s+bombs\b/i.test(rawPlaceBody);
-    const placeText =
-      findSitrepPlace(nonRegionBody, oblastHintSec6) || !allowRegionalLaunchFallback
-        ? nonRegionBody
-        : rawPlaceBody;
-    const orderedPlaces = extractOrderedPlaces(placeText);
-    const { origin, destination, destinationIsOblast } = extractOriginAndDestination(rawPlaceBody, oblastHintSec6);
+      if (/ballistic.*lifted|відбій.*баліст/i.test(body)) {
+        ballisticLiftedAt = Math.max(ballisticLiftedAt, basePublishedAt);
+        continue;
+      }
+      if (
+        LIFTED_NOTICE_RE.test(body) ||
+        ADVISORY_OR_AFTERMATH_RE.test(body) ||
+        /explosions\s+(?:have\s+been\s+reported|in\s+the)/i.test(body)
+      ) {
+        continue;
+      }
 
-    // Compact waypoint pair ("Vynohradar Pochaina" or "Podil Darnytskyi Bridge") without explicit prepositions:
-    // the drone just moved from orderedPlaces[0] -> orderedPlaces[1], so current position = orderedPlaces[1]!
-    const isBareWaypointPair =
-      !origin &&
-      !destination &&
-      orderedPlaces.length >= 2 &&
-      placeText.trim().split(/\s+/).length <= 8 &&
-      !/\b(?:heading|toward|towards|past|passed|approaching|from|over)\b/i.test(placeText);
+      sec6Bodies.push({ publishedAt: basePublishedAt, body });
 
-    const primaryPlace = isBareWaypointPair
-      ? orderedPlaces[orderedPlaces.length - 1]
-      : (origin ?? findSitrepPlace(placeText, oblastHintSec6));
-    if (!primaryPlace || primaryPlace.isRegion || !isControlledUkraineLocation(primaryPlace.lat, primaryPlace.lon)) continue;
+      const oblastHintSec6 = inferOblastHint(body);
+      const rawPlaceBody = stripRegionPrefix(body);
+      const nonRegionBody = rawPlaceBody.replace(
+        /\b(?:in\s+(?:the\s+)?|of\s+(?:the\s+)?)?(?:northern|southern|eastern|western|central)?\s*[A-Z][a-z'’-]+\s+(?:region|oblast)\b/gi,
+        " "
+      );
+      const allowRegionalLaunchFallback = /\blaunches\s+of\s+guided\s+aerial\s+bombs\b/i.test(rawPlaceBody);
+      const placeText =
+        findSitrepPlace(nonRegionBody, oblastHintSec6) || !allowRegionalLaunchFallback
+          ? nonRegionBody
+          : rawPlaceBody;
+      const orderedPlaces = extractOrderedPlaces(placeText);
+      const { origin, destination, destinationIsOblast } = extractOriginAndDestination(rawPlaceBody, oblastHintSec6);
 
-    // Multi-city plural Air Force dispatches ("Реактивні БпЛА над Дніпром та Запоріжжям", "drones over Dnipro and Zaporizhzhia"):
-    // when plural threats are reported over 2+ distinct cities joined by та/і/and (NOT origin->destination), emit each city!
-    const targetPlaces: GeoPoint[] = [primaryPlace];
-    if (
-      !isBareWaypointPair &&
-      !destination &&
-      /(?:над|over)\s+.+?(?:\s+(?:та|і|and)\s+|,\s*)/iu.test(placeText) &&
-      /(?:реактивні|бпла|дрони|ракети|drones|uavs|missiles)/iu.test(body)
-    ) {
-      const clauses = placeText.split(/\s+(?:та|і|and)\s+|,\s*/iu).map((s) => s.trim()).filter(Boolean);
-      for (const cl of clauses) {
-        const extra = findSitrepPlace(cl, oblastHintSec6);
-        if (
-          extra &&
-          !extra.isRegion &&
-          isControlledUkraineLocation(extra.lat, extra.lon) &&
-          !targetPlaces.some((p) => p.nameUk === extra.nameUk)
-        ) {
-          targetPlaces.push(extra);
+      // Compact waypoint pair ("Vynohradar Pochaina" or "Podil Darnytskyi Bridge") without explicit prepositions:
+      // the drone just moved from orderedPlaces[0] -> orderedPlaces[1], so current position = orderedPlaces[1]!
+      const isBareWaypointPair =
+        !origin &&
+        !destination &&
+        orderedPlaces.length >= 2 &&
+        placeText.trim().split(/\s+/).length <= 8 &&
+        !/\b(?:heading|toward|towards|past|passed|approaching|from|over)\b/i.test(placeText);
+
+      let primaryPlace = isBareWaypointPair
+        ? orderedPlaces[orderedPlaces.length - 1]
+        : (origin ?? findSitrepPlace(placeText, oblastHintSec6));
+      let sec6SubregionFallback = false;
+      const isGenericSeaApproach = primaryPlace?.name === "Black Sea Approach";
+      if (!primaryPlace || primaryPlace.isRegion || isGenericSeaApproach) {
+        const isCoastalOrSubregionEntry =
+          /(?:з\s+акваторії\s+чорного\s+моря|з\s+моря|black\s+sea|на\s+(?:південь|північ|схід|захід)\s+області|(?:north|south|east|west)\s+of\s+[a-z]+)/iu.test(
+            body
+          );
+        if (isCoastalOrSubregionEntry) {
+          const headerRegionMatch = body.match(/^([А-ЯІЇЄҐ][а-яіїєґ'’-]+(?:щина|ччина|ська\s+область))\s*:/iu);
+          const regionAnchor = headerRegionMatch
+            ? findSitrepPlace(headerRegionMatch[1], oblastHintSec6)
+            : findSitrepPlace(body, oblastHintSec6);
+          const subCoords = regionAnchor?.isRegion
+            ? resolveSubregionCoords(`${regionAnchor.nameUk} ${body.replace(/чорного\s+моря/giu, "")}`)
+            : resolveSubregionCoords(body);
+          if (subCoords && isControlledUkraineLocation(subCoords.lat, subCoords.lon)) {
+            primaryPlace = {
+              name: regionAnchor?.name || oblastHintSec6 || "Ukraine Coastal Sector",
+              nameUk: regionAnchor?.nameUk || "Південь / Морський напрямок",
+              lat: subCoords.lat,
+              lon: subCoords.lon,
+              oblast: regionAnchor?.oblast
+            };
+            sec6SubregionFallback = true;
+          }
         }
       }
-    }
+      if (!primaryPlace || primaryPlace.isRegion || !isControlledUkraineLocation(primaryPlace.lat, primaryPlace.lon)) continue;
 
-    let { trackType, modelUk } = classifySitrepWeapon(body);
-    if (isBareWaypointPair && modelUk === "Повітряна ціль (ПС ЗСУ)") {
-      // Inherit active jet-UAV or strike-UAV wave context within 12 minutes
-      modelUk = recentSec6JetAt > 0 && Math.abs(recentSec6JetAt - basePublishedAt) <= 12 * 60_000
-        ? "Реактивний БпЛА"
-        : "Ударний БпЛА";
-      trackType = "uav";
-    }
-
-    for (const place of targetPlaces) {
-      const cleanSec6PlaceText = stripRegionPrefix(rawPlaceBody);
-      const sec6Maneuver = !isBareWaypointPair
-        ? extractCourseChangeOutcome(cleanSec6PlaceText, place, oblastHintSec6)
-        : { isManeuvering: false, isCircling: false, turnHeading: undefined, turnDestination: undefined };
-      const heading = isBareWaypointPair
-        ? Math.round(
-            calculateBearing(
-              orderedPlaces[orderedPlaces.length - 2].lat,
-              orderedPlaces[orderedPlaces.length - 2].lon,
-              place.lat,
-              place.lon
-            )
-          ) % 360
-        : (sec6Maneuver.turnHeading ?? parseEnglishAirForceDirection(placeText, place, oblastHintSec6));
-
-      const resolvedSec6Dest =
-        sec6Maneuver.turnDestination ??
-        (!isBareWaypointPair &&
-        targetPlaces.length === 1 &&
-        !destinationIsOblast &&
-        destination &&
-        !destination.isRegion &&
-        destination.nameUk !== place.nameUk
-          ? destination
-          : undefined);
-      const isCirclingSec6 = sec6Maneuver.isCircling && typeof heading !== "number" && !resolvedSec6Dest;
-      const isInboundSec6 =
+      // Multi-city plural Air Force dispatches ("реактивні БпЛА на Конотоп, Тростянець", "курсом на Ніжин, Ічню, Парафіївку", "drones over Dnipro and Zaporizhzhia"):
+      // when plural threats list 2+ distinct cities separated by commas or та/і/and, emit each city!
+      const targetPlaces: GeoPoint[] = [primaryPlace];
+      if (
         !isBareWaypointPair &&
-        !isCirclingSec6 &&
-        targetPlaces.length === 1 &&
-        INBOUND_APPROACH_RE.test(cleanSec6PlaceText) &&
-        isApproachingPlaceDirectly(
-          cleanSec6PlaceText,
-          place,
-          origin,
-          destinationIsOblast ? undefined : (sec6Maneuver.turnDestination ?? destination),
-          false
-        );
+        /(?:над|over|на|курсом\s+на|[ву]\s+напрямку|toward(?:s)?)\s+.+?(?:\s+(?:та|і|and)\s+|,\s*)/iu.test(placeText) &&
+        /(?:реактивні|бпла|дрони|ракети|drones|uavs|missiles)/iu.test(body)
+      ) {
+        const clauses = placeText.split(/\s+(?:та|і|and)\s+|,\s*/iu).map((s) => s.trim()).filter(Boolean);
+        for (const cl of clauses) {
+          const extra = findSitrepPlace(cl, oblastHintSec6);
+          if (
+            extra &&
+            !extra.isRegion &&
+            isControlledUkraineLocation(extra.lat, extra.lon) &&
+            !targetPlaces.some((p) => p.nameUk === extra.nameUk)
+          ) {
+            targetPlaces.push(extra);
+          }
+        }
+      }
 
-      airForceMessages.push({
-        id: `sitrep-af-${slugOf(place)}-${Math.floor(basePublishedAt / 60000)}-${idx}`,
-        publishedAt,
-        trackType,
-        modelUk,
-        place,
-        destinationPlace: resolvedSec6Dest,
-        heading,
-        isTrackedTarget: true,
-        isInboundApproach: isInboundSec6,
-        isManeuvering: sec6Maneuver.isManeuvering,
-        isCircling: isCirclingSec6,
-        rawText: `${timeStr} · ${sourceRaw}: ${body}`,
-        sourceLabel: sourceRaw || "Повітряні сили ЗСУ",
-        section: "air_force_dispatch"
-      });
+      let { trackType, modelUk } = classifySitrepWeapon(body);
+      if (isBareWaypointPair && modelUk === "Повітряна ціль (ПС ЗСУ)") {
+        // Inherit active jet-UAV or strike-UAV wave context within 12 minutes
+        modelUk = recentSec6JetAt > 0 && Math.abs(recentSec6JetAt - basePublishedAt) <= 12 * 60_000
+          ? "Реактивний БпЛА"
+          : "Ударний БпЛА";
+        trackType = "uav";
+      }
+
+      for (const place of targetPlaces) {
+        const cleanSec6PlaceText = stripRegionPrefix(rawPlaceBody);
+        const sec6Maneuver = !isBareWaypointPair
+          ? extractCourseChangeOutcome(cleanSec6PlaceText, place, oblastHintSec6)
+          : { isManeuvering: false, isCircling: false, turnHeading: undefined, turnDestination: undefined };
+        const heading = isBareWaypointPair
+          ? Math.round(
+              calculateBearing(
+                orderedPlaces[orderedPlaces.length - 2].lat,
+                orderedPlaces[orderedPlaces.length - 2].lon,
+                place.lat,
+                place.lon
+              )
+            ) % 360
+          : (sec6Maneuver.turnHeading ?? parseEnglishAirForceDirection(placeText, place, oblastHintSec6));
+
+        const resolvedSec6Dest =
+          sec6Maneuver.turnDestination ??
+          (!isBareWaypointPair &&
+          targetPlaces.length === 1 &&
+          !destinationIsOblast &&
+          destination &&
+          !destination.isRegion &&
+          destination.nameUk !== place.nameUk
+            ? destination
+            : undefined);
+        const isCirclingSec6 = sec6Maneuver.isCircling && typeof heading !== "number" && !resolvedSec6Dest;
+        const isInboundSec6 =
+          !isBareWaypointPair &&
+          !sec6SubregionFallback &&
+          !isCirclingSec6 &&
+          targetPlaces.length === 1 &&
+          INBOUND_APPROACH_RE.test(cleanSec6PlaceText) &&
+          isApproachingPlaceDirectly(
+            cleanSec6PlaceText,
+            place,
+            origin,
+            destinationIsOblast ? undefined : (sec6Maneuver.turnDestination ?? destination),
+            false
+          );
+
+        airForceMessages.push({
+          id: `sitrep-af-${slugOf(place)}-${Math.floor(basePublishedAt / 60000)}-${idx}-${subIdx}`,
+          publishedAt,
+          trackType,
+          modelUk,
+          place,
+          destinationPlace: resolvedSec6Dest,
+          heading,
+          isTrackedTarget: true,
+          isInboundApproach: isInboundSec6,
+          isManeuvering: sec6Maneuver.isManeuvering,
+          isCircling: isCirclingSec6,
+          isSubregionFallback: sec6SubregionFallback,
+          rawText: `${timeStr} · ${sourceRaw}: ${body}`,
+          sourceLabel: sourceRaw || "Повітряні сили ЗСУ",
+          section: "air_force_dispatch"
+        });
+      }
     }
   }
 
@@ -1159,12 +1197,17 @@ export function parseAlertsInUaSitrep(markdown: string, now = Date.now()): Parse
     };
     const richness = scoreThreatRichness(threat);
     // Key by place AND weapon class so a missile and a jet UAV reported at the same settlement never overwrite each other.
+    // Freshness beats stale richness: a >= 3 min newer dispatch ALWAYS supersedes an older one at the same location.
     const placeKey = `${place.nameUk}|${trackType}`;
     const existing = bestByPlace.get(placeKey);
+    const isMuchNewer = existing ? publishedAt > existing.threat.publishedAt + 180_000 : true;
+    const isMuchOlder = existing ? existing.threat.publishedAt > publishedAt + 180_000 : false;
     if (
       !existing ||
-      richness > existing.score ||
-      (richness === existing.score && publishedAt > existing.threat.publishedAt)
+      isMuchNewer ||
+      (!isMuchOlder &&
+        (richness > existing.score ||
+          (richness === existing.score && publishedAt > existing.threat.publishedAt)))
     ) {
       bestByPlace.set(placeKey, { threat, score: richness });
     }

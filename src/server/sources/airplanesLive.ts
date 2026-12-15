@@ -34,6 +34,7 @@ interface AdsbFiResponse {
 export class AirplanesLiveSource {
   private lastFetch = 0;
   private backoffUntil = 0;
+  private pollCycle = 0;
   private cache: Observation[] = [];
 
   async fetchBorderFlights(): Promise<Observation[]> {
@@ -48,51 +49,43 @@ export class AirplanesLiveSource {
 
     const obsMap = new Map<string, Observation>();
 
-    // Query dedicated military transponder feed first, then pace 1.3s before the 250NM Ukraine feed
-    // so opendata.adsb.fi's strict 1 req/sec per-IP burst limit is NEVER tripped.
+    // Rotate 1 opendata.adsb.fi endpoint per poll cycle (~280ms) so rate limits & poller timeouts never trip.
     const endpoints = [
       "https://opendata.adsb.fi/api/v2/mil",
       "https://opendata.adsb.fi/api/v2/lat/49.0/lon/31.5/dist/250"
     ];
+    const url = endpoints[this.pollCycle % endpoints.length];
+    this.pollCycle += 1;
 
     const aircraftList: AdsbFiAircraft[] = [];
     let succeededCount = 0;
     let lastErr: Error | null = null;
 
-    for (let idx = 0; idx < endpoints.length; idx++) {
-      if (idx > 0) {
-        await new Promise((r) => setTimeout(r, 1300));
-      }
-      const url = endpoints[idx];
-      try {
-        const res = await fetch(url, {
-          headers: {
-            "User-Agent": "EyeRadar/2.0 (Civil Airspace Monitor)",
-            Accept: "application/json"
-          },
-          signal: AbortSignal.timeout(10_000)
-        });
+    try {
+      const res = await fetch(url, {
+        headers: {
+          "User-Agent": "EyeRadar/2.0 (Civil Airspace Monitor)",
+          Accept: "application/json"
+        },
+        signal: AbortSignal.timeout(6_000)
+      });
 
-        if (!res.ok) {
-          if (res.status === 429) {
-            const retryAfterSec = Number.parseInt(res.headers.get("retry-after") || "", 10);
-            const waitMs = Number.isFinite(retryAfterSec) && retryAfterSec > 0 ? retryAfterSec * 1000 : 15_000;
-            this.backoffUntil = now + Math.min(waitMs, 45_000);
-            throw new Error(`adsb.fi HTTP 429 (пауза ліміту ${Math.round(Math.min(waitMs, 45_000) / 1000)} с)`);
-          }
-          throw new Error(`adsb.fi HTTP ${res.status}`);
+      if (!res.ok) {
+        if (res.status === 429) {
+          const retryAfterSec = Number.parseInt(res.headers.get("retry-after") || "", 10);
+          const waitMs = Number.isFinite(retryAfterSec) && retryAfterSec > 0 ? retryAfterSec * 1000 : 15_000;
+          this.backoffUntil = now + Math.min(waitMs, 45_000);
+          throw new Error(`adsb.fi HTTP 429 (пауза ліміту ${Math.round(Math.min(waitMs, 45_000) / 1000)} с)`);
         }
-
-        const rawText = await res.text();
-        const parsed = JSON.parse(rawText) as AdsbFiResponse;
-        succeededCount += 1;
-        aircraftList.push(...(parsed.aircraft ?? parsed.ac ?? []));
-      } catch (err) {
-        lastErr = err instanceof Error ? err : new Error(String(err));
-        if (lastErr.message.includes("HTTP 429")) {
-          break;
-        }
+        throw new Error(`adsb.fi HTTP ${res.status}`);
       }
+
+      const rawText = await res.text();
+      const parsed = JSON.parse(rawText) as AdsbFiResponse;
+      succeededCount += 1;
+      aircraftList.push(...(parsed.aircraft ?? parsed.ac ?? []));
+    } catch (err) {
+      lastErr = err instanceof Error ? err : new Error(String(err));
     }
 
     if (succeededCount === 0) {

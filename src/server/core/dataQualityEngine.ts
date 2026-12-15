@@ -651,12 +651,23 @@ export function correlateCorridorSequence(candidates: CorridorPointCandidate[]):
       if (speedKmh < minKmh || speedKmh > maxKmh) continue;
 
       const brg = Math.round(bearingDeg(prev.lat, prev.lon, curr.lat, curr.lon)) % 360;
-      const maxTurnPrev = prev.trackType === "munition" ? 75 : distM <= 85_000 ? 155 : 110;
+      const maxTurnPrev = prev.trackType === "munition" ? 75 : distM <= 55_000 ? 155 : 85;
       const maxTurnCurr = prev.trackType === "munition" ? 75 : 140;
       if (typeof prev.heading === "number" && angularDiffDeg(prev.heading, brg) > maxTurnPrev) {
         continue;
       }
       if (typeof curr.heading === "number" && angularDiffDeg(curr.heading, brg) > maxTurnCurr) {
+        continue;
+      }
+      // Guard against linking western-oblast drones eastward back onto fresh NE border entries (Sumy/Kharkiv)
+      if (
+        curr.lat > 49.0 &&
+        curr.lon > 32.8 &&
+        distM > 40_000 &&
+        brg >= 20 &&
+        brg <= 135 &&
+        !(typeof prev.heading === "number" && angularDiffDeg(prev.heading, brg) <= 35)
+      ) {
         continue;
       }
 

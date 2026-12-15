@@ -169,6 +169,41 @@ const OFFICIAL_WEB_RSS_FEEDS: NonTelegramWebFeed[] = [
     id: "web:Телеграф Україна",
     label: "Телеграф Україна (Моніторинг)",
     url: "https://telegraf.com.ua/ukr/rss/"
+  },
+  {
+    id: "web:Думська (Одеса)",
+    label: "Думська (Одеський регіон / Чорне море)",
+    url: "https://dumskaya.net/rssnews/"
+  },
+  {
+    id: "web:18000 (Черкаси)",
+    label: "18000 (Черкаський регіон)",
+    url: "https://18000.com.ua/feed/"
+  },
+  {
+    id: "web:ЧЕline (Чернігів)",
+    label: "ЧЕline (Чернігівський регіон)",
+    url: "https://cheline.com.ua/feed"
+  },
+  {
+    id: "web:057.ua (Харків)",
+    label: "057.ua (Харківський регіон)",
+    url: "https://www.057.ua/rss"
+  },
+  {
+    id: "web:056.ua (Дніпро)",
+    label: "056.ua (Дніпропетровський регіон)",
+    url: "https://www.056.ua/rss"
+  },
+  {
+    id: "web:048.ua (Одеса)",
+    label: "048.ua (Одеський регіон)",
+    url: "https://www.048.ua/rss"
+  },
+  {
+    id: "web:061.ua (Запоріжжя)",
+    label: "061.ua (Запорізький регіон)",
+    url: "https://www.061.ua/rss"
   }
 ];
 
@@ -331,6 +366,35 @@ function decodeXmlEntities(raw: string): string {
     .trim();
 }
 
+async function readResponseTextCapped(res: Response, maxBytes = 131_072): Promise<string> {
+  const reader = res.body?.getReader();
+  if (!reader) {
+    const full = await res.text();
+    return full.length > maxBytes ? full.slice(0, maxBytes) : full;
+  }
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (total < maxBytes) {
+      const { done, value } = await reader.read();
+      if (done || !value) break;
+      const take = Math.min(value.byteLength, maxBytes - total);
+      chunks.push(take === value.byteLength ? value : value.subarray(0, take));
+      total += take;
+      if (total >= maxBytes) break;
+    }
+  } finally {
+    void reader.cancel().catch(() => {});
+  }
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const c of chunks) {
+    merged.set(c, offset);
+    offset += c.byteLength;
+  }
+  return new TextDecoder("utf-8", { fatal: false }).decode(merged);
+}
+
 export interface PublicFeedDiagnostic {
   id: string;
   label: string;
@@ -355,7 +419,7 @@ export class PublicOsintFeedSource {
   private seenImpactRefs = new Set<string>();
   private activeAlertOblasts = new Set<string>();
   private activeAlertOblastFreshAt = 0;
-  private lastRssPollAt = 0;
+  private lastRssPollAt = Date.now() - 25_500;
   private rssSweepInFlight = false;
   private cachedChronologyDispatches: Array<{ text: string; publishedAt: number }> = [];
   private recentCorroboratingBulletins: CorroboratingBulletin[] = [];
@@ -440,29 +504,28 @@ export class PublicOsintFeedSource {
     try {
       const pool = getPool();
       if (pool) {
-        // 1. Purge Telegram-sourced and mislabeled 24tv rows
-        await query(
-          `DELETE FROM osint_bulletins
-           WHERE (channel NOT LIKE 'gov:%' AND channel NOT LIKE 'web:%')
-              OR channel = 'gov:Повітряні Сили (24)'`
-        );
-        // 2. Purge accumulated aftermath / humanitarian / diplomatic / commentary news from osint_bulletins
-        await query(
-          `DELETE FROM osint_bulletins
-           WHERE text ~* '(учх|червон[а-яіїєґ]* хрест|постраждал|загиб|поранен|пошкоджен|зруйнован|посол|криволап|гордість|бібліотек|відреагував|розкрив|наслідк|через.*атак|через.*удар|внаслідок|унаслідок|оновлено|уточнено|— головне|\\(відео\\)|хвиля запоріжжя)'`
-        );
-        // 3. Purge bogus flapping standing-occupied entries & frozen alerts.com.ua Kyiv entries from official_alert_history
-        await query(
-          `DELETE FROM official_alert_history
-           WHERE lower(oblast) IN ('севастополь', 'м. севастополь', 'автономна республіка крим', 'луганська область')
-              OR (source LIKE '%alerts.com.ua%' AND lower(oblast) LIKE '%київ%')`
-        );
-        // 4. Purge polluted historical snapshots / checkpoints referencing phantom osint-consensus-kyiv or Red Cross aftermath
-        await query(
-          `DELETE FROM track_history_snapshots
-           WHERE tracks_json::text LIKE '%osint-consensus-kyiv%'
-              OR tracks_json::text LIKE '%УЧХ допомагав%'`
-        ).catch(() => {});
+        // Run cleanup DELETE queries asynchronously so server boot & /health never stall waiting for DB maintenance
+        void (async () => {
+          await query(
+            `DELETE FROM osint_bulletins
+             WHERE (channel NOT LIKE 'gov:%' AND channel NOT LIKE 'web:%')
+                OR channel = 'gov:Повітряні Сили (24)'`
+          ).catch(() => {});
+          await query(
+            `DELETE FROM osint_bulletins
+             WHERE text ~* '(учх|червон[а-яіїєґ]* хрест|постраждал|загиб|поранен|пошкоджен|зруйнован|посол|криволап|гордість|бібліотек|відреагував|розкрив|наслідк|через.*атак|через.*удар|внаслідок|унаслідок|оновлено|уточнено|— головне|\\(відео\\)|хвиля запоріжжя)'`
+          ).catch(() => {});
+          await query(
+            `DELETE FROM official_alert_history
+             WHERE lower(oblast) IN ('севастополь', 'м. севастополь', 'автономна республіка крим', 'луганська область')
+                OR (source LIKE '%alerts.com.ua%' AND lower(oblast) LIKE '%київ%')`
+          ).catch(() => {});
+          await query(
+            `DELETE FROM track_history_snapshots
+             WHERE tracks_json::text LIKE '%osint-consensus-kyiv%'
+                OR tracks_json::text LIKE '%УЧХ допомагав%'`
+          ).catch(() => {});
+        })();
       }
       intelligenceStore.clearMemoryBulletins();
       const persisted = await intelligenceStore.loadRecentBulletins(60 * 60 * 1000);
@@ -673,14 +736,27 @@ export class PublicOsintFeedSource {
         this.isPlaceInActiveOblast(t.place, now)
     );
 
-    // Fresh §6 Air Force dispatches (<= 12 min) supersede older nearby §4 pins
-    // and ensure city approaches ("Kharkiv: jet-powered drones heading toward the city") are never missed!
-    const sec6Fresh = this.cachedSitrepAirForceMessages.filter(
-      (m) =>
-        m.isTrackedTarget &&
-        now - m.publishedAt <= getMaxAgeMs(m, true) &&
-        this.isPlaceInActiveOblast(m.place, now)
-    );
+    // Fresh §6 Air Force dispatches (<= 22 min), newest-first, deduplicated per-location (<= 15 km & same trackType)
+    // so a brand-new 15:03 dispatch ALWAYS supersedes a stale 14:43 dispatch at the same settlement!
+    const sec6Raw = this.cachedSitrepAirForceMessages
+      .filter(
+        (m) =>
+          m.isTrackedTarget &&
+          now - m.publishedAt <= getMaxAgeMs(m, true) &&
+          this.isPlaceInActiveOblast(m.place, now)
+      )
+      .sort((a, b) => b.publishedAt - a.publishedAt);
+    const sec6Fresh: SitrepAirThreat[] = [];
+    for (const s6 of sec6Raw) {
+      const shadowedByNewerSameCity = sec6Fresh.some(
+        (newer) =>
+          newer.trackType === s6.trackType &&
+          haversineMeters(newer.place.lat, newer.place.lon, s6.place.lat, s6.place.lon) <= 15_000
+      );
+      if (!shadowedByNewerSameCity) {
+        sec6Fresh.push(s6);
+      }
+    }
 
     const combined: SitrepAirThreat[] = [];
     for (const s4 of sec4Fresh) {
@@ -697,6 +773,7 @@ export class PublicOsintFeedSource {
     for (const s6 of sec6Fresh) {
       const duplicateOfFreshSec4 = combined.some(
         (c) =>
+          c.trackType === s6.trackType &&
           Math.abs(c.publishedAt - s6.publishedAt) <= 90_000 &&
           haversineMeters(c.place.lat, c.place.lon, s6.place.lat, s6.place.lon) <= 8_000
       );
@@ -764,103 +841,128 @@ export class PublicOsintFeedSource {
     const bestByKey = new Map<string, UnifiedObservation>();
     const toPersist: PersistedOsintBulletin[] = [];
 
-    // 0. Real-Time Official Air-Target SITREP Feed (https://alerts.in.ua/llm — ПС ЗСУ / Active Tracked Targets)
-    //    Polled every 10s (non-Telegram open web) so live tracked UAVs, Jet UAVs, Missiles & KABs
-    //    immediately corroborate district alerts AND emit direct real-time air targets with minimal latency!
-    if (now - this.lastSitrepPollAt >= 10_000) {
+    // 0 + 1 Parallel Fetch: alerts.in.ua/llm SITREP + UkraineAlarm v3 district threat API
+    // Run concurrently (~250-500ms total) so cold-boot & poll cadence stay fast without sequential stalls.
+    const shouldPollSitrep = now - this.lastSitrepPollAt >= 10_000;
+    if (shouldPollSitrep) {
       this.lastSitrepPollAt = now;
-      try {
-        const sitrepRes = await fetch(ALERTS_IN_UA_SITREP_URL, {
+    }
+    const sitrepFetchPromise = shouldPollSitrep
+      ? fetch(ALERTS_IN_UA_SITREP_URL, {
           headers: { "User-Agent": "EyeRadar/2.0 (Civil Airspace Awareness; Non-Telegram)" },
-          signal: AbortSignal.timeout(5500)
-        });
-        if (sitrepRes.ok) {
-          const md = await sitrepRes.text();
-          const parsed = parseAlertsInUaSitrep(md, now);
-          if (parsed.unresolvedPlaces && parsed.unresolvedPlaces.length > 0) {
-            this.scheduleDynamicPlaceLookup(parsed.unresolvedPlaces, now);
-          }
-          this.cachedSitrepActiveThreats = parsed.activeThreats.filter(
-            (t) => now - t.publishedAt <= 40 * 60 * 1000
-          );
-          this.cachedSitrepAirForceMessages = parsed.airForceMessages.filter(
-            (t) => now - t.publishedAt <= 2 * 3600 * 1000
-          );
+          signal: AbortSignal.timeout(4500)
+        })
+      : null;
+    const alarmFetchPromise = fetch(UKRAINE_ALARM_V3_URL, {
+      headers: { "User-Agent": "EyeRadar/2.0 (Civil Airspace Awareness; Non-Telegram)" },
+      signal: AbortSignal.timeout(4500)
+    });
+    const [sitrepOutcome, alarmOutcome] = await Promise.allSettled([
+      sitrepFetchPromise ?? Promise.resolve(null),
+      alarmFetchPromise
+    ]);
 
-          // Ingest fresh live incidents from §5
-          for (const inc of parsed.incidents) {
-            if (!this.seenImpactRefs.has(inc.id) && now - inc.publishedAt <= 60 * 60 * 1000) {
-              this.seenImpactRefs.add(inc.id);
-              this.pendingImpactEvents.push({
-                type: "impact",
-                lat: inc.place.lat,
-                lon: inc.place.lon,
-                timestamp: inc.publishedAt,
-                region: inc.place.nameUk,
-                targetType: "uav",
-                targetModel: "Повідомлення про вибух / приліт",
-                details: inc.rawText,
-                id: `evt-${inc.id}`,
-                channel: "alerts.in.ua / ОВА"
-              });
+    if (shouldPollSitrep) {
+      try {
+        if (sitrepOutcome.status === "fulfilled" && sitrepOutcome.value) {
+          const sitrepRes = sitrepOutcome.value;
+          if (sitrepRes.ok) {
+            const md = await sitrepRes.text();
+            const parsed = parseAlertsInUaSitrep(md, now);
+            if (parsed.unresolvedPlaces && parsed.unresolvedPlaces.length > 0) {
+              this.scheduleDynamicPlaceLookup(parsed.unresolvedPlaces, now);
             }
-          }
-
-          // Feed ONLY currently active tracked §4 targets into Bayesian corroboration — never boilerplate district
-          // sirens ("The threat of using UAVs") and never retired §6 log entries that §4 has already cleared!
-          this.recentCorroboratingBulletins = this.recentCorroboratingBulletins.filter(
-            (b) => b.channel !== "gov:ПС ЗСУ / alerts.in.ua"
-          );
-          const sitrepCorr = this.cachedSitrepActiveThreats.filter((t) => t.isTrackedTarget);
-          for (const st of sitrepCorr) {
-            const exists = this.recentCorroboratingBulletins.some(
-              (b) => b.channel === "gov:ПС ЗСУ / alerts.in.ua" && b.text === st.rawText
+            this.cachedSitrepActiveThreats = parsed.activeThreats.filter(
+              (t) => now - t.publishedAt <= 40 * 60 * 1000
             );
-            if (!exists) {
-              this.recentCorroboratingBulletins.unshift({
-                text: st.rawText,
+            this.cachedSitrepAirForceMessages = parsed.airForceMessages.filter(
+              (t) => now - t.publishedAt <= 2 * 3600 * 1000
+            );
+
+            // Ingest fresh live incidents from §5
+            for (const inc of parsed.incidents) {
+              if (!this.seenImpactRefs.has(inc.id) && now - inc.publishedAt <= 60 * 60 * 1000) {
+                this.seenImpactRefs.add(inc.id);
+                this.pendingImpactEvents.push({
+                  type: "impact",
+                  lat: inc.place.lat,
+                  lon: inc.place.lon,
+                  timestamp: inc.publishedAt,
+                  region: inc.place.nameUk,
+                  targetType: "uav",
+                  targetModel: "Повідомлення про вибух / приліт",
+                  details: inc.rawText,
+                  id: `evt-${inc.id}`,
+                  channel: "alerts.in.ua / ОВА"
+                });
+              }
+            }
+
+            // Feed ONLY currently active tracked §4 targets into Bayesian corroboration — never boilerplate district
+            // sirens ("The threat of using UAVs") and never retired §6 log entries that §4 has already cleared!
+            this.recentCorroboratingBulletins = this.recentCorroboratingBulletins.filter(
+              (b) => b.channel !== "gov:ПС ЗСУ / alerts.in.ua"
+            );
+            const sitrepCorr = this.cachedSitrepActiveThreats.filter((t) => t.isTrackedTarget);
+            for (const st of sitrepCorr) {
+              const exists = this.recentCorroboratingBulletins.some(
+                (b) => b.channel === "gov:ПС ЗСУ / alerts.in.ua" && b.text === st.rawText
+              );
+              if (!exists) {
+                this.recentCorroboratingBulletins.unshift({
+                  text: st.rawText,
+                  publishedAt: st.publishedAt,
+                  lat: st.place.lat,
+                  lon: st.place.lon,
+                  targetType: st.trackType,
+                  model: st.modelUk,
+                  heading: st.heading,
+                  channel: "gov:ПС ЗСУ / alerts.in.ua"
+                });
+              }
+            }
+            this.recentCorroboratingBulletins = this.recentCorroboratingBulletins
+              .filter((b) => now - b.publishedAt <= 35 * 60 * 1000)
+              .slice(0, 64);
+
+            // Persist official Air Force / SITREP dispatches into Neon DB so /api/osint/feed shows genuine live Air Force updates
+            for (const st of [...this.cachedSitrepActiveThreats, ...this.cachedSitrepAirForceMessages.slice(0, 12)]) {
+              toPersist.push({
+                postRef: st.id,
+                channel: "gov:Повітряні сили ЗСУ",
+                text: st.rawText.slice(0, 400),
                 publishedAt: st.publishedAt,
+                targetType: st.trackType,
+                oblast: st.place.oblast,
+                cityName: st.place.nameUk,
                 lat: st.place.lat,
                 lon: st.place.lon,
-                targetType: st.trackType,
-                model: st.modelUk,
-                heading: st.heading,
-                channel: "gov:ПС ЗСУ / alerts.in.ua"
+                model: `${st.modelUk} · ${st.place.nameUk}`
               });
             }
-          }
-          this.recentCorroboratingBulletins = this.recentCorroboratingBulletins
-            .filter((b) => now - b.publishedAt <= 35 * 60 * 1000)
-            .slice(0, 64);
 
-          // Persist official Air Force / SITREP dispatches into Neon DB so /api/osint/feed shows genuine live Air Force updates
-          for (const st of [...this.cachedSitrepActiveThreats, ...this.cachedSitrepAirForceMessages.slice(0, 12)]) {
-            toPersist.push({
-              postRef: st.id,
-              channel: "gov:Повітряні сили ЗСУ",
-              text: st.rawText.slice(0, 400),
-              publishedAt: st.publishedAt,
-              targetType: st.trackType,
-              oblast: st.place.oblast,
-              cityName: st.place.nameUk,
-              lat: st.place.lat,
-              lon: st.place.lon,
-              model: `${st.modelUk} · ${st.place.nameUk}`
+            this.recordFeedResult("gov:alerts.in.ua_sitrep", "alerts.in.ua / ПС ЗСУ (Реальні повітряні цілі)", {
+              ok: true,
+              httpStatus: sitrepRes.status,
+              recordsCount: this.cachedSitrepActiveThreats.length + this.cachedSitrepAirForceMessages.length,
+              now
+            });
+          } else {
+            this.recordFeedResult("gov:alerts.in.ua_sitrep", "alerts.in.ua / ПС ЗСУ (Реальні повітряні цілі)", {
+              ok: false,
+              httpStatus: sitrepRes.status,
+              recordsCount: 0,
+              error: `HTTP ${sitrepRes.status}`,
+              now
             });
           }
-
-          this.recordFeedResult("gov:alerts.in.ua_sitrep", "alerts.in.ua / ПС ЗСУ (Реальні повітряні цілі)", {
-            ok: true,
-            httpStatus: sitrepRes.status,
-            recordsCount: this.cachedSitrepActiveThreats.length + this.cachedSitrepAirForceMessages.length,
-            now
-          });
         } else {
+          const err = sitrepOutcome.status === "rejected" ? sitrepOutcome.reason : null;
           this.recordFeedResult("gov:alerts.in.ua_sitrep", "alerts.in.ua / ПС ЗСУ (Реальні повітряні цілі)", {
             ok: false,
-            httpStatus: sitrepRes.status,
+            httpStatus: null,
             recordsCount: 0,
-            error: `HTTP ${sitrepRes.status}`,
+            error: err instanceof Error ? err.message : "Помилка мережі",
             now
           });
         }
@@ -880,11 +982,8 @@ export class PublicOsintFeedSource {
     let alarmApiErr: string | null = null;
     let liveAlarmWaveNodes: DistrictWaveNode[] = [];
     try {
-      const res = await fetch(UKRAINE_ALARM_V3_URL, {
-        headers: { "User-Agent": "EyeRadar/2.0 (Civil Airspace Awareness; Non-Telegram)" },
-        signal: AbortSignal.timeout(4500)
-      });
-      if (res.ok) {
+      const res = alarmOutcome.status === "fulfilled" ? alarmOutcome.value : null;
+      if (res && res.ok) {
         const regions = (await res.json()) as UkraineAlarmRegionEntry[];
         if (Array.isArray(regions)) {
           alarmApiOk = true;
@@ -1112,10 +1211,10 @@ export class PublicOsintFeedSource {
           });
         }
       } else {
-        alarmApiErr = `HTTP ${res.status}`;
+        alarmApiErr = res ? `HTTP ${res.status}` : "Помилка мережі";
         this.recordFeedResult("gov:ukrainealarm_v3", "UkraineAlarm v3 (ДСНС / ОВА)", {
           ok: false,
-          httpStatus: res.status,
+          httpStatus: res ? res.status : null,
           recordsCount: 0,
           error: alarmApiErr,
           now
@@ -1456,6 +1555,10 @@ export class PublicOsintFeedSource {
       }
       if (st.isManeuvering) {
         headingEvidenceTokens.push("maneuvering_uav");
+      }
+      const existingBest = bestByKey.get(objId);
+      if (existingBest && (existingBest.published_at ?? existingBest.observed_at ?? 0) > st.publishedAt) {
+        continue;
       }
       const baseConfidence = st.isSubregionFallback ? 0.78 : (trailHistory && trailHistory.length >= 2 ? 0.92 : 0.88);
       bestByKey.set(
@@ -1802,9 +1905,9 @@ export class PublicOsintFeedSource {
             const r = await fetch(feed.url, {
               headers: {
                 "User-Agent": "Mozilla/5.0 (compatible; EyeRadarRSS/2.0; +https://eye-radar.vercel.app)",
-                "Accept": "application/rss+xml, application/xml, text/xml;q=0.9, */*;q=0.8"
+                "Accept": "application/rss+xml, application/atom+xml, application/xml, text/xml;q=0.9, */*;q=0.8"
               },
-              signal: AbortSignal.timeout(8000)
+              signal: AbortSignal.timeout(4500)
             });
           if (!r.ok) {
             this.recordFeedResult(feed.id, feed.label, {
@@ -1816,18 +1919,29 @@ export class PublicOsintFeedSource {
             });
             return;
           }
-          const xml = await r.text();
-          const itemMatches = [...xml.matchAll(/<item>([\s\S]*?)<\/item>/gi)].slice(0, 18);
+          const xml = await readResponseTextCapped(r, 131_072);
+          const itemMatches = [...xml.matchAll(/<(?:item|entry)(?:\s[^>]*)?>([\s\S]*?)<\/(?:item|entry)>/gi)].slice(0, 18);
           let matchedFeedRecords = 0;
 
           for (const m of itemMatches) {
             const block = m[1];
-            const rawTitle = block.match(/<title>([\s\S]*?)<\/title>/i)?.[1] || "";
-            const rawDesc = block.match(/<description>([\s\S]*?)<\/description>/i)?.[1] || "";
-            const rawPubDate = block.match(/<pubDate>([\s\S]*?)<\/pubDate>/i)?.[1] || "";
+            const rawTitle = block.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1] || "";
+            const rawDesc =
+              block.match(/<description[^>]*>([\s\S]*?)<\/description>/i)?.[1] ||
+              block.match(/<summary[^>]*>([\s\S]*?)<\/summary>/i)?.[1] ||
+              block.match(/<content[^>]*>([\s\S]*?)<\/content>/i)?.[1] ||
+              "";
+            const rawPubDate =
+              block.match(/<pubDate[^>]*>([\s\S]*?)<\/pubDate>/i)?.[1] ||
+              block.match(/<published[^>]*>([\s\S]*?)<\/published>/i)?.[1] ||
+              block.match(/<updated[^>]*>([\s\S]*?)<\/updated>/i)?.[1] ||
+              block.match(/<dc:date[^>]*>([\s\S]*?)<\/dc:date>/i)?.[1] ||
+              "";
             const rawGuid =
               block.match(/<guid[^>]*>([\s\S]*?)<\/guid>/i)?.[1] ||
-              block.match(/<link>([\s\S]*?)<\/link>/i)?.[1] ||
+              block.match(/<id[^>]*>([\s\S]*?)<\/id>/i)?.[1] ||
+              block.match(/<link[^>]*>([\s\S]*?)<\/link>/i)?.[1] ||
+              block.match(/<link[^>]+href=["']([^"']+)["']/i)?.[1] ||
               rawTitle;
 
             const title = decodeXmlEntities(rawTitle);

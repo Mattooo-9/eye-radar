@@ -266,4 +266,53 @@ describe("Unified Tactical SVG Pictograms & Regional Alert Classification", () =
     expect(uman?.isCircling).toBe(true);
     expect(uman?.heading).toBeUndefined();
   });
+
+  it("handles concatenated multi-oblast §6 lines, plural cities, Black Sea coastal fallback, freshness & NE border guard", () => {
+    const now = new Date("2026-12-15T15:04:00+02:00").getTime();
+    const md = [
+      "## 4. THREAT ACTIVITY",
+      "- **15:03 — attack drones (1 tracked)** over Zaporizhzhia (Запоріжжя) — 🏍 Реактивний БпЛА над Запоріжжям",
+      "- **14:43 — attack drones (1 tracked)** over Zaporizhzhia (Запоріжжя) — 🏍 Реактивні БпЛА на Запоріжжя з півдня",
+      "- **14:50 — attack drones (1 tracked)** over Chorne more (Чорне море) — 🛵 Одещина: ударний БпЛА курсом на Сергіївку з акваторії Чорного моря",
+      "## 6. LAST THREAT MESSAGES",
+      "- **15:02** — Повітряні сили ЗСУ: Миколаївщина: ще реактивні БпЛА на південь області з акваторії Чорного моря",
+      "- **15:01** — Повітряні сили ЗСУ: Сумщина: реактивні БпЛА на Конотоп, Тростянець",
+      "- **14:57** — Повітряні сили ЗСУ: Реактивний та ударний БпЛА на Суми з півночі Сумщина: реактивний БпЛА курсом на Лебедин",
+      "- **14:52** — Повітряні сили ЗСУ: Чернігівщина: реактивні БпЛА курсом на Ніжин, Ічню, Парафіївку"
+    ].join("\n");
+
+    const parsed = parseAlertsInUaSitrep(md, now);
+
+    // 1. Fresh 15:03 §4 row beats older 14:43 row at the same city
+    const zp = parsed.activeThreats.find((t) => t.place.nameUk === "Запоріжжя");
+    expect(zp).toBeDefined();
+    expect(zp?.rawText).toContain("15:03");
+
+    // 2. Black Sea §4 anchors onto coastal Serhiivka (never generic Chorne More)
+    const serhiivka = parsed.activeThreats.find((t) => t.place.nameUk === "Сергіївка");
+    expect(serhiivka).toBeDefined();
+    expect(serhiivka?.heading).toBe(0);
+
+    // 3. Concatenated multi-oblast §6 + plural cities + coastal subregion fallback all emit cleanly
+    const sec6Cities = new Set(parsed.airForceMessages.map((m) => m.place.nameUk));
+    expect(sec6Cities.has("Конотоп")).toBe(true);
+    expect(sec6Cities.has("Тростянець")).toBe(true);
+    expect(sec6Cities.has("Суми")).toBe(true);
+    expect(sec6Cities.has("Лебедин")).toBe(true);
+    expect(sec6Cities.has("Ніжин")).toBe(true);
+    expect(sec6Cities.has("Ічня")).toBe(true);
+    expect(sec6Cities.has("Парафіївка")).toBe(true);
+    const coastalFallback = parsed.airForceMessages.find((m) => m.isSubregionFallback && m.place.oblast === "Mykolaiv");
+    expect(coastalFallback).toBeDefined();
+    expect(coastalFallback?.heading).toBe(0);
+
+    // 4. Anti-reversal NE border guard blocks west->east Chernihiv->Konotop false 76° link
+    const t0 = now - 30 * 60_000;
+    const antiRev = correlateCorridorSequence([
+      { id: "jet_nizhyn", publishedAt: t0, lat: 51.038, lon: 31.887, trackType: "uav", isJet: true },
+      { id: "jet_konotop", publishedAt: t0 + 18 * 60_000, lat: 51.239, lon: 33.208, trackType: "uav", isJet: true }
+    ]);
+    expect(antiRev.supersededIds.size).toBe(0);
+    expect(antiRev.derivedHeadingById.get("jet_konotop")).toBeUndefined();
+  });
 });
