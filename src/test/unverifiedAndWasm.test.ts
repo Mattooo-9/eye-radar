@@ -150,7 +150,7 @@ describe("Compiled rustc wasm32 geo/IMM engine & unverified OSINT signals", () =
     expect(ids.has("web:Факти ICTV")).toBe(true);
     expect(ids.has("web:МОСТ (Херсон)")).toBe(true);
     expect(ids.has("web:Kolo.news (Полтава)")).toBe(true);
-    expect(ids.has("web:Є (Хмельницький)")).toBe(true);
+    expect(ids.has("web:Всім (Хмельницький)")).toBe(true);
     expect(ids.has("web:ZPRZ.CITY (Запоріжжя)")).toBe(true);
     expect(ids.has("web:Вежа (Вінниця)")).toBe(true);
     expect(ids.has("web:Гречка (Кропивницький)")).toBe(true);

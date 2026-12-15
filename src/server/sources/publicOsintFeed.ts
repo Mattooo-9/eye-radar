@@ -231,9 +231,9 @@ const OFFICIAL_WEB_RSS_FEEDS: NonTelegramWebFeed[] = [
     url: "https://kolo.news/rss"
   },
   {
-    id: "web:Є (Хмельницький)",
-    label: "Є (Хмельницький регіон)",
-    url: "https://ye.ua/rss"
+    id: "web:Всім (Хмельницький)",
+    label: "Всім (Хмельницький регіон)",
+    url: "https://vsim.ua/rss"
   },
   {
     id: "web:ZPRZ.CITY (Запоріжжя)",
