@@ -273,7 +273,7 @@ export const useWsRadar = (
       const wsHealthyAndFresh =
         socketRef.current?.readyState === WebSocket.OPEN &&
         nowPoll - lastTrackSyncAtRef.current < 10_000;
-      const dueForPeriodicReconcile = nowPoll - lastHttpReconcileAtRef.current >= (failoverActiveRef.current ? 3_500 : 18_000);
+      const dueForPeriodicReconcile = nowPoll - lastHttpReconcileAtRef.current >= (failoverActiveRef.current ? 3_500 : 45_000);
       const shouldFetchTargets = forceTargets || !wsHealthyAndFresh || dueForPeriodicReconcile;
       let syncedTargets = false;
 

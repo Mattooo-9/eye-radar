@@ -15,7 +15,7 @@ export default async function handler(req: any, res: any) {
     const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(50, Math.round(rawLimit)) : 25;
     const render = await tryRenderJson(`/api/osint/feed?limit=${limit}`, 2_200);
     if (render.ok && Array.isArray(render.data?.items)) {
-      return sendJson(res, 200, render.data, "no-store");
+      return sendJson(res, 200, render.data, "public, s-maxage=8, stale-while-revalidate=20");
     }
     try {
       const payload = await computeFailoverOsintFeed(limit, Date.now());
@@ -28,7 +28,7 @@ export default async function handler(req: any, res: any) {
   if (route === "impacts") {
     const render = await tryRenderJson("/api/impacts", 2_200);
     if (render.ok && Array.isArray(render.data?.events)) {
-      return sendJson(res, 200, render.data, "no-store");
+      return sendJson(res, 200, render.data, "public, s-maxage=12, stale-while-revalidate=30");
     }
     const payload = await computeFailoverImpacts(Date.now());
     return sendJson(res, 200, payload, "public, s-maxage=12, stale-while-revalidate=30");
@@ -37,7 +37,7 @@ export default async function handler(req: any, res: any) {
   if (route === "uncertainty-events") {
     const render = await tryRenderJson("/api/uncertainty-events", 2_000);
     if (render.ok && Array.isArray(render.data?.events)) {
-      return sendJson(res, 200, render.data, "no-store");
+      return sendJson(res, 200, render.data, "public, s-maxage=12, stale-while-revalidate=30");
     }
     return sendJson(res, 200, { events: [], failoverActive: true }, "public, s-maxage=10, stale-while-revalidate=30");
   }
@@ -45,7 +45,7 @@ export default async function handler(req: any, res: any) {
   if (route === "config") {
     const render = await tryRenderJson("/api/config", 1_800);
     if (render.ok && typeof render.data?.wsUrl === "string") {
-      return sendJson(res, 200, render.data, "no-store");
+      return sendJson(res, 200, render.data, "public, s-maxage=30, stale-while-revalidate=120");
     }
     return sendJson(
       res,
@@ -95,7 +95,7 @@ export default async function handler(req: any, res: any) {
     if (!id) return sendJson(res, 400, { ok: false, error: "Missing track id" }, "no-store");
     const render = await tryRenderJson(`/api/tracks/${encodeURIComponent(id)}/diagnostic`, 1_800);
     if (render.ok && render.data) {
-      return sendJson(res, 200, render.data, "no-store");
+      return sendJson(res, 200, render.data, "public, s-maxage=4, stale-while-revalidate=12");
     }
     const diag = await computeFailoverTrackDiagnostic(id, Date.now());
     if (!diag) return sendJson(res, 404, { ok: false, error: "Track not found" }, "no-store");
