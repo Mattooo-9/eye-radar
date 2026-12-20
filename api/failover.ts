@@ -15,11 +15,11 @@ export default async function handler(req: any, res: any) {
     const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(50, Math.round(rawLimit)) : 25;
     const render = await tryRenderJson(`/api/osint/feed?limit=${limit}`, 2_200);
     if (render.ok && Array.isArray(render.data?.items)) {
-      return sendJson(res, 200, render.data, "public, s-maxage=8, stale-while-revalidate=20");
+      return sendJson(res, 200, render.data, "public, s-maxage=3, stale-while-revalidate=10");
     }
     try {
       const payload = await computeFailoverOsintFeed(limit, Date.now());
-      return sendJson(res, 200, payload, "public, s-maxage=8, stale-while-revalidate=20");
+      return sendJson(res, 200, payload, "public, s-maxage=3, stale-while-revalidate=10");
     } catch {
       return sendJson(res, 200, { count: 0, failoverActive: true, channels: [], items: [] }, "no-store");
     }
@@ -28,10 +28,10 @@ export default async function handler(req: any, res: any) {
   if (route === "impacts") {
     const render = await tryRenderJson("/api/impacts", 2_200);
     if (render.ok && Array.isArray(render.data?.events)) {
-      return sendJson(res, 200, render.data, "public, s-maxage=12, stale-while-revalidate=30");
+      return sendJson(res, 200, render.data, "public, s-maxage=5, stale-while-revalidate=15");
     }
     const payload = await computeFailoverImpacts(Date.now());
-    return sendJson(res, 200, payload, "public, s-maxage=12, stale-while-revalidate=30");
+    return sendJson(res, 200, payload, "public, s-maxage=5, stale-while-revalidate=15");
   }
 
   if (route === "uncertainty-events") {
@@ -95,11 +95,11 @@ export default async function handler(req: any, res: any) {
     if (!id) return sendJson(res, 400, { ok: false, error: "Missing track id" }, "no-store");
     const render = await tryRenderJson(`/api/tracks/${encodeURIComponent(id)}/diagnostic`, 1_800);
     if (render.ok && render.data) {
-      return sendJson(res, 200, render.data, "public, s-maxage=4, stale-while-revalidate=12");
+      return sendJson(res, 200, render.data, "public, s-maxage=2, stale-while-revalidate=6");
     }
     const diag = await computeFailoverTrackDiagnostic(id, Date.now());
     if (!diag) return sendJson(res, 404, { ok: false, error: "Track not found" }, "no-store");
-    return sendJson(res, 200, diag, "public, s-maxage=4, stale-while-revalidate=15");
+    return sendJson(res, 200, diag, "public, s-maxage=2, stale-while-revalidate=6");
   }
 
   return sendJson(res, 404, { ok: false, error: "Unknown failover route" }, "no-store");

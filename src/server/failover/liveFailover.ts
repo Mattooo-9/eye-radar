@@ -102,7 +102,7 @@ const targetsCache: { ts: number; payload: any } = { ts: 0, payload: null };
 const rssCache: { ts: number; items: FailoverRssItem[]; okSources: string[] } = { ts: 0, items: [], okSources: [] };
 const windCache: { ts: number; wind: { speedKmh: number; directionDeg: number } | null } = { ts: 0, wind: null };
 
-async function fetchSitrepCached(maxAgeMs = 3_000): Promise<string> {
+async function fetchSitrepCached(maxAgeMs = 2_000): Promise<string> {
   const now = Date.now();
   if (sitrepCache.md && now - sitrepCache.ts < maxAgeMs) {
     return sitrepCache.md;
@@ -228,7 +228,7 @@ async function fetchRssCorroborationCached(
 }
 
 export async function computeFailoverAlerts(now = Date.now(), renderSuspended = false): Promise<any> {
-  if (alertsCache.payload && now - alertsCache.ts < 5_000) {
+  if (alertsCache.payload && now - alertsCache.ts < 2_500) {
     return alertsCache.payload;
   }
 
@@ -577,12 +577,12 @@ async function fetchAdsbMilUkraine(now: number): Promise<{ tracks: any[]; okSour
 }
 
 export async function computeFailoverTargets(now = Date.now(), renderSuspended = false): Promise<any> {
-  if (targetsCache.payload && now - targetsCache.ts < 3_000) {
+  if (targetsCache.payload && now - targetsCache.ts < 1_500) {
     return targetsCache.payload;
   }
 
   const [sitrepOutcome, adsbOutcome, alertsOutcome, rssOutcome, windOutcome] = await Promise.allSettled([
-    fetchSitrepCached(3_000),
+    fetchSitrepCached(2_000),
     fetchAdsbMilUkraine(now),
     computeFailoverAlerts(now, renderSuspended),
     fetchRssCorroborationCached(now),

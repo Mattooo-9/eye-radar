@@ -542,6 +542,20 @@ const buildCanonicalSyncState = (dbOk: boolean) => {
   };
 };
 
+const pruneRateLimitMap = (map: Map<string, number[]>, windowMs: number, now: number, maxSize = 2000): void => {
+  if (map.size <= maxSize) return;
+  for (const [k, list] of map.entries()) {
+    const alive = list.filter((ts) => now - ts < windowMs);
+    if (alive.length === 0) map.delete(k);
+    else map.set(k, alive);
+  }
+  while (map.size > maxSize) {
+    const oldestKey = map.keys().next().value;
+    if (oldestKey === undefined) break;
+    map.delete(oldestKey);
+  }
+};
+
 const checkReportRateLimit = (ip: string, now = Date.now()): boolean => {
   const key = ip || "unknown";
   const recent = (reportRateLimits.get(key) ?? []).filter((ts) => now - ts < REPORT_RATE_LIMIT_WINDOW_MS);
@@ -551,9 +565,7 @@ const checkReportRateLimit = (ip: string, now = Date.now()): boolean => {
   }
   recent.push(now);
   reportRateLimits.set(key, recent);
-  if (reportRateLimits.size > 2000) {
-    reportRateLimits.clear();
-  }
+  pruneRateLimitMap(reportRateLimits, REPORT_RATE_LIMIT_WINDOW_MS, now);
   return true;
 };
 
@@ -566,9 +578,7 @@ const checkStarsRateLimit = (ip: string, now = Date.now()): boolean => {
   }
   recent.push(now);
   starsRateLimits.set(key, recent);
-  if (starsRateLimits.size > 2000) {
-    starsRateLimits.clear();
-  }
+  pruneRateLimitMap(starsRateLimits, STARS_RATE_LIMIT_WINDOW_MS, now);
   return true;
 };
 
@@ -581,9 +591,7 @@ const checkLocationRateLimit = (ip: string, now = Date.now()): boolean => {
   }
   recent.push(now);
   locationRateLimits.set(key, recent);
-  if (locationRateLimits.size > 2000) {
-    locationRateLimits.clear();
-  }
+  pruneRateLimitMap(locationRateLimits, LOCATION_RATE_LIMIT_WINDOW_MS, now);
   return true;
 };
 

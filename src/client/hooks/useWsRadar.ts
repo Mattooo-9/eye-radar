@@ -273,7 +273,7 @@ export const useWsRadar = (
       const wsHealthyAndFresh =
         socketRef.current?.readyState === WebSocket.OPEN &&
         nowPoll - lastTrackSyncAtRef.current < 10_000;
-      const dueForPeriodicReconcile = nowPoll - lastHttpReconcileAtRef.current >= (failoverActiveRef.current ? 3_500 : 45_000);
+      const dueForPeriodicReconcile = nowPoll - lastHttpReconcileAtRef.current >= (failoverActiveRef.current ? 2_000 : 15_000);
       const shouldFetchTargets = forceTargets || !wsHealthyAndFresh || dueForPeriodicReconcile;
       let syncedTargets = false;
 
@@ -674,7 +674,7 @@ export const useWsRadar = (
           }, 2_500);
         }
       });
-    }, 3_500);
+    }, 2_000);
 
     // Periodic telemetry reporting to server (skip while backgrounded to save mobile battery/data)
     const telemetryInterval = setInterval(() => {

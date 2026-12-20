@@ -6,8 +6,8 @@ on:
   pull_request:
     branches: [main]
   schedule:
-    # Keep Render worker warm without exhausting 5 GB Hobby bandwidth (11m stays below 15m spin-down, cuts calls >55%)
-    - cron: "*/11 * * * *"
+    # Keep Render worker warm 24/7 at maximum reliable GitHub Actions cron cadence (5 min)
+    - cron: "*/5 * * * *"
   workflow_dispatch:
 
 concurrency:

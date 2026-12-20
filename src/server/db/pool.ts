@@ -71,8 +71,8 @@ export function getPool(): pg.Pool | null {
     pool = new Pool({
       connectionString,
       ssl: isLocal ? false : { rejectUnauthorized: false },
-      max: Number(process.env.PG_MAX_CONNECTIONS || 10),
-      idleTimeoutMillis: 30_000,
+      max: Number(process.env.PG_MAX_CONNECTIONS || 20),
+      idleTimeoutMillis: 20_000,
       connectionTimeoutMillis: 8_000,
       statement_timeout: 8_000,
       query_timeout: 10_000,

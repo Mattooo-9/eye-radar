@@ -16,6 +16,8 @@ CREATE TABLE IF NOT EXISTS user_preferences (
   updated_at BIGINT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_user_pref_enabled ON user_preferences (enabled);
+CREATE INDEX IF NOT EXISTS idx_user_pref_geo ON user_preferences (lat, lon) WHERE enabled = true;
+CREATE INDEX IF NOT EXISTS idx_user_pref_updated ON user_preferences (updated_at DESC);
 
 -- 2. Unified Bot message lifecycle & auto-deletion queue (Composite Key Dedup)
 CREATE TABLE IF NOT EXISTS bot_message_deletion_queue (
@@ -40,6 +42,7 @@ ALTER TABLE bot_message_deletion_queue ADD COLUMN IF NOT EXISTS dedup_key VARCHA
 ALTER TABLE bot_message_deletion_queue ADD COLUMN IF NOT EXISTS hold_until_clear BOOLEAN DEFAULT false;
 CREATE INDEX IF NOT EXISTS idx_bmdq_delete_at ON bot_message_deletion_queue (delete_at) WHERE status = 'pending';
 CREATE INDEX IF NOT EXISTS idx_bmdq_chat_dedup ON bot_message_deletion_queue (chat_id, dedup_key) WHERE status = 'pending';
+CREATE INDEX IF NOT EXISTS idx_bmdq_hold_active ON bot_message_deletion_queue (chat_id, hold_until_clear) WHERE status = 'pending' AND hold_until_clear = true;
 
 -- 3. Atomic track checkpoints for zero-loss restarts
 CREATE TABLE IF NOT EXISTS radar_checkpoints (
@@ -63,6 +66,7 @@ CREATE TABLE IF NOT EXISTS radar_events (
 );
 CREATE INDEX IF NOT EXISTS idx_radar_events_seq ON radar_events (sequence_id ASC);
 CREATE INDEX IF NOT EXISTS idx_radar_events_track ON radar_events (track_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_radar_events_created ON radar_events (created_at DESC);
 
 -- 5. Worker Watchdog & Health Monitoring
 CREATE TABLE IF NOT EXISTS worker_watchdog (
@@ -99,6 +103,7 @@ CREATE TABLE IF NOT EXISTS osint_bulletins (
   created_at BIGINT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_osint_bulletins_pub ON osint_bulletins (published_at DESC);
+CREATE INDEX IF NOT EXISTS idx_osint_bulletins_geo ON osint_bulletins (lat, lon, published_at DESC) WHERE lat IS NOT NULL AND lon IS NOT NULL;
 
 -- 8. Empirical Track History Snapshots (Powers real historical timeline replay, 2h retention)
 CREATE TABLE IF NOT EXISTS track_history_snapshots (
@@ -129,6 +134,7 @@ CREATE TABLE IF NOT EXISTS diagnostic_logs (
   created_at BIGINT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_diagnostic_logs_created ON diagnostic_logs (created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_diagnostic_logs_level ON diagnostic_logs (level, created_at DESC);
 
 -- 11. Voluntary Developer Support Transactions (Telegram Stars XTR — strict charge idempotency)
 CREATE TABLE IF NOT EXISTS star_donations (
