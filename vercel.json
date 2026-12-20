@@ -11,10 +11,6 @@
   ],
   "rewrites": [
     {
-      "source": "/api/targets",
-      "destination": "https://eye-radar.onrender.com/api/targets"
-    },
-    {
       "source": "/api/tracks",
       "destination": "https://eye-radar.onrender.com/api/tracks"
     },
@@ -23,28 +19,16 @@
       "destination": "https://eye-radar.onrender.com/api/tracks/:match*"
     },
     {
-      "source": "/api/uncertainty-events",
-      "destination": "https://eye-radar.onrender.com/api/uncertainty-events"
-    },
-    {
       "source": "/api/diagnostics/:match*",
       "destination": "https://eye-radar.onrender.com/api/diagnostics/:match*"
-    },
-    {
-      "source": "/api/config",
-      "destination": "https://eye-radar.onrender.com/api/config"
-    },
-    {
-      "source": "/api/alerts",
-      "destination": "https://eye-radar.onrender.com/api/alerts"
     },
     {
       "source": "/api/alerts/:match*",
       "destination": "https://eye-radar.onrender.com/api/alerts/:match*"
     },
     {
-      "source": "/api/osint/:match*",
-      "destination": "https://eye-radar.onrender.com/api/osint/:match*"
+      "source": "/api/osint/((?!feed$).+)",
+      "destination": "https://eye-radar.onrender.com/api/osint/$1"
     },
     {
       "source": "/api/ingest/:match*",
@@ -53,10 +37,6 @@
     {
       "source": "/api/report",
       "destination": "https://eye-radar.onrender.com/api/report"
-    },
-    {
-      "source": "/api/impacts",
-      "destination": "https://eye-radar.onrender.com/api/impacts"
     },
     {
       "source": "/api/payments/:match*",
@@ -120,7 +100,7 @@
     },
     {
       "source": "/health",
-      "destination": "https://eye-radar.onrender.com/health"
+      "destination": "/api/health"
     },
     {
       "source": "/avatar.jpg",

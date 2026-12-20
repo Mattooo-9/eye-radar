@@ -65,7 +65,7 @@ export const useWsRadar = (
         const raw = localStorage.getItem("eye-radar-tracks-v2");
         if (raw) {
           const parsed = JSON.parse(raw) as { ts?: number; tracks?: TrackPacket[] };
-          if (parsed?.ts && Date.now() - parsed.ts < 90_000 && Array.isArray(parsed.tracks) && parsed.tracks.length > 0) {
+          if (parsed?.ts && Date.now() - parsed.ts < 180_000 && Array.isArray(parsed.tracks) && parsed.tracks.length > 0) {
             const cleanTracks = filterTruthfulDisplayPackets(parsed.tracks);
             trackStore.replaceSnapshot(cleanTracks);
             return cleanTracks;
@@ -80,11 +80,14 @@ export const useWsRadar = (
   const [connectionState, setConnectionState] = useState<"idle" | "connecting" | "open" | "closed">(
     "idle"
   );
+  const [dataMode, setDataMode] = useState<"ws" | "failover" | "syncing">("syncing");
+  const [lastSyncAt, setLastSyncAt] = useState<number>(0);
   const [mapStyleUrl, setMapStyleUrl] = useState(OPENFREEMAP_DARK_STYLE_URL);
   const [pmtilesUrl, setPmtilesUrl] = useState<string>(
     () => (import.meta as any).env?.VITE_PMTILES_URL || ""
   );
   const socketRef = useRef<WebSocket | null>(null);
+  const failoverActiveRef = useRef<boolean>(false);
   const reconnectTimerRef = useRef<number | null>(null);
   const reconnectDelayRef = useRef<number>(1500);
   const pollTimerRef = useRef<number | null>(null);
@@ -246,13 +249,16 @@ export const useWsRadar = (
 
     const fetchEndpointWithCloudFallback = async (path: string): Promise<Response | null> => {
       try {
-        const res = await fetchWithTimeout(path, 12_000);
+        const res = await fetchWithTimeout(path, 6_000);
         if (res.ok) return res;
       } catch {}
-      try {
-        const res2 = await fetchWithTimeout(`${CLOUD_API_BASE}${path}`, 12_000);
-        if (res2.ok) return res2;
-      } catch {}
+      // Only hit direct Render origin if the Vercel failover route itself failed (network/5xx)
+      if (!failoverActiveRef.current) {
+        try {
+          const res2 = await fetchWithTimeout(`${CLOUD_API_BASE}${path}`, 4_500);
+          if (res2.ok) return res2;
+        } catch {}
+      }
       return null;
     };
 
@@ -262,7 +268,7 @@ export const useWsRadar = (
       const wsHealthyAndFresh =
         socketRef.current?.readyState === WebSocket.OPEN &&
         nowPoll - lastTrackSyncAtRef.current < 10_000;
-      const dueForPeriodicReconcile = nowPoll - lastHttpReconcileAtRef.current >= 18_000;
+      const dueForPeriodicReconcile = nowPoll - lastHttpReconcileAtRef.current >= (failoverActiveRef.current ? 5_000 : 18_000);
       const shouldFetchTargets = forceTargets || !wsHealthyAndFresh || dueForPeriodicReconcile;
       let syncedTargets = false;
 
@@ -277,9 +283,20 @@ export const useWsRadar = (
 
       if (targetsOutcome.status === "fulfilled" && targetsOutcome.value) {
         try {
-          const data = (await targetsOutcome.value.json()) as TargetApiResponse;
+          const data = (await targetsOutcome.value.json()) as TargetApiResponse & { failoverActive?: boolean };
           if (Array.isArray(data.tracks)) {
             syncedTargets = true;
+            const isFailoverPayload = Boolean(data.failoverActive);
+            failoverActiveRef.current = isFailoverPayload;
+            const syncNow = Date.now();
+            setLastSyncAt(syncNow);
+            if (isFailoverPayload) {
+              setDataMode("failover");
+            } else if (socketRef.current?.readyState === WebSocket.OPEN) {
+              setDataMode("ws");
+            } else {
+              setDataMode("failover");
+            }
             const converted: TrackPacket[] = data.tracks.map((t) => {
               const isTextual =
                 t.dataCategory === "osint_message" ||
@@ -369,11 +386,21 @@ export const useWsRadar = (
       if (!configSynced) {
         configSynced = true;
         void fetchWithTimeout("/api/config", 4000)
-          .then((response) => (response.ok ? (response.json() as Promise<ConfigResponse>) : null))
+          .then((response) => (response.ok ? (response.json() as Promise<ConfigResponse & { failoverActive?: boolean }>) : null))
           .then((config) => {
             if (unmounted || !config) return;
             if (config.mapStyleUrl) setMapStyleUrl(config.mapStyleUrl);
             if (config.pmtilesUrl) setPmtilesUrl(config.pmtilesUrl);
+            if (config.failoverActive || !config.wsUrl) {
+              failoverActiveRef.current = true;
+              setDataMode("failover");
+              reconnectDelayRef.current = 45_000;
+              try {
+                socketRef.current?.close();
+              } catch {}
+              return;
+            }
+            failoverActiveRef.current = false;
             const resolved = determineWsUrl(config.wsUrl);
             if (resolved !== activeWsUrl) {
               activeWsUrl = resolved;
@@ -386,6 +413,15 @@ export const useWsRadar = (
           .catch(() => {});
       }
 
+      if (failoverActiveRef.current && !overrideUrl) {
+        if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
+        reconnectTimerRef.current = window.setTimeout(() => {
+          configSynced = false;
+          void connect();
+        }, 60_000);
+        return;
+      }
+
       try {
         const socket = new WebSocket(wsUrl);
         socket.binaryType = "arraybuffer";
@@ -393,9 +429,12 @@ export const useWsRadar = (
 
         socket.onopen = () => {
           if (unmounted) return;
+          failoverActiveRef.current = false;
           reconnectDelayRef.current = 1500;
           lastWsFrameAtRef.current = Date.now();
           setConnectionState("open");
+          setDataMode("ws");
+          setLastSyncAt(Date.now());
           fallbackTracksMap.current.clear();
           try {
             workerRef.current?.postMessage({ type: "RESET" });
@@ -411,9 +450,13 @@ export const useWsRadar = (
             clearTimeout(reconnectTimerRef.current);
             reconnectTimerRef.current = null;
           }
-          // True exponential backoff: 1.5s -> 3s -> 6s -> 12s -> capped at 15s
-          const delay = reconnectDelayRef.current;
-          reconnectDelayRef.current = Math.min(delay * 2, 15_000);
+          // True exponential backoff: 1.5s -> 3s -> 6s -> 12s -> capped at 15s (or 60s in active HTTP failover mode)
+          const capMs = failoverActiveRef.current ? 60_000 : 15_000;
+          const delay = failoverActiveRef.current ? 60_000 : reconnectDelayRef.current;
+          reconnectDelayRef.current = Math.min(delay * 2, capMs);
+          if (failoverActiveRef.current) {
+            configSynced = false;
+          }
           reconnectTimerRef.current = window.setTimeout(connect, delay);
         };
 
@@ -682,9 +725,11 @@ export const useWsRadar = (
       impacts,
       uncertaintyEvents,
       connectionState,
+      dataMode,
+      lastSyncAt,
       mapStyleUrl,
       pmtilesUrl
     }),
-    [connectionState, impacts, mapStyleUrl, packets, pmtilesUrl, uncertaintyEvents]
+    [connectionState, dataMode, impacts, lastSyncAt, mapStyleUrl, packets, pmtilesUrl, uncertaintyEvents]
   );
 };

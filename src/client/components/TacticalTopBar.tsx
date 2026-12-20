@@ -11,6 +11,8 @@ interface TacticalTopBarProps {
   alertsUpdatedAt?: number | null;
   uncertaintyCount?: number;
   connectionState?: "idle" | "connecting" | "open" | "closed";
+  dataMode?: "ws" | "failover" | "syncing";
+  lastSyncAt?: number;
   onOpenMenu: () => void;
   onOpenReport: () => void;
   onOpenAlerts: () => void;
@@ -35,12 +37,15 @@ export const TacticalTopBar: React.FC<TacticalTopBarProps> = ({
   alertsUpdatedAt = null,
   uncertaintyCount: _uncertaintyCount = 0,
   connectionState = "open",
+  dataMode = "ws",
+  lastSyncAt = 0,
   onOpenMenu,
   onOpenReport,
   onOpenAlerts,
   onOpenSupport
 }) => {
   const isLiveWs = connectionState === "open";
+  const isFailoverLive = !isLiveWs && dataMode === "failover" && lastSyncAt > 0 && Date.now() - lastSyncAt < 35_000;
   const timeLabel = formatShortTime(alertsUpdatedAt);
 
   return (
@@ -49,9 +54,9 @@ export const TacticalTopBar: React.FC<TacticalTopBarProps> = ({
         <img src="/avatar.jpg" alt="Eye Radar" className="top-bar-avatar" />
         <div className="top-bar-brand">
           <span className="brand-text">EYE RADAR</span>
-          <span className={`live-status-pill ${isLiveWs ? "ws-open" : "ws-sync"}`}>
+          <span className={`live-status-pill ${isLiveWs || isFailoverLive ? "ws-open" : "ws-sync"}`}>
             <span className="live-dot" />
-            <span className="live-text">{isLiveWs ? "ОНЛАЙН" : "ЗВ'ЯЗОК"}</span>
+            <span className="live-text">{isLiveWs ? "ОНЛАЙН" : isFailoverLive ? "РЕЗЕРВ" : "ЗВ'ЯЗОК"}</span>
           </span>
         </div>
       </div>

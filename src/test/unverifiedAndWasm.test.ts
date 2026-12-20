@@ -28,6 +28,7 @@ import {
 } from "../server/bot/telegramBot.js";
 import type { TrackAlertEvaluation } from "../server/core/alertStateMachine.js";
 import type { TrackState, UserAlertPreference } from "../server/domain/types.js";
+import { tryRenderJson } from "../server/failover/liveFailover.js";
 
 describe("Compiled rustc wasm32 geo/IMM engine & unverified OSINT signals", () => {
   it("runs genuine rustc-compiled wasm32 binary with exact geodesy, polygon, IMM Kalman & 60fps flight math", () => {
@@ -267,11 +268,11 @@ describe("Compiled rustc wasm32 geo/IMM engine & unverified OSINT signals", () =
     const osintMsg = formatBotTrackNotification({ track: osintTrack, evalResult: osintEval, pref, now });
     expect(osintMsg).not.toMatch(/невідомо|0 км\/год|не вимірюється/i);
     expect(osintMsg).toContain("Герань-5");
-    expect(osintMsg).toContain("реактивний ударний БПЛА");
     expect(osintMsg).toContain("295°");
     expect(osintMsg).toContain("ПС\\_ЗСУ");
     expect(osintMsg).not.toContain("t.me/");
     expect(osintMsg).not.toContain("@channel_opsec");
+    expect(osintMsg.split("\n").length).toBeLessThanOrEqual(6);
 
     const sensorTrack: TrackState = {
       id: "adsb-1",
@@ -325,5 +326,24 @@ describe("Compiled rustc wasm32 geo/IMM engine & unverified OSINT signals", () =
     expect(regionalMsg).not.toMatch(/невідомо|Координати ракети наразі не підтверджено/i);
     expect(regionalMsg).toContain("РАКЕТНА НЕБЕЗПЕКА");
     expect(regionalMsg).toContain("Герань-5");
+  });
+
+  it("detects Render Service Suspended HTML 503 cleanly so Vercel serverless failover triggers immediately", async () => {
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = (async () =>
+      new Response("<html><body><h1>Service Suspended</h1>This service has been suspended by its owner.</body></html>", {
+        status: 503,
+        headers: { "content-type": "text/html" }
+      })) as any;
+    try {
+      const res = await tryRenderJson("/api/targets", 500);
+      expect(res.ok).toBe(false);
+      if (!res.ok) {
+        expect(res.status).toBe(503);
+        expect(res.suspended).toBe(true);
+      }
+    } finally {
+      globalThis.fetch = origFetch;
+    }
   });
 });

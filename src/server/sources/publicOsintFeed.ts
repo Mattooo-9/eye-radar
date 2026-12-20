@@ -351,14 +351,14 @@ function computeEmpiricalWaveVector(
     const impliedSpeedMs = distM / dtSec;
     if (impliedSpeedMs < 22 || impliedSpeedMs > 250) continue; // 80..900 km/h aerial corridor
 
-    // Relaxed frontline & angle bounds allow genuine curving multi-district UAV waves
+    // Strict frontline & forward-sector bounds prevent unrelated sirens from flipping targets eastward/back into RF
     const prevFrontDistKm = getNearestFrontlinePoint(prev.place.lat, prev.place.lon).distKm;
-    if (prevFrontDistKm > currFrontDistKm + 45) {
+    if (prevFrontDistKm > currFrontDistKm + 25) {
       continue;
     }
 
     const bearing = Math.round(calculateBearing(prev.place.lat, prev.place.lon, current.place.lat, current.place.lon));
-    if (shortestAngleDiffDeg(bearing, inwardHeading) > 115) {
+    if (shortestAngleDiffDeg(bearing, inwardHeading) > 78) {
       continue;
     }
 

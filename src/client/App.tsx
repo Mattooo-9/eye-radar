@@ -151,12 +151,16 @@ export const App = () => {
   } = useTrustedLocation();
   const [isPickingLocation, setIsPickingLocation] = useState(false);
   const [locationSetupOpen, setLocationSetupOpen] = useState(false);
-  const { packets, impacts: receivedImpacts, uncertaintyEvents, connectionState, mapStyleUrl, pmtilesUrl } = useWsRadar(
-    userId,
-    location,
-    trustScore,
-    flags
-  );
+  const {
+    packets,
+    impacts: receivedImpacts,
+    uncertaintyEvents,
+    connectionState,
+    dataMode,
+    lastSyncAt,
+    mapStyleUrl,
+    pmtilesUrl
+  } = useWsRadar(userId, location, trustScore, flags);
 
   // Public UI: never expose interception locations on the map or in event lists.
   const impacts = useMemo(() => receivedImpacts.filter((event) => event.type === "impact"), [receivedImpacts]);
@@ -288,10 +292,10 @@ export const App = () => {
   }, []);
 
   useEffect(() => {
-    if (packets.length > 0 || connectionState === "open") {
-      setLastDataSyncAt(Date.now());
+    if (packets.length > 0 || connectionState === "open" || lastSyncAt > 0) {
+      setLastDataSyncAt(lastSyncAt > 0 ? Math.max(Date.now(), lastSyncAt) : Date.now());
     }
-  }, [packets, connectionState]);
+  }, [packets, connectionState, lastSyncAt]);
 
   useEffect(() => {
     const tgApp = window.Telegram?.WebApp as any;
@@ -353,8 +357,8 @@ export const App = () => {
 
     const fetchAlerts = async () => {
       try {
-        const res = await fetchWithTimeout("/api/alerts", 12_000).catch(() =>
-          fetchWithTimeout(CLOUD_ALERTS_FALLBACK_URL, 12_000)
+        const res = await fetchWithTimeout("/api/alerts", 6_000).catch(() =>
+          fetchWithTimeout(CLOUD_ALERTS_FALLBACK_URL, 5_000)
         );
         if (!res || !res.ok) {
           throw new Error(`HTTP ${res?.status ?? 0}`);
@@ -767,6 +771,8 @@ export const App = () => {
         alertsUpdatedAt={alertState.lastConfirmedAt}
         uncertaintyCount={uncertaintyEvents.length}
         connectionState={connectionState}
+        dataMode={dataMode}
+        lastSyncAt={lastSyncAt}
         onOpenMenu={() => setTacticalMenuOpen(true)}
         onOpenReport={() => setReportOpen(true)}
         onOpenAlerts={() => setAlertsModalOpen(true)}
@@ -776,7 +782,7 @@ export const App = () => {
 
 
       {/* 1b. Weak connection / Offline / Stale telemetry indicator strip */}
-      {(isOffline || connectionState === "closed" || nowTick - lastDataSyncAt > 60_000) && (
+      {(isOffline || (dataMode !== "failover" && connectionState === "closed" && nowTick - lastDataSyncAt > 18_000) || nowTick - lastDataSyncAt > 60_000) && (
         <div className="network-stale-strip" role="status">
           <span className="stale-strip-dot" />
           <span className="stale-strip-text">

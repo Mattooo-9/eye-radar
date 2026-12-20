@@ -1,17 +1,24 @@
-import type { IncomingMessage, ServerResponse } from "node:http";
+import { sendJson, tryRenderJson } from "../src/server/failover/liveFailover.js";
 
-export default function handler(
-  _req: IncomingMessage,
-  res: ServerResponse & { status?: (code: number) => { json: (data: unknown) => void }; json?: (data: unknown) => void }
-) {
-  if (typeof res.status === "function") {
-    res.status(200).json({
-      ok: true,
-      service: "eye-radar-vercel",
-      timestamp: Date.now()
-    });
-  } else {
-    res.writeHead(200, { "Content-Type": "application/json" });
-    res.end(JSON.stringify({ ok: true, service: "eye-radar-vercel", timestamp: Date.now() }));
+export default async function handler(_req: any, res: any) {
+  const render = await tryRenderJson("/health", 2_200);
+  if (render.ok && render.data) {
+    return sendJson(res, 200, { ...render.data, failoverReady: true, renderStatus: "online" }, "no-store");
   }
+  const renderStatus = !render.ok && render.suspended ? "suspended" : "unreachable";
+  const renderHttpStatus = !render.ok ? render.status : 0;
+  return sendJson(
+    res,
+    200,
+    {
+      ok: true,
+      service: "eye-radar-vercel-failover",
+      failoverReady: true,
+      failoverActive: true,
+      renderStatus,
+      renderHttpStatus,
+      timestamp: Date.now()
+    },
+    "no-store"
+  );
 }
