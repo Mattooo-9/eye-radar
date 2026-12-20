@@ -180,7 +180,7 @@ async function sendUkraineVerificationPrompt(chatId: number): Promise<void> {
       chatId,
       "⛔ *ДОСТУП ТИМЧАСОВО ЗАБЛОКОВАНО НА 24 ГОДИНИ*\n\n" +
         "Виявлено спробу входу з тимчасово окупованої або іноземної території. Повторна перевірка можлива через 24 години.",
-      { parse_mode: "Markdown", ttlMs: THIRTY_MINUTES_MS, category: "ephemeral" }
+      { parse_mode: "Markdown", ttlMs: SIX_HOURS_MS, category: "ephemeral" }
     );
     return;
   }
@@ -196,7 +196,7 @@ async function sendUkraineVerificationPrompt(chatId: number): Promise<void> {
       resize_keyboard: true,
       one_time_keyboard: true
     },
-    ttlMs: THIRTY_MINUTES_MS
+    ttlMs: SIX_HOURS_MS
   });
 }
 
@@ -227,7 +227,7 @@ async function sendFullAccessLaunchMessage(chatId: number, token: string, webApp
     },
     category: "main_menu",
     dedupKey: "main_menu",
-    ttlMs: THIRTY_MINUTES_MS,
+    ttlMs: SIX_HOURS_MS,
     forceNewMessage: true
   });
 
@@ -423,7 +423,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
                 chatId,
                 "⛔ *ДОСТУП ТИМЧАСОВО ЗАБЛОКОВАНО НА 24 ГОДИНИ*\n\n" +
                   "Виявлено спробу входу з окупованої або іноземної території.",
-                { parse_mode: "Markdown", ttlMs: THIRTY_MINUTES_MS, category: "ephemeral" }
+                { parse_mode: "Markdown", ttlMs: SIX_HOURS_MS, category: "ephemeral" }
               );
             } else {
               const check = validateTelegramLocationMessage(msg);
@@ -434,7 +434,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
                 }
                 await sendBotMessage(chatId, check.messageUk, {
                   parse_mode: "Markdown",
-                  ttlMs: THIRTY_MINUTES_MS,
+                  ttlMs: SIX_HOURS_MS,
                   category: "ephemeral"
                 });
               } else {
@@ -446,7 +446,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
                   `🔓 Повний доступ до всіх даних EYE RADAR, висот, швидкостей та сповіщень відкрито.`;
                 await sendBotMessage(chatId, locText, {
                   parse_mode: "Markdown",
-                  ttlMs: THIRTY_MINUTES_MS,
+                  ttlMs: SIX_HOURS_MS,
                   category: "ephemeral"
                 });
                 await sendFullAccessLaunchMessage(chatId, token, webAppUrl);
@@ -461,7 +461,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
               await sendBotMessage(
                 chatId,
                 "⛔ Реєстрація текстом заблокована. Для отримання доступу підтвердіть реальну GPS-геопозицію кнопкою нижче.",
-                { parse_mode: "Markdown", ttlMs: THIRTY_MINUTES_MS, category: "ephemeral" }
+                { parse_mode: "Markdown", ttlMs: SIX_HOURS_MS, category: "ephemeral" }
               );
               await sendUkraineVerificationPrompt(chatId);
             } else {
@@ -470,7 +470,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
                 await sendBotMessage(
                   chatId,
                   "Вкажіть назву міста на підконтрольній території України (наприклад: `/setlocation Київ`).",
-                  { parse_mode: "Markdown", ttlMs: THIRTY_MINUTES_MS, category: "ephemeral" }
+                  { parse_mode: "Markdown", ttlMs: SIX_HOURS_MS, category: "ephemeral" }
                 );
               } else {
                 const city = findCityInText(parts);
@@ -478,20 +478,20 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
                   await sendBotMessage(
                     chatId,
                     `Не вдалося знайти місто "${parts}". Спробуйте іншу назву (Київ, Харків, Одеса, Дніпро, Запоріжжя, Львів тощо).`,
-                    { ttlMs: THIRTY_MINUTES_MS, category: "ephemeral" }
+                    { ttlMs: SIX_HOURS_MS, category: "ephemeral" }
                   );
                 } else if (!isControlledUkraineLocation(city.lat, city.lon)) {
                   await sendBotMessage(
                     chatId,
                     `⛔ *ЗАБЛОКОВАНО:* Локація *${city.nameUk}* знаходиться за лінією фронту на тимчасово окупованій території або поза Україною.`,
-                    { parse_mode: "Markdown", ttlMs: THIRTY_MINUTES_MS, category: "ephemeral" }
+                    { parse_mode: "Markdown", ttlMs: SIX_HOURS_MS, category: "ephemeral" }
                   );
                 } else {
                   await saveVerifiedUkraineLocation(chatId, city.lat, city.lon, city.nameUk);
                   await sendBotMessage(
                     chatId,
                     `✅ Сектор сповіщень оновлено: *${city.nameUk}* (\`${city.lat.toFixed(3)}, ${city.lon.toFixed(3)}\`).`,
-                    { parse_mode: "Markdown", ttlMs: THIRTY_MINUTES_MS, category: "ephemeral" }
+                    { parse_mode: "Markdown", ttlMs: SIX_HOURS_MS, category: "ephemeral" }
                   );
                   await sendFullAccessLaunchMessage(chatId, token, webAppUrl);
                 }
@@ -618,7 +618,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
                 const sent = await sendStarsInvoiceToChat(chatId, customStars);
                 if (!sent.ok) {
                   await sendBotMessage(chatId, `⚠️ ${sent.error || "Не вдалося сформувати рахунок Telegram Stars."}`, {
-                    ttlMs: THIRTY_MINUTES_MS,
+                    ttlMs: SIX_HOURS_MS,
                     category: "ephemeral"
                   });
                 }
@@ -627,10 +627,10 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
                   chatId,
                   "⭐ *Підтримати розробників EYE RADAR*\n\n" +
                     "100% добровільного внеску через *Telegram Stars* надходить напряму на баланс @AppEye_bot для оплати серверів моніторингу та карт. Усі функції сервісу завжди безкоштовні.\n\n" +
-                    "Без жодних шаблонів і нав'язування — введіть будь-яку бажану суму командою `/support 10` або через кнопку підтримки в EYE RADAR _(повідомлення видалиться через 30 хв)_.",
+                    "Без жодних шаблонів і нав'язування — введіть будь-яку бажану суму командою `/support 10` або через кнопку підтримки в EYE RADAR _(повідомлення видалиться через 6 год)_.",
                   {
                     parse_mode: "Markdown",
-                    ttlMs: THIRTY_MINUTES_MS,
+                    ttlMs: SIX_HOURS_MS,
                     category: "ephemeral",
                     dedupKey: "cmd:support",
                     reply_markup: {

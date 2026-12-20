@@ -120,7 +120,7 @@ export function formatBotRegionalAlertNotification(params: {
     return (
       `🟢 *ВІДБІЙ ПОВІТРЯНОЇ ТРИВОГИ*\n\n` +
       `📍 Сектор: *${sectorLabel}*\n` +
-      `🛡️ Офіційний сигнал тривоги скасовано. Попередження буде автоматично видалено через 30 хвилин.`
+      `🛡️ Офіційний сигнал тривоги скасовано. Попередження буде автоматично видалено через 6 годин.`
     );
   }
 
@@ -410,7 +410,7 @@ export class EyeRadarBotManager {
           chatId,
           "⛔ *ДОСТУП ТИМЧАСОВО ЗАБЛОКОВАНО НА 24 ГОДИНИ*\n\n" +
             "Виявлено спробу входу з тимчасово окупованої або іноземної території. Повторна перевірка можлива через 24 години.",
-          { parse_mode: "Markdown", ttlMs: THIRTY_MINUTES_MS, category: "ephemeral" }
+          { parse_mode: "Markdown", ttlMs: SIX_HOURS_MS, category: "ephemeral" }
         );
         return;
       }
@@ -427,7 +427,7 @@ export class EyeRadarBotManager {
               resize_keyboard: true,
               one_time_keyboard: true
             },
-            ttlMs: THIRTY_MINUTES_MS
+            ttlMs: SIX_HOURS_MS
           }
         );
       } catch (err) {
@@ -464,7 +464,7 @@ export class EyeRadarBotManager {
             },
             category: "main_menu",
             dedupKey: "main_menu",
-            ttlMs: THIRTY_MINUTES_MS,
+            ttlMs: SIX_HOURS_MS,
             holdUntilClear: false,
             forceNewMessage: true
           }
@@ -873,7 +873,7 @@ export class EyeRadarBotManager {
         const sent = await sendStarsInvoiceToChat(chatId, customStars);
         if (!sent.ok) {
           await sendBotMessage(chatId, `⚠️ ${sent.error || "Не вдалося сформувати рахунок Telegram Stars."}`, {
-            ttlMs: THIRTY_MINUTES_MS,
+            ttlMs: SIX_HOURS_MS,
             category: "ephemeral"
           });
         }
@@ -886,7 +886,7 @@ export class EyeRadarBotManager {
           "Без жодних фіксованих шаблонів — надішліть будь-яку бажану суму командою `/support 10` або відкрийте вільне поле підтримки у додатку _(повідомлення автоматично видалиться через 30 хв)_.",
         {
           parse_mode: "Markdown",
-          ttlMs: THIRTY_MINUTES_MS,
+          ttlMs: SIX_HOURS_MS,
           category: "ephemeral",
           dedupKey: "cmd:support",
           reply_markup: {
@@ -1052,7 +1052,7 @@ export class EyeRadarBotManager {
             `• Сигнали початку та відбою повітряної тривоги для вашого сектору\n` +
             `• Попередження про пряме наближення ударних БпЛА, ракет та КАБів у радіус ${radiusKm} км\n\n` +
             `_Змінити локацію можна кліком на карті або командою /setlocation_`,
-          { parse_mode: "Markdown", ttlMs: THIRTY_MINUTES_MS, category: "standard" }
+          { parse_mode: "Markdown", ttlMs: SIX_HOURS_MS, category: "standard" }
         );
         return true;
       } catch (err) {
@@ -1145,7 +1145,7 @@ export class EyeRadarBotManager {
                 {
                   parse_mode: "Markdown",
                   category: "standard",
-                  ttlMs: THIRTY_MINUTES_MS,
+                  ttlMs: SIX_HOURS_MS,
                   dedupKey: `oblast_alert:${userOblastKey}`,
                   holdUntilClear: false
                 }
@@ -1164,7 +1164,7 @@ export class EyeRadarBotManager {
                 }),
                 {
                   parse_mode: "Markdown",
-                  ttlMs: THIRTY_MINUTES_MS,
+                  ttlMs: SIX_HOURS_MS,
                   category: "standard",
                   dedupKey: `oblast_clear:${userOblastKey}`,
                   holdUntilClear: false
@@ -1204,7 +1204,7 @@ export class EyeRadarBotManager {
                   const trackSendRes = await sendBotMessage(pref.chatId, msg, {
                     parse_mode: "Markdown",
                     category: "standard",
-                    ttlMs: THIRTY_MINUTES_MS,
+                    ttlMs: SIX_HOURS_MS,
                     dedupKey: `track:${track.id}`,
                     holdUntilClear: false
                   });

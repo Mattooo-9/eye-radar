@@ -855,7 +855,7 @@ export const TacticalMenuModal: React.FC<TacticalMenuModalProps> = ({
                     marginBottom: 10
                   }}
                 >
-                  🟡 Активний резервний режим Vercel (основний Render зараз {(liveHealth as any).renderStatus === "suspended" ? "призупинено" : "недоступний"}). Живі дані надходять напряму з alerts.in.ua, ubilling, siren.pp.ua, vadimklimenko, adsb.lol, adsb.fi, adsb.one.
+                  🟡 Активний резервний режим Vercel (основний Render зараз {(liveHealth as any).renderStatus === "suspended" ? "призупинено" : "недоступний"}). Живі дані збираються з 18 незалежних джерел (4 ADS-B/MLAT + 4 дзеркала тривог + 8 держ./новинних RSS + alerts.in.ua + Open-Meteo).
                 </div>
               )}
 

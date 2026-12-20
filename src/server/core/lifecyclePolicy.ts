@@ -13,11 +13,11 @@ const log = createLogger("lifecycle-policy");
  */
 export const RETENTION_POLICY = {
   // 1. Telegram Bot Message Lifecycle
-  BOT_STANDARD_NOTIFICATION_TTL_MS: 30 * 60 * 1000,            // 30 minutes for standard notifications & replies
-  BOT_MAIN_MENU_TTL_MS: 30 * 60 * 1000,                        // 30 minutes for /start & main menu (persistent access via Telegram menu button)
+  BOT_STANDARD_NOTIFICATION_TTL_MS: 6 * 60 * 60 * 1000,        // 6 hours for standard notifications & replies
+  BOT_MAIN_MENU_TTL_MS: 6 * 60 * 60 * 1000,                    // 6 hours for /start & main menu (persistent access via Telegram menu button)
   BOT_ACTIVE_WARNING_SAFETY_TTL_MS: 47 * 60 * 60 * 1000,       // 47h safety bound (Telegram API hard limit is 48h) while held until all-clear
   BOT_POST_ALL_CLEAR_TTL_MS: 30 * 60 * 1000,                   // 30 minutes after official all-clear ("відбій")
-  BOT_EPHEMERAL_REPLY_TTL_MS: 30 * 60 * 1000,                  // 30 minutes for service replies (/status, /report ack)
+  BOT_EPHEMERAL_REPLY_TTL_MS: 6 * 60 * 60 * 1000,              // 6 hours for service replies (/status, /report ack)
   BOT_TEST_TTL_MS: 60 * 1000,                                  // 60 seconds diagnostic test TTL
   BOT_MAX_RETRY_COUNT: 5,
 
