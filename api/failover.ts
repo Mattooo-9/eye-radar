@@ -45,7 +45,7 @@ export default async function handler(req: any, res: any) {
   if (route === "config") {
     const render = await tryRenderJson("/api/config", 1_800);
     if (render.ok && typeof render.data?.wsUrl === "string") {
-      return sendJson(res, 200, render.data, "public, s-maxage=30, stale-while-revalidate=120");
+      return sendJson(res, 200, render.data, "public, s-maxage=120, stale-while-revalidate=300");
     }
     return sendJson(
       res,
@@ -56,20 +56,20 @@ export default async function handler(req: any, res: any) {
         renderStatus: !render.ok && render.suspended ? "suspended" : "unreachable",
         mapStyleUrl: "https://tiles.openfreemap.org/styles/dark"
       },
-      "public, s-maxage=10, stale-while-revalidate=30"
+      "public, s-maxage=60, stale-while-revalidate=180"
     );
   }
 
   if (route === "frontline") {
     const render = await tryRenderJson("/api/frontline", 1_800);
     if (render.ok && render.data) {
-      return sendJson(res, 200, render.data, "public, s-maxage=30, stale-while-revalidate=120");
+      return sendJson(res, 200, render.data, "public, s-maxage=300, stale-while-revalidate=600");
     }
     return sendJson(
       res,
       200,
       { ok: false, failoverActive: true, source: "builtin_fallback", features: [] },
-      "public, s-maxage=30, stale-while-revalidate=120"
+      "public, s-maxage=120, stale-while-revalidate=300"
     );
   }
 

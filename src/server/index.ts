@@ -1852,7 +1852,14 @@ const server = createServer(async (req, res) => {
   notFound(res);
 });
 
-const wss = new WebSocketServer({ noServer: true });
+// Disable perMessageDeflate (binary packets are already compact) to save ~300 KB RAM per client at 10k+ WS.
+// Bound incoming frame size to 16 KB to prevent OOM DoS on massive public traffic.
+const wss = new WebSocketServer({
+  noServer: true,
+  perMessageDeflate: false,
+  maxPayload: 16 * 1024
+});
+const MAX_WS_CLIENTS = Number(process.env.MAX_WS_CLIENTS || 12_000);
 const hub = new RadarHub(wss);
 hub.setInitialSnapshotProvider(() => trackManager.toPackets(false));
 hub.setBinarySnapshotProvider(() => trackManager.getBinarySnapshot(false));
@@ -1869,6 +1876,11 @@ botManager.setOnReportHandler((obs) => ingestBatch([obs], hub));
 server.on("upgrade", (req, socket, head) => {
   const url = new URL(req.url ?? "/", env.publicBaseUrl);
   if (url.pathname !== env.wsPath) {
+    socket.destroy();
+    return;
+  }
+  if (hub.getClientCount() >= MAX_WS_CLIENTS) {
+    socket.write("HTTP/1.1 503 Service Unavailable\r\nRetry-After: 5\r\nConnection: close\r\n\r\n");
     socket.destroy();
     return;
   }

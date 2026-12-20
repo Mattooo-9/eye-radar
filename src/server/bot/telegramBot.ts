@@ -293,6 +293,17 @@ export class EyeRadarBotManager {
   private onReportHandler?: (obs: Observation) => void;
   private webAppUrl = "https://eye-radar.vercel.app/app";
   private isBroadcasting = false;
+  private readonly userGeoCache = new Map<
+    number,
+    {
+      lat: number;
+      lon: number;
+      controlled: boolean;
+      nearest: { nameUk: string; oblast: string };
+      oblastKey: string;
+    }
+  >();
+  private readonly maxUserGeoCache = 250_000;
   private webhookDiagnostics: {
     configured: boolean;
     webhookUrl: string | null;
@@ -1087,22 +1098,65 @@ export class EyeRadarBotManager {
     const isAlertFeedFresh = alertMeta?.status === "fresh";
     const activeOblastNames = this.alertsSource ? this.alertsSource.getActiveAlertOblastNames() : [];
     const missileOblastNames = this.alertsSource ? this.alertsSource.getMissileThreatOblasts() : [];
-
-    for (const pref of preferences) {
-      if (!pref.enabled || !isControlledUkraineLocation(pref.lat, pref.lon)) continue;
-
-      const nearest = findNearestOblast(pref.lat, pref.lon);
-      const userOblastKey = nearest.oblast.toLowerCase();
-      const matchesOblast = (list: string[]): boolean =>
-        list.some((o) => {
-          const lower = o.toLowerCase();
-          return (
+    const activeOblastsLower = activeOblastNames.map((o) => o.toLowerCase());
+    const missileOblastsLower = missileOblastNames.map((o) => o.toLowerCase());
+    const oblastLevelCache = new Map<string, { alarmed: boolean; missile: boolean }>();
+    const getOblastLevel = (userOblastKey: string) => {
+      const hit = oblastLevelCache.get(userOblastKey);
+      if (hit) return hit;
+      const matches = (list: string[]) =>
+        list.some(
+          (lower) =>
             lower.includes(userOblastKey) ||
             userOblastKey.includes(lower.replace("область", "").trim())
-          );
-        });
-      const isOblastAlarmed = matchesOblast(activeOblastNames);
-      const isOblastMissile = matchesOblast(missileOblastNames);
+        );
+      const val = {
+        alarmed: matches(activeOblastsLower),
+        missile: matches(missileOblastsLower)
+      };
+      oblastLevelCache.set(userOblastKey, val);
+      return val;
+    };
+
+    // Pre-filter actionable tracks once per sweep instead of O(users * all_tracks)
+    const threatTracks = tracks.filter(
+      (t) =>
+        !t.id.startsWith("citizen-") &&
+        (t.threatLevel === "critical" ||
+          t.threatLevel === "high" ||
+          t.type === "uav" ||
+          t.type === "munition" ||
+          t.type === "bomb")
+    );
+
+    const sendJobs: Array<() => Promise<void>> = [];
+
+    for (const pref of preferences) {
+      if (!pref.enabled) continue;
+
+      let geo = this.userGeoCache.get(pref.chatId);
+      if (!geo || geo.lat !== pref.lat || geo.lon !== pref.lon) {
+        if (this.userGeoCache.size >= this.maxUserGeoCache && !this.userGeoCache.has(pref.chatId)) {
+          const oldest = this.userGeoCache.keys().next().value;
+          if (oldest !== undefined) this.userGeoCache.delete(oldest);
+        }
+        const controlled = isControlledUkraineLocation(pref.lat, pref.lon);
+        const nearest = controlled ? findNearestOblast(pref.lat, pref.lon) : { nameUk: "", oblast: "" };
+        geo = {
+          lat: pref.lat,
+          lon: pref.lon,
+          controlled,
+          nearest,
+          oblastKey: nearest.oblast.toLowerCase()
+        };
+        this.userGeoCache.set(pref.chatId, geo);
+      }
+      if (!geo.controlled) continue;
+
+      const { nearest, oblastKey: userOblastKey } = geo;
+      const oblastStatus = getOblastLevel(userOblastKey);
+      const isOblastAlarmed = oblastStatus.alarmed;
+      const isOblastMissile = oblastStatus.missile;
       const targetAlertLevel: "none" | "air_raid" | "missile" = isOblastMissile
         ? "missile"
         : isOblastAlarmed
@@ -1130,97 +1184,120 @@ export class EyeRadarBotManager {
           }
           this.storage.savePreference(pref);
 
-          try {
-            let alertSendRes: { blocked?: boolean } | undefined;
-            if (targetAlertLevel === "missile" || targetAlertLevel === "air_raid") {
-              alertSendRes = await sendBotMessage(
-                pref.chatId,
-                formatBotRegionalAlertNotification({
-                  level: targetAlertLevel,
-                  pref,
-                  nearest,
-                  tracks,
-                  now
-                }),
-                {
-                  parse_mode: "Markdown",
-                  category: "standard",
-                  ttlMs: SIX_HOURS_MS,
-                  dedupKey: `oblast_alert:${userOblastKey}`,
-                  holdUntilClear: false
-                }
-              );
-            } else {
-              // Official all-clear: schedule all active warnings in this chat for deletion in 30 minutes
-              await messageDeletionService.releaseActiveWarningsOnAllClear(pref.chatId, THIRTY_MINUTES_MS, now);
-              alertSendRes = await sendBotMessage(
-                pref.chatId,
-                formatBotRegionalAlertNotification({
-                  level: "clear",
-                  pref,
-                  nearest,
-                  tracks,
-                  now
-                }),
-                {
-                  parse_mode: "Markdown",
-                  ttlMs: SIX_HOURS_MS,
-                  category: "standard",
-                  dedupKey: `oblast_clear:${userOblastKey}`,
-                  holdUntilClear: false
-                }
-              );
-            }
-            if (alertSendRes?.blocked) {
-              pref.enabled = false;
-              pref.updatedAt = now;
-              this.storage.savePreference(pref);
-            }
-          } catch {
-            // Ignore delivery errors
-          }
-        }
-      }
-
-      // 2. Direct aerial targets: Alert State Machine (skip unverified anonymous citizen reports)
-      if (tracks.length > 0) {
-        for (const track of tracks) {
-          if (track.id.startsWith("citizen-")) continue;
-          if (track.threatLevel === "critical" || track.threatLevel === "high" || track.type === "uav" || track.type === "munition" || track.type === "bomb") {
-            const evalResult = alertStateMachine.evaluateTrack(pref, track, now);
-            if (evalResult.shouldNotify) {
-              pref.lastNotified = now;
-              this.storage.savePreference(pref);
-
-              const msg = formatBotTrackNotification({
-                track,
-                evalResult,
-                pref,
-                now
-              });
-
-              if (msg) {
-                try {
-                  const trackSendRes = await sendBotMessage(pref.chatId, msg, {
+          const capturedPref = pref;
+          const capturedNearest = nearest;
+          const capturedLevel = targetAlertLevel;
+          const capturedOblastKey = userOblastKey;
+          sendJobs.push(async () => {
+            try {
+              let alertSendRes: { blocked?: boolean } | undefined;
+              if (capturedLevel === "missile" || capturedLevel === "air_raid") {
+                alertSendRes = await sendBotMessage(
+                  capturedPref.chatId,
+                  formatBotRegionalAlertNotification({
+                    level: capturedLevel,
+                    pref: capturedPref,
+                    nearest: capturedNearest,
+                    tracks,
+                    now
+                  }),
+                  {
                     parse_mode: "Markdown",
                     category: "standard",
                     ttlMs: SIX_HOURS_MS,
-                    dedupKey: `track:${track.id}`,
+                    dedupKey: `oblast_alert:${capturedOblastKey}`,
+                    holdUntilClear: false
+                  }
+                );
+              } else {
+                // Official all-clear: schedule all active warnings in this chat for deletion in 30 minutes
+                await messageDeletionService.releaseActiveWarningsOnAllClear(capturedPref.chatId, THIRTY_MINUTES_MS, now);
+                alertSendRes = await sendBotMessage(
+                  capturedPref.chatId,
+                  formatBotRegionalAlertNotification({
+                    level: "clear",
+                    pref: capturedPref,
+                    nearest: capturedNearest,
+                    tracks,
+                    now
+                  }),
+                  {
+                    parse_mode: "Markdown",
+                    ttlMs: SIX_HOURS_MS,
+                    category: "standard",
+                    dedupKey: `oblast_clear:${capturedOblastKey}`,
+                    holdUntilClear: false
+                  }
+                );
+              }
+              if (alertSendRes?.blocked) {
+                capturedPref.enabled = false;
+                capturedPref.updatedAt = now;
+                this.storage.savePreference(capturedPref);
+              }
+            } catch {
+              // Ignore delivery errors
+            }
+          });
+        }
+      }
+
+      // 2. Direct aerial targets: rough bounding-box cull (~165 km) before exact haversine alert state machine
+      if (threatTracks.length > 0) {
+        for (const track of threatTracks) {
+          if (Math.abs(track.lat - pref.lat) > 1.5 || Math.abs(track.lon - pref.lon) > 2.2) {
+            continue;
+          }
+          const evalResult = alertStateMachine.evaluateTrack(pref, track, now);
+          if (evalResult.shouldNotify) {
+            pref.lastNotified = now;
+            this.storage.savePreference(pref);
+
+            const msg = formatBotTrackNotification({
+              track,
+              evalResult,
+              pref,
+              now
+            });
+
+            if (msg) {
+              const capturedPref = pref;
+              const capturedTrackId = track.id;
+              sendJobs.push(async () => {
+                try {
+                  const trackSendRes = await sendBotMessage(capturedPref.chatId, msg, {
+                    parse_mode: "Markdown",
+                    category: "standard",
+                    ttlMs: SIX_HOURS_MS,
+                    dedupKey: `track:${capturedTrackId}`,
                     holdUntilClear: false
                   });
                   if (trackSendRes.blocked) {
-                    pref.enabled = false;
-                    pref.updatedAt = now;
-                    this.storage.savePreference(pref);
+                    capturedPref.enabled = false;
+                    capturedPref.updatedAt = now;
+                    this.storage.savePreference(capturedPref);
                   }
                 } catch {
                   // Ignore delivery errors
                 }
-              }
+              });
             }
           }
         }
       }
+    }
+
+    // Flush queued Telegram messages with bounded concurrency so one slow chat never blocks others
+    if (sendJobs.length > 0) {
+      const CONCURRENCY = 8;
+      let cursor = 0;
+      const workers = Array.from({ length: Math.min(CONCURRENCY, sendJobs.length) }, async () => {
+        while (cursor < sendJobs.length) {
+          const idx = cursor++;
+          await sendJobs[idx]();
+        }
+      });
+      await Promise.all(workers);
     }
   }
 

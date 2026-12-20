@@ -68,11 +68,14 @@ export function getPool(): pg.Pool | null {
 
   try {
     const isLocal = connectionString.includes("localhost") || connectionString.includes("127.0.0.1");
+    const isServerless = Boolean(process.env.VERCEL);
     pool = new Pool({
       connectionString,
       ssl: isLocal ? false : { rejectUnauthorized: false },
-      max: Number(process.env.PG_MAX_CONNECTIONS || 20),
-      idleTimeoutMillis: 20_000,
+      min: 0,
+      max: Number(process.env.PG_MAX_CONNECTIONS || (isServerless ? 3 : 20)),
+      maxUses: 5_000,
+      idleTimeoutMillis: isServerless ? 10_000 : 20_000,
       connectionTimeoutMillis: 8_000,
       statement_timeout: 8_000,
       query_timeout: 10_000,
