@@ -19,10 +19,6 @@
       "destination": "https://eye-radar.onrender.com/api/tracks/:match*"
     },
     {
-      "source": "/api/diagnostics/:match*",
-      "destination": "https://eye-radar.onrender.com/api/diagnostics/:match*"
-    },
-    {
       "source": "/api/alerts/:match*",
       "destination": "https://eye-radar.onrender.com/api/alerts/:match*"
     },
@@ -75,10 +71,6 @@
       "destination": "https://eye-radar.onrender.com/api/thermal"
     },
     {
-      "source": "/api/frontline",
-      "destination": "https://eye-radar.onrender.com/api/frontline"
-    },
-    {
       "source": "/api/telemetry",
       "destination": "https://eye-radar.onrender.com/api/telemetry"
     },
@@ -89,10 +81,6 @@
     {
       "source": "/api/briefing",
       "destination": "https://eye-radar.onrender.com/api/briefing"
-    },
-    {
-      "source": "/api/location",
-      "destination": "https://eye-radar.onrender.com/api/location"
     },
     {
       "source": "/api/location/:match*",
