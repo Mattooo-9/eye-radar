@@ -23,6 +23,34 @@
       "destination": "https://eye-radar.onrender.com/api/alerts/:match*"
     },
     {
+      "source": "/api/osint/feed",
+      "destination": "/api/failover?route=osint-feed"
+    },
+    {
+      "source": "/api/impacts",
+      "destination": "/api/failover?route=impacts"
+    },
+    {
+      "source": "/api/uncertainty-events",
+      "destination": "/api/failover?route=uncertainty-events"
+    },
+    {
+      "source": "/api/config",
+      "destination": "/api/failover?route=config"
+    },
+    {
+      "source": "/api/frontline",
+      "destination": "/api/failover?route=frontline"
+    },
+    {
+      "source": "/api/location",
+      "destination": "/api/failover?route=location"
+    },
+    {
+      "source": "/api/diagnostics/client",
+      "destination": "/api/failover?route=diagnostics-client"
+    },
+    {
       "source": "/api/osint/((?!feed$).+)",
       "destination": "https://eye-radar.onrender.com/api/osint/$1"
     },
