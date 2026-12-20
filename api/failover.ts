@@ -2,6 +2,7 @@
 import {
   computeFailoverImpacts,
   computeFailoverOsintFeed,
+  computeFailoverTrackDiagnostic,
   sendJson,
   tryRenderJson
 } from "../src/server/failover/liveFailover.js";
@@ -87,6 +88,18 @@ export default async function handler(req: any, res: any) {
 
   if (route === "diagnostics-client") {
     return sendJson(res, 200, { ok: true, failoverActive: true }, "no-store");
+  }
+
+  if (route === "track-diagnostic") {
+    const id = typeof req?.query?.id === "string" ? req.query.id.trim() : "";
+    if (!id) return sendJson(res, 400, { ok: false, error: "Missing track id" }, "no-store");
+    const render = await tryRenderJson(`/api/tracks/${encodeURIComponent(id)}/diagnostic`, 1_800);
+    if (render.ok && render.data) {
+      return sendJson(res, 200, render.data, "no-store");
+    }
+    const diag = await computeFailoverTrackDiagnostic(id, Date.now());
+    if (!diag) return sendJson(res, 404, { ok: false, error: "Track not found" }, "no-store");
+    return sendJson(res, 200, diag, "public, s-maxage=4, stale-while-revalidate=15");
   }
 
   return sendJson(res, 404, { ok: false, error: "Unknown failover route" }, "no-store");

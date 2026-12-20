@@ -1711,17 +1711,16 @@ let cachedDeepStateFrontlineGeoJSON: any | null = (() => {
   return null;
 })();
 let deepStateFetchStarted = false;
+let deepStateLastAttemptAt = 0;
 
 const loadLiveDeepStateFrontline = (map: maplibregl.Map) => {
+  const now = Date.now();
   if (deepStateFetchStarted) return;
+  if (deepStateLastAttemptAt > 0 && now - deepStateLastAttemptAt < 60_000) return;
   deepStateFetchStarted = true;
-  fetchWithTimeout("/api/frontline", 12_000)
-    .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
-    .catch(() =>
-      fetchWithTimeout("https://eye-radar.onrender.com/api/frontline", 12_000).then((r) =>
-        r.ok ? r.json() : null
-      )
-    )
+  deepStateLastAttemptAt = now;
+  fetchWithTimeout("/api/frontline", 6_000)
+    .then((r) => (r.ok ? r.json() : null))
     .then((data) => {
       if (data?.ok && data.geojson?.type === "FeatureCollection" && Array.isArray(data.geojson.features) && data.geojson.features.length > 0) {
         cachedDeepStateFrontlineGeoJSON = data.geojson;

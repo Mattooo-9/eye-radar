@@ -83,16 +83,24 @@ async function fetchSitrepCached(maxAgeMs = 4_000): Promise<string> {
   if (sitrepCache.md && now - sitrepCache.ts < maxAgeMs) {
     return sitrepCache.md;
   }
-  const r = await fetch(ALERTS_SITREP_URL, {
-    headers: { "User-Agent": USER_AGENT, Accept: "text/markdown,text/plain,*/*" },
-    signal: AbortSignal.timeout(4_200)
-  });
-  if (!r.ok) throw new Error(`alerts.in.ua/llm HTTP ${r.status}`);
-  const md = await r.text();
-  if (md.length < 150) throw new Error("alerts.in.ua/llm empty body");
-  sitrepCache.ts = now;
-  sitrepCache.md = md;
-  return md;
+  try {
+    const r = await fetch(ALERTS_SITREP_URL, {
+      headers: { "User-Agent": USER_AGENT, Accept: "text/markdown,text/plain,*/*" },
+      signal: AbortSignal.timeout(4_200)
+    });
+    if (!r.ok) throw new Error(`alerts.in.ua/llm HTTP ${r.status}`);
+    const md = await r.text();
+    if (md.length < 150) throw new Error("alerts.in.ua/llm empty body");
+    sitrepCache.ts = now;
+    sitrepCache.md = md;
+    return md;
+  } catch (err) {
+    // Graceful stale SITREP retention up to 5 min so transient upstream blips never blank the map
+    if (sitrepCache.md && now - sitrepCache.ts < 5 * 60_000) {
+      return sitrepCache.md;
+    }
+    throw err;
+  }
 }
 
 function stripPublicSourceText(text: string): string {
@@ -296,6 +304,18 @@ export async function computeFailoverAlerts(now = Date.now(), renderSuspended = 
     .map((a) => a.name);
 
   const ok = succeeded.length > 0;
+  // Loss of upstream connection != all-clear: preserve last confirmed alerts up to 5 min marked stale!
+  if (!ok && alertsCache.payload && now - alertsCache.ts < 5 * 60_000) {
+    return {
+      ...alertsCache.payload,
+      status: "stale",
+      stale: true,
+      sourceAvailable: false,
+      lastAttemptAt: now,
+      consecutiveFailures: errors.length,
+      lastError: errors.join("; ")
+    };
+  }
   const payload = {
     dataCategory: "official_alert",
     failoverActive: true,
@@ -340,7 +360,8 @@ function inwardApproachHeading(lat: number, lon: number): number {
 async function fetchAdsbMilUkraine(now: number): Promise<any[]> {
   const endpoints = [
     { url: "https://api.adsb.lol/v2/mil", source: "adsb.lol" },
-    { url: "https://opendata.adsb.fi/api/v2/mil", source: "adsb.fi" }
+    { url: "https://opendata.adsb.fi/api/v2/mil", source: "adsb.fi" },
+    { url: "https://api.adsb.one/v2/mil", source: "adsb.one" }
   ];
   const settled = await Promise.allSettled(
     endpoints.map(async (ep) => {
@@ -559,6 +580,23 @@ export async function computeFailoverTargets(now = Date.now(), renderSuspended =
   }
 
   const alertsData = alertsOutcome.status === "fulfilled" ? alertsOutcome.value : null;
+  // If ALL upstreams failed momentarily, serve last-known-good snapshot (up to 3 min) marked STALE_CACHE instead of blanking the map!
+  if (
+    sitrepOutcome.status === "rejected" &&
+    adsbOutcome.status === "rejected" &&
+    targetsCache.payload &&
+    now - targetsCache.ts < 3 * 60_000
+  ) {
+    return {
+      ...targetsCache.payload,
+      stale: true,
+      syncState: {
+        ...targetsCache.payload.syncState,
+        serverTime: now,
+        overallHealth: "STALE_CACHE"
+      }
+    };
+  }
   const payload = {
     count: tracks.length,
     failoverActive: true,
@@ -635,6 +673,26 @@ export async function computeFailoverImpacts(now = Date.now()): Promise<any> {
   } catch {
     return { events: [], failoverActive: true, count: 0 };
   }
+}
+
+export async function computeFailoverTrackDiagnostic(trackId: string, now = Date.now()): Promise<any | null> {
+  if (!trackId) return null;
+  const data = await computeFailoverTargets(now, false);
+  const track = Array.isArray(data?.tracks) ? data.tracks.find((t: any) => t?.id === trackId) : null;
+  if (!track) return null;
+  return {
+    id: track.id,
+    lifecycle: "CONFIRMED",
+    isSynthetic: false,
+    failoverActive: true,
+    confidence: track.confidence,
+    uncertaintyRadius: track.uncertaintyRadius,
+    measuredSpeed: typeof track.measuredSpeed === "number" ? track.measuredSpeed : undefined,
+    measuredAltitude: typeof track.measuredAltitude === "number" ? track.measuredAltitude : undefined,
+    measuredHeading: typeof track.measuredHeading === "number" ? track.measuredHeading : undefined,
+    evidence: Array.isArray(track.evidence) ? track.evidence : [],
+    provenanceChain: Array.isArray(track.provenanceChain) ? track.provenanceChain : []
+  };
 }
 
 export { haversineMeters };

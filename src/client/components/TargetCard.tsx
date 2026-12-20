@@ -99,11 +99,9 @@ export const TargetCard = ({
     }
     const diagPath = `/api/tracks/${encodeURIComponent(id)}/diagnostic`;
     const loadDiag = () => {
-      fetchWithTimeout(diagPath, 4000)
-        .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
-        .catch(() =>
-          fetchWithTimeout(`https://eye-radar.onrender.com${diagPath}`, 5000).then((r) => (r.ok ? r.json() : null))
-        )
+      fetchWithTimeout(diagPath, 5000)
+        .then((r) => (r.ok ? r.json() : null))
+        .catch(() => null)
         .then((diag) => {
           if (cancelled || !diag) return;
           const latest = Array.isArray(diag.provenanceChain) ? diag.provenanceChain[0] : null;
@@ -245,7 +243,7 @@ export const TargetCard = ({
               </div>
             </div>
             <div className="target-id-chip">
-              Джерело: {packetCallsign || liveDiag?.source || "Невідомо"} • Оновлено: {formatAge(liveDiag?.observedAt ?? timestamp)}
+              Джерело: {packetCallsign || liveDiag?.source || "Зведення"} • Оновлено: {formatAge(liveDiag?.observedAt ?? timestamp)}
             </div>
           </div>
           <button type="button" className="close-btn" onClick={onClose} title="Закрити картку">

@@ -233,13 +233,9 @@ export const TacticalMenuModal: React.FC<TacticalMenuModalProps> = ({
       setHealthLoading(true);
       try {
         const fetchWithCloudFallback = async (path: string) => {
-          try {
-            const r = await fetchWithTimeout(path, 4500);
-            if (r.ok) return await r.json();
-          } catch {}
-          const r2 = await fetchWithTimeout(`https://eye-radar.onrender.com${path}`, 5000);
-          if (!r2.ok) throw new Error(`HTTP ${r2.status}`);
-          return await r2.json();
+          const r = await fetchWithTimeout(path, 5500);
+          if (!r.ok) throw new Error(`HTTP ${r.status}`);
+          return await r.json();
         };
 
         const [healthData, feedData] = await Promise.all([
@@ -849,7 +845,21 @@ export const TacticalMenuModal: React.FC<TacticalMenuModalProps> = ({
                 <div className="sensor-diag-loading">⏳ Перевірка фактичного стану всіх API та БД...</div>
               )}
 
-              {liveHealth && (
+              {liveHealth && (liveHealth as any).failoverActive && (
+                <div
+                  className="sensor-diag-error-banner"
+                  style={{
+                    background: "rgba(245, 158, 11, 0.14)",
+                    borderColor: "rgba(245, 158, 11, 0.45)",
+                    color: "#fde68a",
+                    marginBottom: 10
+                  }}
+                >
+                  🟡 Активний резервний режим Vercel (основний Render зараз {(liveHealth as any).renderStatus === "suspended" ? "призупинено" : "недоступний"}). Живі дані надходять напряму з alerts.in.ua, ubilling, siren.pp.ua, vadimklimenko, adsb.lol, adsb.fi, adsb.one.
+                </div>
+              )}
+
+              {liveHealth && !(liveHealth as any).failoverActive && (
                 <>
                   <div className="sensors-status-grid">
                     {PRIMARY_MONITORED_SOURCES.map((sourceKey) => {

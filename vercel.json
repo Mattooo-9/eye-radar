@@ -15,6 +15,10 @@
       "destination": "https://eye-radar.onrender.com/api/tracks"
     },
     {
+      "source": "/api/tracks/:id/diagnostic",
+      "destination": "/api/failover?route=track-diagnostic&id=:id"
+    },
+    {
       "source": "/api/tracks/:match*",
       "destination": "https://eye-radar.onrender.com/api/tracks/:match*"
     },

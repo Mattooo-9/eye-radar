@@ -101,6 +101,7 @@ export const useWsRadar = (
   const lastSetPacketsTime = useRef<number>(0);
   const lastSessionSaveRef = useRef<number>(0);
   const lastTrackSigRef = useRef<string>("");
+  const lastWsResetAtRef = useRef<number>(0);
   const workerPendingSinceRef = useRef<number>(0);
   const pendingPackets = useRef<TrackPacket[] | null>(null);
   const setPacketsThrottleTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -164,6 +165,10 @@ export const useWsRadar = (
           const { type, tracks, removedIds, events, expectedSeq, message } = e.data;
           if (type === "TRACKS_UPDATED" && Array.isArray(tracks)) {
             const cleanTracks = filterTruthfulDisplayPackets(tracks as TrackPacket[]);
+            // Prevent transient empty flash during the first 1.5s right after a WebSocket RESET
+            if (cleanTracks.length === 0 && Date.now() - lastWsResetAtRef.current < 1_500 && trackStore.getTrackCount() > 0) {
+              return;
+            }
             lastTrackSyncAtRef.current = Date.now();
             trackStore.recordDecoded(cleanTracks.length);
             trackStore.replaceSnapshot(cleanTracks);
@@ -437,6 +442,7 @@ export const useWsRadar = (
           setLastSyncAt(Date.now());
           fallbackTracksMap.current.clear();
           try {
+            lastWsResetAtRef.current = Date.now();
             workerRef.current?.postMessage({ type: "RESET" });
             socket.send(JSON.stringify([8, 0]));
           } catch {}
@@ -661,7 +667,13 @@ export const useWsRadar = (
         void pollFallback(true);
         return;
       }
-      void pollFallback(false);
+      void pollFallback(false).then((synced) => {
+        if (!synced && !unmounted && failoverActiveRef.current) {
+          window.setTimeout(() => {
+            if (!unmounted) void pollFallback(true);
+          }, 2_500);
+        }
+      });
     }, 6_000);
 
     // Periodic telemetry reporting to server (skip while backgrounded to save mobile battery/data)
