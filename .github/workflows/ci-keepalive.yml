@@ -1,13 +1,10 @@
-name: Autonomous CI, Deploy Sync & Keepalive
+name: Autonomous CI & Cloud Deploy
 
 on:
   push:
     branches: [main]
   pull_request:
     branches: [main]
-  schedule:
-    # Keep Render worker warm 24/7 at maximum reliable GitHub Actions cron cadence (5 min)
-    - cron: "*/5 * * * *"
   workflow_dispatch:
 
 concurrency:
@@ -15,25 +12,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  keepalive:
-    if: github.event_name == 'schedule'
-    runs-on: ubuntu-latest
-    steps:
-      - name: Single lean keepalive check (Vercel failover + optional Render)
-        run: |
-          node -e '
-            (async () => {
-              const k = await fetch("https://eye-radar.vercel.app/api/cron/keepalive", { signal: AbortSignal.timeout(20000) });
-              if (!k.ok) throw new Error("Keepalive HTTP " + k.status);
-              const kj = await k.json();
-              console.log("KEEPALIVE OK:", kj);
-            })().catch((e) => { console.error(e); process.exit(1); });
-          '
-
   verify:
-    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
-    steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:

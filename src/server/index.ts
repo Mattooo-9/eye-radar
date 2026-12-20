@@ -2198,9 +2198,11 @@ setInterval(() => {
   trackManager.prune(now);
   uncertaintyEventManager.pruneExpired(now);
 
+  const activeSnapshot = trackManager.snapshot(false);
+
   // Stage 5: Backend AI Engine - Auxiliary aerodynamic & kinematic envelope validation
   if (currentCycle % 3 === 0) {
-    for (const track of trackManager.snapshot(false)) {
+    for (const track of activeSnapshot) {
       const anomaly = backendAiEngine.scoreKinematicsAnomaly(track);
       if (anomaly.isKinematicAnomaly) {
         track.confidence = Math.min(track.confidence, anomaly.confidence);
@@ -2223,11 +2225,11 @@ setInterval(() => {
 
   // Persist empirical track snapshot to Neon Postgres every 30s for historical replay
   if (currentCycle % 30 === 0) {
-    void intelligenceStore.recordTrackSnapshot(trackManager.snapshot(false), now);
+    void intelligenceStore.recordTrackSnapshot(activeSnapshot, now);
   }
 
   // Broadcast personal threat alerts to bot subscribers
-  void botManager.broadcastThreatAlerts(trackManager.snapshot(false));
+  void botManager.broadcastThreatAlerts(activeSnapshot);
 
   const cycleDuration = performance.now() - cycleStart;
   productionObservability.recordFusionCycle(cycleDuration, true);
@@ -2340,6 +2342,10 @@ const main = async (): Promise<void> => {
     }
   }, 30_000).unref();
 
+  // Keep-alive timeouts aligned above load-balancer idle timeout to prevent 502 races at high concurrency
+  server.keepAliveTimeout = 65_000;
+  server.headersTimeout = 66_000;
+
   server.listen(env.port, env.host, async () => {
     log.info({ host: env.host, port: env.port, releaseSha: RELEASE_SHA }, "Eye Radar HTTP/WS server listening");
   });
@@ -2355,17 +2361,6 @@ const main = async (): Promise<void> => {
     .catch((err) => {
       failureMonitor.recordRuntimeError("osint_hydrate", err);
     });
-
-  // Autonomous production self-keepalive (9 min cadence) so free-tier container stays warm 24/7 even if external cron jitters
-  if (process.env.NODE_ENV === "production") {
-    const selfUrl = (process.env.RENDER_EXTERNAL_URL || "https://eye-radar.onrender.com").replace(/\/+$/, "");
-    setInterval(() => {
-      void fetch(`${selfUrl}/health`, {
-        headers: { "User-Agent": "EyeRadar-SelfKeepalive/1.0" },
-        signal: AbortSignal.timeout(8_000)
-      }).catch(() => {});
-    }, 9 * 60_000).unref();
-  }
 
   if (existsSync(join(DIST_CLIENT, "index.html"))) {
     await readFile(join(DIST_CLIENT, "index.html"), "utf8");

@@ -86,10 +86,10 @@ export class RadarHub {
       });
     });
 
-    // Start 5-second periodic heartbeat to detect dead connections and measure latency
+    // 20-second heartbeat detects dead connections while cutting ping frames by 75%
     this.heartbeatTimer = setInterval(() => {
       this.sendHeartbeat();
-    }, 5_000);
+    }, 20_000);
     this.heartbeatTimer.unref();
   }
 
@@ -110,8 +110,12 @@ export class RadarHub {
   }
 
   private sendHeartbeat(): void {
+    if (this.sessions.size === 0) {
+      return;
+    }
     const now = Date.now();
     const payload = JSON.stringify([9, now, this.currentSeq, "ping"]);
+
     for (const [socket, session] of this.sessions.entries()) {
       if (socket.readyState === socket.OPEN) {
         // Drop truly dead client if no WS pong or app heartbeat response in 45s
@@ -150,6 +154,10 @@ export class RadarHub {
       if (this.deltaHistory.length > this.maxDeltaHistory) {
         this.deltaHistory.shift();
       }
+    }
+
+    if (this.sessions.size === 0) {
+      return;
     }
 
     for (const [socket, session] of this.sessions.entries()) {
@@ -248,6 +256,7 @@ export class RadarHub {
   }
 
   broadcastImpacts(impacts: ImpactEvent[]): void {
+    if (this.sessions.size === 0) return;
     const now = Date.now();
     const bin = encodeBinaryImpacts(impacts, now);
     const jsonPayload = JSON.stringify([2, now, impacts]);
@@ -267,6 +276,7 @@ export class RadarHub {
   }
 
   broadcastUncertaintyEvents(events: UncertaintyEvent[]): void {
+    if (this.sessions.size === 0) return;
     const now = Date.now();
     const jsonPayload = JSON.stringify([3, now, events]);
 

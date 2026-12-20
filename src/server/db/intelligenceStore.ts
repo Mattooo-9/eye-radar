@@ -55,19 +55,17 @@ export class IntelligenceStore {
     if (!pool) return;
 
     try {
+      // Deduplicate by postRef and batch into a single multi-row INSERT (up to 40x fewer DB round-trips)
+      const deduped = new Map<string, PersistedOsintBulletin>();
       for (const item of items.slice(0, 40)) {
-        await query(
-          `INSERT INTO osint_bulletins
-            (post_ref, channel, text, published_at, target_type, oblast, city_name, lat, lon, model, created_at)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
-           ON CONFLICT (post_ref) DO UPDATE SET
-             target_type = COALESCE(EXCLUDED.target_type, osint_bulletins.target_type),
-             oblast = COALESCE(EXCLUDED.oblast, osint_bulletins.oblast),
-             city_name = COALESCE(EXCLUDED.city_name, osint_bulletins.city_name),
-             lat = COALESCE(EXCLUDED.lat, osint_bulletins.lat),
-             lon = COALESCE(EXCLUDED.lon, osint_bulletins.lon),
-             model = COALESCE(EXCLUDED.model, osint_bulletins.model)`,
-          [
+        deduped.set(item.postRef, item);
+      }
+      const batch = Array.from(deduped.values());
+      if (batch.length > 0) {
+        const values: unknown[] = [];
+        const placeholders = batch.map((item, idx) => {
+          const b = idx * 11;
+          values.push(
             item.postRef,
             item.channel,
             item.text.slice(0, 1000),
@@ -79,7 +77,21 @@ export class IntelligenceStore {
             item.lon ?? null,
             item.model ?? null,
             now
-          ]
+          );
+          return `($${b + 1}, $${b + 2}, $${b + 3}, $${b + 4}, $${b + 5}, $${b + 6}, $${b + 7}, $${b + 8}, $${b + 9}, $${b + 10}, $${b + 11})`;
+        });
+        await query(
+          `INSERT INTO osint_bulletins
+            (post_ref, channel, text, published_at, target_type, oblast, city_name, lat, lon, model, created_at)
+           VALUES ${placeholders.join(", ")}
+           ON CONFLICT (post_ref) DO UPDATE SET
+             target_type = COALESCE(EXCLUDED.target_type, osint_bulletins.target_type),
+             oblast = COALESCE(EXCLUDED.oblast, osint_bulletins.oblast),
+             city_name = COALESCE(EXCLUDED.city_name, osint_bulletins.city_name),
+             lat = COALESCE(EXCLUDED.lat, osint_bulletins.lat),
+             lon = COALESCE(EXCLUDED.lon, osint_bulletins.lon),
+             model = COALESCE(EXCLUDED.model, osint_bulletins.model)`,
+          values
         );
       }
       this.lastPersistAt = now;
@@ -233,7 +245,7 @@ export class IntelligenceStore {
   }
 
   private async pruneOldRecordsIfDue(now: number): Promise<void> {
-    if (now - this.lastPruneAt < 10 * 60 * 1000) return;
+    if (now - this.lastPruneAt < 30 * 60 * 1000) return;
     this.lastPruneAt = now;
     const pool = getPool();
     if (!pool) return;

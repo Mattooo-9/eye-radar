@@ -201,6 +201,10 @@ export class StorageManager {
   }
 
   private persistLocal(): void {
+    // Cloud-only in production when Neon Postgres is active: zero local container disk writes
+    if (process.env.NODE_ENV === "production" && Boolean(getPool())) {
+      return;
+    }
     try {
       if (!existsSync(DATA_DIR)) {
         mkdirSync(DATA_DIR, { recursive: true });

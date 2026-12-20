@@ -1,7 +1,7 @@
 // src/server/db/checkpointService.ts
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
-import { getPool, query } from "./pool.js";
+import { getDatabaseUrl, getPool, query } from "./pool.js";
 import type { TrackState } from "../domain/types.js";
 
 export interface RadarCheckpoint {
@@ -25,7 +25,8 @@ export class CheckpointService {
   private readonly localBackupPath: string;
   private inMemoryEvents: RadarEventRecord[] = [];
   private readonly maxInMemoryEvents = 500;
-  private lastSavedSeq = 0;
+  private lastSavedSeq = -1;
+  private lastSavedTracksCount = -1;
 
   constructor(customBackupPath?: string) {
     const isVercel = Boolean(process.env.VERCEL);
@@ -43,44 +44,46 @@ export class CheckpointService {
     tracks: TrackState[],
     timestamp = Date.now()
   ): Promise<boolean> {
+    if (sequenceId === this.lastSavedSeq && tracks.length === this.lastSavedTracksCount) {
+      return true;
+    }
     this.lastSavedSeq = sequenceId;
+    this.lastSavedTracksCount = tracks.length;
 
-    // 1. Atomic local file backup
-    try {
-      const dir = dirname(this.localBackupPath);
-      if (!existsSync(dir)) {
-        mkdirSync(dir, { recursive: true });
+    const cloudOnlyProd = process.env.NODE_ENV === "production" && Boolean(getDatabaseUrl());
+    const serializedTracks = JSON.stringify(tracks, (key, val) => {
+      if (key === "sources" && val instanceof Set) {
+        return Array.from(val);
       }
-      const serializedTracks = JSON.stringify(tracks, (key, val) => {
-        if (key === "sources" && val instanceof Set) {
-          return Array.from(val);
+      return val;
+    });
+
+    // 1. Atomic local file backup (dev/test/offline only — zero local disk churn in cloud production)
+    if (!cloudOnlyProd) {
+      try {
+        const dir = dirname(this.localBackupPath);
+        if (!existsSync(dir)) {
+          mkdirSync(dir, { recursive: true });
         }
-        return val;
-      });
-      const data = JSON.stringify({
-        checkpointId: "latest",
-        sequenceId,
-        tracksCount: tracks.length,
-        tracks: JSON.parse(serializedTracks),
-        timestamp
-      });
-      const tmp = `${this.localBackupPath}.tmp`;
-      writeFileSync(tmp, data, "utf8");
-      renameSync(tmp, this.localBackupPath);
-    } catch (err) {
-      console.warn("CheckpointService: local file save warning:", err);
+        const data = JSON.stringify({
+          checkpointId: "latest",
+          sequenceId,
+          tracksCount: tracks.length,
+          tracks: JSON.parse(serializedTracks),
+          timestamp
+        });
+        const tmp = `${this.localBackupPath}.tmp`;
+        writeFileSync(tmp, data, "utf8");
+        renameSync(tmp, this.localBackupPath);
+      } catch (err) {
+        console.warn("CheckpointService: local file save warning:", err);
+      }
     }
 
     // 2. Neon Postgres primary store
     const pool = getPool();
     if (pool) {
       try {
-        const serializedTracks = JSON.stringify(tracks, (key, val) => {
-          if (key === "sources" && val instanceof Set) {
-            return Array.from(val);
-          }
-          return val;
-        });
         await query(
           `INSERT INTO radar_checkpoints (checkpoint_id, sequence_id, tracks_count, tracks_state, timestamp, created_at)
            VALUES ('latest', $1, $2, $3, $4, NOW())

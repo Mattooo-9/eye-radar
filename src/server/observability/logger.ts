@@ -1,7 +1,8 @@
 import pino from "pino";
 
 const isTest = process.env.NODE_ENV === "test";
-const level = process.env.LOG_LEVEL || (isTest ? "silent" : "info");
+const isProd = process.env.NODE_ENV === "production";
+const level = process.env.LOG_LEVEL || (isTest ? "silent" : isProd ? "warn" : "info");
 const releaseSha = (
   process.env.RENDER_GIT_COMMIT ||
   process.env.GITHUB_SHA ||

@@ -170,6 +170,10 @@ export class MessageDeletionService {
   }
 
   private persistLocalStore(): void {
+    // Cloud-only in production when Neon Postgres is active: zero local container disk writes
+    if (process.env.NODE_ENV === "production" && this.isPostgresAvailable) {
+      return;
+    }
     try {
       const dir = dirname(this.storagePath);
       if (!existsSync(dir)) {

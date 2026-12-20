@@ -289,29 +289,37 @@ export class LifecycleCleanupService {
           deletedInactivePrefs = rp.rowCount ?? 0;
         } catch {}
 
-        // 8. Refresh table row counts for observability
+        // 8. Refresh table row counts in O(1) via pg_stat_user_tables (+ indexed pending queue count)
         try {
-          const countsRes = await query(`
-            SELECT
-              (SELECT COUNT(*)::int FROM osint_bulletins) AS osint_bulletins,
-              (SELECT COUNT(*)::int FROM track_history_snapshots) AS track_snapshots,
-              (SELECT COUNT(*)::int FROM radar_events) AS radar_events,
-              (SELECT COUNT(*)::int FROM bot_message_deletion_queue WHERE status = 'pending') AS queue_pending,
-              (SELECT COUNT(*)::int FROM bot_message_deletion_queue) AS queue_total,
-              (SELECT COUNT(*)::int FROM official_alert_history) AS alert_history,
-              (SELECT COUNT(*)::int FROM diagnostic_logs) AS diagnostic_logs,
-              (SELECT COUNT(*)::int FROM user_preferences) AS user_preferences
-          `);
-          const row = countsRes.rows[0] || {};
+          const [statsRes, pendingRes] = await Promise.all([
+            query(`
+              SELECT relname, COALESCE(n_live_tup, 0)::bigint AS live_rows
+              FROM pg_stat_user_tables
+              WHERE relname = ANY($1)
+            `, [[
+              "osint_bulletins",
+              "track_history_snapshots",
+              "radar_events",
+              "bot_message_deletion_queue",
+              "official_alert_history",
+              "diagnostic_logs",
+              "user_preferences"
+            ]]),
+            query(`SELECT COUNT(*)::int AS queue_pending FROM bot_message_deletion_queue WHERE status = 'pending'`)
+          ]);
+          const byName = new Map<string, number>();
+          for (const r of statsRes.rows || []) {
+            byName.set(String(r.relname), Math.max(0, Number(r.live_rows ?? 0)));
+          }
           this.lastStats.tableCounts = {
-            osintBulletins: Number(row.osint_bulletins ?? 0),
-            trackSnapshots: Number(row.track_snapshots ?? 0),
-            radarEvents: Number(row.radar_events ?? 0),
-            deletionQueuePending: Number(row.queue_pending ?? 0),
-            deletionQueueTotal: Number(row.queue_total ?? 0),
-            officialAlertHistory: Number(row.alert_history ?? 0),
-            diagnosticLogs: Number(row.diagnostic_logs ?? 0),
-            userPreferences: Number(row.user_preferences ?? 0)
+            osintBulletins: byName.get("osint_bulletins") ?? 0,
+            trackSnapshots: byName.get("track_history_snapshots") ?? 0,
+            radarEvents: byName.get("radar_events") ?? 0,
+            deletionQueuePending: Number(pendingRes.rows?.[0]?.queue_pending ?? 0),
+            deletionQueueTotal: byName.get("bot_message_deletion_queue") ?? 0,
+            officialAlertHistory: byName.get("official_alert_history") ?? 0,
+            diagnosticLogs: byName.get("diagnostic_logs") ?? 0,
+            userPreferences: byName.get("user_preferences") ?? 0
           };
         } catch {}
       }
