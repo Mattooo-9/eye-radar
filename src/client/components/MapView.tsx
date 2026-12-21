@@ -3449,28 +3449,42 @@ export const MapView = memo(({
           perimeterItems.length > 0 ? "offscreen_viewport" : "none"
         );
 
-        // Pass 2: Subtle fading motion wake trail behind directed moving targets (attached smoothly to live glyph center)
+        // Pass 2: Smooth tapered contrail / wake ribbon strictly behind directed moving targets
         for (const item of renderItems) {
           if (!item.hasKnownHeading) continue;
           if (isLowTier && item.type === "aircraft" && !item.isSelected) continue;
           const trailPts = trackStore.getTrailPoints(item.id);
           if (trailPts.length >= 2) {
-            const recentPts = trailPts.slice(isLowTier ? -5 : -10);
+            const recentPts = trailPts.slice(isLowTier ? -5 : -12);
+            const totalSegs = Math.max(1, recentPts.length - 1);
+            const isHighSpeedContrail = item.type === "munition" || item.type === "aircraft" || /реактив|jet|герань-5/i.test(item.packetModel || "");
             ctx.save();
-            ctx.lineWidth = item.isSelected ? 2.0 : 1.4;
-            const totalSegs = recentPts.length;
+            ctx.lineCap = "round";
+            ctx.lineJoin = "round";
             for (let i = 1; i < recentPts.length; i++) {
+              const frac = i / totalSegs;
               const p0 = map.project([recentPts[i - 1][1], recentPts[i - 1][0]]);
               const p1 = i === recentPts.length - 1
                 ? { x: item.targetX, y: item.targetY }
                 : map.project([recentPts[i][1], recentPts[i][0]]);
-              const segAlpha = (i / totalSegs) * (item.isSelected ? 0.72 : 0.44);
               ctx.strokeStyle = item.color;
-              ctx.globalAlpha = segAlpha;
+              ctx.lineWidth = (item.isSelected ? 0.8 : 0.45) + frac * (item.isSelected ? 2.4 : 1.75);
+              ctx.globalAlpha = frac * frac * (item.isSelected ? 0.68 : 0.42);
               ctx.beginPath();
               ctx.moveTo(p0.x, p0.y);
               ctx.lineTo(p1.x, p1.y);
               ctx.stroke();
+
+              // Soft bright vapor core on fast jets & missiles (never on low-tier)
+              if (isHighSpeedContrail && !isLowTier && frac > 0.35) {
+                ctx.strokeStyle = "#f8fafc";
+                ctx.lineWidth = 0.55 + frac * 0.9;
+                ctx.globalAlpha = frac * frac * 0.32;
+                ctx.beginPath();
+                ctx.moveTo(p0.x, p0.y);
+                ctx.lineTo(p1.x, p1.y);
+                ctx.stroke();
+              }
             }
             ctx.restore();
           }
@@ -3650,7 +3664,7 @@ export const MapView = memo(({
               isSelected: item.isSelected,
               model: item.packetModel,
               speedKmh: item.speedKmh,
-              isLowTier: false,
+              isLowTier,
               zoom,
               confidence: item.confidence,
               timeMs: now,
@@ -3705,7 +3719,7 @@ export const MapView = memo(({
               isSelected: item.isSelected,
               model: item.packetModel,
               speedKmh: item.speedKmh,
-              isLowTier: false,
+              isLowTier,
               zoom,
               confidence: item.confidence,
               timeMs: now,
