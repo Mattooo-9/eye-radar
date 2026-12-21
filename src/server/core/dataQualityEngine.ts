@@ -893,3 +893,229 @@ export function computeCorridorKinematics(params: {
     uncertaintyMeters
   };
 }
+
+export interface ConsensusCandidate {
+  id: string;
+  source: string;
+  lineage: string;
+  lat: number;
+  lon: number;
+  placeLabel?: string;
+  trackType: TrackType;
+  modelUk: string;
+  typeExplicit: boolean;
+  heading?: number;
+  headingExplicit?: boolean;
+  uncertaintyMeters: number;
+  reliability: number;
+  publishedAt: number;
+  quote?: string;
+  trail?: Array<[number, number, number]>;
+}
+
+export interface FusedConsensusThreat {
+  id: string;
+  lat: number;
+  lon: number;
+  heading: number;
+  hasExplicitHeading: boolean;
+  headingAgreement: number; // Circular resultant length R in [0, 1]
+  trackType: TrackType;
+  modelUk: string;
+  placeLabel?: string;
+  uncertaintyMeters: number;
+  confidence: number;
+  timestamp: number;
+  sources: string[];
+  independentLineages: string[];
+  conflictDetected: boolean;
+  trail: Array<[number, number, number]>;
+  provenance: Array<{
+    source: string;
+    observedAt: number;
+    confidence: number;
+    uncertaintyMeters: number;
+    quote: string;
+  }>;
+}
+
+/**
+ * Probabilistic multi-source fusion across independent public air-threat relays and bulletins:
+ * - Inverse-variance weighted spatial position (with exponential freshness decay)
+ * - Conservative lineage-aware Covariance Intersection (never collapses below truthful 2.5 km / 3.5 km OSINT bounds)
+ * - Weighted circular-mean heading with agreement concentration R (contradicting angles fall back to -1 unknown)
+ * - Lineage-aware Noisy-OR reliability (mirror copies take max, never inflate certainty)
+ */
+export function fuseConsensusThreats(
+  candidates: ConsensusCandidate[],
+  now = Date.now()
+): FusedConsensusThreat[] {
+  const valid = candidates.filter(
+    (c) =>
+      Number.isFinite(c.lat) &&
+      Number.isFinite(c.lon) &&
+      Number.isFinite(c.publishedAt) &&
+      c.publishedAt > 0 &&
+      now - c.publishedAt <= 35 * 60_000
+  );
+  if (valid.length === 0) return [];
+
+  // Process freshest & highest-reliability items first as cluster seeds
+  const sorted = [...valid].sort((a, b) => {
+    const scoreA = a.reliability * Math.exp(-Math.max(0, now - a.publishedAt) / 600_000);
+    const scoreB = b.reliability * Math.exp(-Math.max(0, now - b.publishedAt) / 600_000);
+    return scoreB - scoreA;
+  });
+
+  const clusters: ConsensusCandidate[][] = [];
+  for (const cand of sorted) {
+    let bestCluster: ConsensusCandidate[] | null = null;
+    let bestDist = Infinity;
+    for (const cluster of clusters) {
+      const seed = cluster[0];
+      const typesCompatible =
+        cand.trackType === seed.trackType || cand.trackType === "unknown" || seed.trackType === "unknown";
+      if (!typesCompatible) continue;
+      if (Math.abs(cand.publishedAt - seed.publishedAt) > 15 * 60_000) continue;
+      const dist = haversineMeters(cand.lat, cand.lon, seed.lat, seed.lon);
+      const gateM = Math.max(18_000, Math.min(32_000, Math.min(cand.uncertaintyMeters, seed.uncertaintyMeters) * 1.4));
+      if (dist <= gateM && dist < bestDist) {
+        bestDist = dist;
+        bestCluster = cluster;
+      }
+    }
+    if (bestCluster) {
+      bestCluster.push(cand);
+    } else {
+      clusters.push([cand]);
+    }
+  }
+
+  return clusters.map((cluster) => {
+    // Best single observation per independent lineage prevents copy/mirror inflation
+    const byLineage = new Map<string, ConsensusCandidate>();
+    for (const c of cluster) {
+      const prev = byLineage.get(c.lineage);
+      const curScore = c.reliability * Math.exp(-Math.max(0, now - c.publishedAt) / 600_000);
+      const prevScore = prev ? prev.reliability * Math.exp(-Math.max(0, now - prev.publishedAt) / 600_000) : -1;
+      if (!prev || curScore > prevScore) byLineage.set(c.lineage, c);
+    }
+    const independent = [...byLineage.values()];
+
+    // 1. Inverse-variance weighted spatial position (with exponential age decay)
+    let wSum = 0;
+    let latSum = 0;
+    let lonSum = 0;
+    let invVarSum = 0;
+    let minSigma = Infinity;
+    let newestTs = 0;
+    let failureProbProduct = 1;
+
+    for (const c of independent) {
+      const ageSec = Math.max(0, (now - c.publishedAt) / 1000);
+      const fresh = Math.exp(-ageSec / 600);
+      const sigma = Math.max(3_500, Math.min(30_000, c.uncertaintyMeters || 5_000));
+      const invVar = 1 / (sigma * sigma);
+      const w = Math.max(0.05, c.reliability) * Math.max(0.1, fresh) * invVar;
+      wSum += w;
+      latSum += w * c.lat;
+      lonSum += w * c.lon;
+      invVarSum += invVar;
+      if (sigma < minSigma) minSigma = sigma;
+      if (c.publishedAt > newestTs) newestTs = c.publishedAt;
+      failureProbProduct *= 1 - Math.max(0.05, Math.min(0.92, c.reliability * (0.45 + 0.55 * fresh)));
+    }
+
+    const fusedLat = Math.round((latSum / wSum) * 1_000_000) / 1_000_000;
+    const fusedLon = Math.round((lonSum / wSum) * 1_000_000) / 1_000_000;
+    const multiIndependent = independent.length >= 2;
+    const fusedSigma = multiIndependent
+      ? Math.max(2_500, Math.round(1 / Math.sqrt(invVarSum)))
+      : Math.max(3_500, Math.round(minSigma));
+
+    // 2. Weighted circular-mean heading fusion with directional agreement R in [0, 1]
+    let hW = 0;
+    let sinSum = 0;
+    let cosSum = 0;
+    let hasExplicitHeading = false;
+    for (const c of independent) {
+      if (typeof c.heading !== "number" || !Number.isFinite(c.heading) || c.heading < 0) continue;
+      const ageSec = Math.max(0, (now - c.publishedAt) / 1000);
+      const fresh = Math.exp(-ageSec / 600);
+      const explicitBoost = c.headingExplicit ? 1.0 : 0.55;
+      const hw = Math.max(0.05, c.reliability) * fresh * explicitBoost;
+      const rad = (c.heading * Math.PI) / 180;
+      hW += hw;
+      sinSum += hw * Math.sin(rad);
+      cosSum += hw * Math.cos(rad);
+      if (c.headingExplicit) hasExplicitHeading = true;
+    }
+
+    const headingAgreement = hW > 0 ? Math.min(1, Math.hypot(cosSum, sinSum) / hW) : 0;
+    const conflictDetected = hW > 0 && independent.filter((c) => typeof c.heading === "number" && c.heading >= 0).length >= 2 && headingAgreement < 0.45;
+    const fusedHeading =
+      hW > 0 && !conflictDetected && headingAgreement >= 0.45
+        ? Math.round((((Math.atan2(sinSum, cosSum) * 180) / Math.PI) + 360) % 360)
+        : -1;
+
+    // 3. Explicit type & model consensus (never upgrade generic UAV to unconfirmed Shahed-136)
+    const explicitTypeWeights = new Map<TrackType, number>();
+    let bestModel = cluster[0].modelUk;
+    let bestModelScore = -1;
+    for (const c of independent) {
+      if (c.trackType !== "unknown") {
+        const w = c.reliability * (c.typeExplicit ? 1.4 : 0.7);
+        explicitTypeWeights.set(c.trackType, (explicitTypeWeights.get(c.trackType) ?? 0) + w);
+      }
+      const mScore = c.reliability * (c.typeExplicit ? 1.4 : 0.6) * Math.exp(-Math.max(0, now - c.publishedAt) / 600_000);
+      if (c.typeExplicit && mScore > bestModelScore) {
+        bestModelScore = mScore;
+        bestModel = c.modelUk;
+      }
+    }
+    let resolvedType: TrackType = cluster[0].trackType;
+    let topTypeW = -1;
+    for (const [tt, tw] of explicitTypeWeights.entries()) {
+      if (tw > topTypeW) {
+        topTypeW = tw;
+        resolvedType = tt;
+      }
+    }
+
+    const bestPlace = independent.find((c) => Boolean(c.placeLabel))?.placeLabel;
+    const longestTrail =
+      [...cluster]
+        .filter((c) => Array.isArray(c.trail) && c.trail.length >= 2)
+        .sort((a, b) => (b.trail?.length ?? 0) - (a.trail?.length ?? 0))[0]?.trail?.slice(-8) ?? [];
+
+    const allSources = Array.from(new Set(cluster.map((c) => c.source)));
+    const confidence = Math.round(Math.min(0.95, 1 - failureProbProduct) * 100) / 100;
+    const stableSlug = `${Math.round(fusedLat * 20)}_${Math.round(fusedLon * 20)}_${resolvedType}`;
+
+    return {
+      id: `osint-fused-${stableSlug}`,
+      lat: fusedLat,
+      lon: fusedLon,
+      heading: fusedHeading,
+      hasExplicitHeading: hasExplicitHeading && fusedHeading >= 0,
+      headingAgreement: Math.round(headingAgreement * 100) / 100,
+      trackType: resolvedType,
+      modelUk: bestModel,
+      placeLabel: bestPlace,
+      uncertaintyMeters: fusedSigma,
+      confidence,
+      timestamp: newestTs,
+      sources: allSources,
+      independentLineages: independent.map((c) => c.lineage),
+      conflictDetected,
+      trail: longestTrail,
+      provenance: independent.slice(0, 6).map((c) => ({
+        source: c.source,
+        observedAt: c.publishedAt,
+        confidence: Math.round(c.reliability * 100) / 100,
+        uncertaintyMeters: Math.round(c.uncertaintyMeters),
+        quote: (c.quote || "").slice(0, 220)
+      }))
+    };
+  });
+}

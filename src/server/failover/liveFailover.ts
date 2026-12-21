@@ -12,7 +12,12 @@ import {
   parseChangedTimestamp as parseChangedTs,
   STANDING_OCCUPIED_ALERT_KEYS as STANDING_OCCUPIED_KEYS
 } from "../sources/alertsRegionCore.js";
-import { computeCorridorKinematics, correlateCorridorSequence } from "../core/dataQualityEngine.js";
+import {
+  correlateCorridorSequence,
+  fuseConsensusThreats,
+  type ConsensusCandidate
+} from "../core/dataQualityEngine.js";
+import { fetchAllPublicThreatRelays } from "../sources/publicThreatRelays.js";
 import { isHelicopterAirframe, shouldIngestAdsbContact } from "../sources/adsbClassifier.js";
 import {
   calculateBearing,
@@ -38,7 +43,20 @@ const FAILOVER_RSS_FEEDS: Array<{ id: string; label: string; url: string }> = [
   { id: "gov:Інтерфакс-Україна", label: "Інтерфакс-Україна", url: "https://interfax.com.ua/news/last.rss" },
   { id: "web:Українська Правда", label: "Українська Правда", url: "https://www.pravda.com.ua/rss/view_news/" },
   { id: "web:Цензор.НЕТ", label: "Цензор.НЕТ", url: "https://censor.net/includes/news_uk.xml" },
-  { id: "web:УНІАН", label: "УНІАН", url: "https://rss.unian.net/site/news_ukr.rss" }
+  { id: "web:УНІАН", label: "УНІАН", url: "https://rss.unian.net/site/news_ukr.rss" },
+  { id: "web:Еспресо", label: "Еспресо", url: "https://espreso.tv/rss" },
+  { id: "web:24 Канал", label: "24 Канал", url: "https://24tv.ua/rss/all.xml" },
+  { id: "web:LIGA.net", label: "LIGA.net", url: "https://news.liga.net/ua/all/rss.xml" },
+  { id: "web:NV.ua", label: "NV.ua", url: "https://nv.ua/ukr/rss/all.xml" },
+  { id: "web:РБК-Україна", label: "РБК-Україна", url: "https://www.rbc.ua/static/rss/ukrnet.strong.ukr.rss.xml" },
+  { id: "web:ТСН", label: "ТСН", url: "https://tsn.ua/rss/full.rss" },
+  { id: "web:Радіо Свобода", label: "Радіо Свобода", url: "https://www.radiosvoboda.org/api/zrqiteuuir" },
+  { id: "web:LB.ua", label: "LB.ua", url: "https://lb.ua/rss/ukr/news.xml" },
+  { id: "web:Главком", label: "Главком", url: "https://glavcom.ua/xml/rss.xml" },
+  { id: "web:ZAXID.NET", label: "ZAXID.NET", url: "https://zaxid.net/rss/all.xml" },
+  { id: "web:Дзеркало тижня", label: "Дзеркало тижня", url: "https://zn.ua/ukr/rss/full.rss" },
+  { id: "web:Фокус Україна", label: "Фокус Україна", url: "https://focus.ua/uk/modules/rss.php" },
+  { id: "web:Накипіло", label: "Накипіло (Харків)", url: "https://nakypilo.ua/feed/" }
 ];
 
 export interface FailoverRssItem {
@@ -392,11 +410,72 @@ export async function computeFailoverAlerts(now = Date.now(), renderSuspended = 
     return { source: "alerts.in.ua", regions: parseAlertsInUaSitrepOblasts(md, now) };
   };
 
+  const pollAlertsComUa = async (): Promise<{ source: string; regions: AlertRegion[] }> => {
+    const r = await fetch("https://alerts.com.ua/api/states", {
+      headers: { "User-Agent": USER_AGENT, Accept: "application/json" },
+      signal: AbortSignal.timeout(3_500)
+    });
+    if (!r.ok) throw new Error(`alerts.com.ua HTTP ${r.status}`);
+    const data = (await r.json()) as {
+      states?: Array<{ name?: string; alert?: boolean; changed?: string }>;
+    };
+    if (!Array.isArray(data.states)) throw new Error("alerts.com.ua invalid");
+    const regions: AlertRegion[] = [];
+    for (const st of data.states) {
+      if (!st?.alert || !st.name) continue;
+      const key = normalizeAlertKey(st.name);
+      const changedTs = parseChangedTs(st.changed);
+      if (!STANDING_OCCUPIED_KEYS.has(key) && (!changedTs || now - changedTs > 72 * 3600 * 1000)) continue;
+      regions.push({
+        id: key,
+        name: st.name,
+        active: true,
+        type: st.name.includes("область") ? "oblast" : "city",
+        updatedAt: now,
+        changedAt: st.changed || undefined,
+        startedAt: changedTs
+      });
+    }
+    return { source: "alerts.com.ua", regions };
+  };
+
+  const pollUbillingKlimenko = async (): Promise<{ source: string; regions: AlertRegion[] }> => {
+    const r = await fetch("https://ubilling.net.ua/aerialalerts/?source=klimenko&raw", {
+      headers: { "User-Agent": USER_AGENT, Accept: "application/json" },
+      signal: AbortSignal.timeout(3_500)
+    });
+    if (!r.ok) throw new Error(`ubilling-klimenko HTTP ${r.status}`);
+    const data = (await r.json()) as {
+      raw?: Record<string, { enabled?: boolean; enabled_at?: string | null }>;
+    };
+    if (!data.raw || typeof data.raw !== "object") throw new Error("ubilling-klimenko invalid");
+    const regions: AlertRegion[] = [];
+    for (const [nameRaw, st] of Object.entries(data.raw)) {
+      if (!st?.enabled) continue;
+      const name = nameRaw === "АР Крим" ? "Автономна Республіка Крим" : nameRaw;
+      const key = normalizeAlertKey(name);
+      const start = parseChangedTs(st.enabled_at);
+      if (!STANDING_OCCUPIED_KEYS.has(key) && (!start || now - start > 72 * 3600 * 1000)) continue;
+      regions.push({
+        id: key,
+        name,
+        active: true,
+        type: name.includes("область") ? "oblast" : "city",
+        updatedAt: now,
+        changedAt: st.enabled_at || undefined,
+        startedAt: start
+      });
+    }
+    return { source: "ubilling-klimenko", regions };
+  };
+
   const results = await Promise.allSettled([
     pollUbilling(),
     pollSirenPpUa(),
     pollVadim(),
-    pollSitrepOblasts()
+    pollSitrepOblasts(),
+    pollAlertsComUa(),
+    pollUbillingKlimenko()
   ]);
   const succeeded: string[] = [];
   const fused = new Map<string, AlertRegion>();
@@ -588,8 +667,9 @@ export async function computeFailoverTargets(now = Date.now(), renderSuspended =
     return targetsCache.payload;
   }
 
-  const [sitrepOutcome, adsbOutcome, alertsOutcome, rssOutcome, windOutcome] = await Promise.allSettled([
+  const [sitrepOutcome, relaysOutcome, adsbOutcome, alertsOutcome, rssOutcome, windOutcome] = await Promise.allSettled([
     fetchSitrepCached(2_000),
+    fetchAllPublicThreatRelays(now),
     fetchAdsbMilUkraine(now),
     computeFailoverAlerts(now, renderSuspended),
     fetchRssCorroborationCached(now),
@@ -610,9 +690,11 @@ export async function computeFailoverTargets(now = Date.now(), renderSuspended =
   const rssItems = rssOutcome.status === "fulfilled" ? rssOutcome.value.items : [];
   const windVector = windOutcome.status === "fulfilled" ? windOutcome.value : null;
 
+  // Gather ALL independent public threat observations for probabilistic consensus fusion
+  const consensusCandidates: ConsensusCandidate[] = [];
+
   if (sitrepOutcome.status === "fulfilled") {
     const parsed = parseAlertsInUaSitrep(sitrepOutcome.value, now);
-    // Parity with primary backend: ONLY §4 activeThreats (never §6 historical log!), with per-class TTLs
     const getMaxAgeMs = (tt: TrackType) =>
       tt === "bomb" ? 10 * 60_000 : tt === "munition" ? 14 * 60_000 : 35 * 60_000;
     const candidates: SitrepAirThreat[] = parsed.activeThreats.filter(
@@ -632,130 +714,105 @@ export async function computeFailoverTargets(now = Date.now(), renderSuspended =
         heading: st.heading
       }))
     );
-    const bestByObj = new Map<string, { ts: number; track: any }>();
 
     for (const st of candidates) {
       if (corridor.supersededIds.has(st.id)) continue;
       if (!isControlledUkraineLocation(st.place.lat, st.place.lon)) continue;
       if (isProtectedDefenseInfrastructureText(st.rawText)) continue;
 
-      const slug = st.place.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
-      const objId = `osint-sitrep-${slug}${st.trackType === "uav" ? "" : `-${st.trackType}`}`;
-      const prevBest = bestByObj.get(objId);
-      if (prevBest && prevBest.ts > st.publishedAt) continue;
-
       const corridorHeading = corridor.derivedHeadingById.get(st.id);
-      const isRecon = st.modelUk === "Розвідувальний БпЛА" || /розвід|recon/i.test(st.rawText);
-      const orientHeading =
-        typeof st.heading === "number"
-          ? st.heading
-          : typeof corridorHeading === "number"
-          ? corridorHeading
-          : !isRecon && st.isInboundApproach
-          ? inwardApproachHeading(st.place.lat, st.place.lon)
-          : undefined;
-
-      const isJet = isJetThreat(st);
-      const isBallistic =
-        st.trackType === "munition" && /баліст|іскандер|кинджал|циркон|ballistic|iskander/i.test(`${st.modelUk} ${st.rawText}`);
-      const kin = computeCorridorKinematics({
-        anchorLat: st.place.lat,
-        anchorLon: st.place.lon,
-        publishedAt: st.publishedAt,
-        now,
-        headingDeg: orientHeading,
-        trackType: st.trackType,
-        isJet,
-        isBallistic,
-        isInboundApproach: Boolean(st.isInboundApproach),
-        empiricalSpeedMs: corridor.derivedSpeedMsById.get(st.id),
-        windVector,
-        isSubregionFallback: Boolean(st.isSubregionFallback),
-        hasCorridorVerification: typeof corridorHeading === "number",
-        isManeuvering: Boolean(st.isManeuvering),
-        destLat: st.destinationPlace?.lat,
-        destLon: st.destinationPlace?.lon
-      });
-
-      const rssCorroborationCount = rssItems.filter(
-        (item) =>
-          typeof item.lat === "number" &&
-          typeof item.lon === "number" &&
-          Math.abs(item.publishedAt - st.publishedAt) <= 30 * 60_000 &&
-          haversineMeters(st.place.lat, st.place.lon, item.lat, item.lon) <= 60_000
-      ).length;
-
-      const insideUa = isInsideUkraineGeo(kin.lat, kin.lon);
-      const lat = insideUa ? kin.lat : st.place.lat;
-      const lon = insideUa ? kin.lon : st.place.lon;
-      const speed = insideUa ? kin.liveSpeedMs : 0;
+      const explicitHdg = typeof st.heading === "number" && Number.isFinite(st.heading) && st.heading >= 0;
       const routeLabel =
         st.destinationPlace && st.destinationPlace.nameUk !== st.place.nameUk
           ? `${st.place.nameUk} → ${st.destinationPlace.nameUk}`
           : st.place.nameUk;
-      const cleanQuote = stripPublicSourceText(st.rawText);
       const trail = corridor.trailById.get(st.id);
-      const confidence = st.isUnofficialMonitor
-        ? Math.min(0.76, 0.72 + (rssCorroborationCount > 0 ? 0.04 : 0))
-        : Math.min(0.95, 0.88 + (rssCorroborationCount > 0 ? 0.04 : 0));
 
-      bestByObj.set(objId, {
-        ts: st.publishedAt,
-        track: {
-          id: objId,
-          type: st.trackType,
-          dataCategory: "osint_message",
-          lat,
-          lon,
-          heading: typeof orientHeading === "number" ? orientHeading : -1,
-          measuredHeading: typeof orientHeading === "number" ? orientHeading : undefined,
-          speed,
-          timestamp: st.publishedAt,
-          confidence,
-          uncertaintyRadius: kin.uncertaintyMeters,
-          threatLevel: st.trackType === "munition" ? "critical" : "high",
-          model: `${st.modelUk} · ${routeLabel}`,
-          callsign: st.isUnofficialMonitor ? `Неофіційний · ${st.sourceLabel}` : st.sourceLabel,
-          measuredHistory: Array.isArray(trail) ? trail.slice(-5) : [],
-          evidence: [
-            st.isUnofficialMonitor ? "unofficial_monitor_signal" : "official_air_force_bulletin",
-            "alerts_in_ua_sitrep_verified",
-            "failover_live_upstream",
-            ...(typeof st.heading === "number"
-              ? ["explicit_air_force_heading"]
-              : typeof corridorHeading === "number"
-              ? ["corridor_sequence_verified"]
-              : []),
-            ...(rssCorroborationCount > 0 ? ["multi_source_rss_corroborated"] : []),
-            ...(windVector ? ["open_meteo_wind_compensated"] : [])
-          ],
-          evidenceFamilies: ["osint"],
-          provenanceChain: [
-            {
-              source: "alerts.in.ua",
-              sourceFamily: "osint",
-              observedAt: st.publishedAt,
-              receivedAt: now,
-              processedAt: now,
-              latencyMs: Math.max(0, now - st.publishedAt),
-              confidence,
-              evidence: ["alerts_in_ua_sitrep_verified"],
-              provenanceStr: cleanQuote.slice(0, 220)
-            }
-          ]
-        }
+      consensusCandidates.push({
+        id: st.id,
+        source: "alerts.in.ua",
+        lineage: st.isUnofficialMonitor ? "relay:alerts.in.ua:unofficial" : "origin:air_force_ps_zsu",
+        lat: st.place.lat,
+        lon: st.place.lon,
+        placeLabel: routeLabel,
+        trackType: st.trackType,
+        modelUk: st.modelUk,
+        typeExplicit: st.modelUk !== "БпЛА" && st.modelUk !== "БпЛА (тип не уточнено)",
+        heading: explicitHdg ? st.heading : typeof corridorHeading === "number" ? corridorHeading : undefined,
+        headingExplicit: explicitHdg,
+        uncertaintyMeters: st.isSubregionFallback ? 12_000 : 4_500,
+        reliability: st.isUnofficialMonitor ? 0.72 : 0.84,
+        publishedAt: st.publishedAt,
+        quote: stripPublicSourceText(st.rawText),
+        trail: Array.isArray(trail) && trail.length >= 2 ? trail : undefined
       });
     }
+  }
 
-    for (const entry of bestByObj.values()) {
-      tracks.push(entry.track);
-      osintCount++;
-    }
+  const relayOkSources: string[] = [];
+  if (relaysOutcome.status === "fulfilled") {
+    relayOkSources.push(...relaysOutcome.value.okSources);
+    consensusCandidates.push(...relaysOutcome.value.candidates);
+  }
+
+  // Fuse all responding relays via inverse-variance weighting, circular-mean heading & Noisy-OR reliability.
+  // Strictly ZERO fabricated speeds (speed: 0, measuredSpeed: undefined) and ZERO guessed frontline headings!
+  const fusedThreats = fuseConsensusThreats(consensusCandidates, now);
+  for (const ft of fusedThreats) {
+    if (!isInsideUkraineGeo(ft.lat, ft.lon)) continue;
+    const rssCorr = rssItems.filter(
+      (item) =>
+        typeof item.lat === "number" &&
+        typeof item.lon === "number" &&
+        Math.abs(item.publishedAt - ft.timestamp) <= 30 * 60_000 &&
+        haversineMeters(ft.lat, ft.lon, item.lat, item.lon) <= 60_000
+    ).length;
+    const boostedConfidence = Math.min(0.95, Math.round((ft.confidence + (rssCorr > 0 ? 0.03 : 0)) * 100) / 100);
+    const modelLabel = ft.placeLabel ? `${ft.modelUk} · ${ft.placeLabel}` : ft.modelUk;
+    tracks.push({
+      id: ft.id,
+      type: ft.trackType,
+      dataCategory: "osint_message",
+      lat: ft.lat,
+      lon: ft.lon,
+      heading: ft.heading,
+      measuredHeading: ft.hasExplicitHeading ? ft.heading : undefined,
+      speed: 0,
+      timestamp: ft.timestamp,
+      confidence: boostedConfidence,
+      uncertaintyRadius: ft.uncertaintyMeters,
+      threatLevel: ft.trackType === "munition" ? "critical" : "high",
+      model: modelLabel,
+      callsign: ft.sources.length > 1 ? `Консенсус (${ft.sources.length}): ${ft.sources.join("+")}` : ft.sources[0],
+      measuredHistory: ft.trail.slice(-5),
+      evidence: [
+        "multi_source_probabilistic_consensus",
+        `independent_sources:${ft.independentLineages.length}`,
+        `heading_agreement:${ft.headingAgreement}`,
+        ...(ft.conflictDetected ? ["heading_conflict_suppressed"] : []),
+        ...(rssCorr > 0 ? ["multi_source_rss_corroborated"] : []),
+        ...ft.sources.map((s) => `relay:${s}`)
+      ],
+      evidenceFamilies: ["osint"],
+      provenanceChain: ft.provenance.map((p) => ({
+        source: p.source,
+        sourceFamily: "osint",
+        observedAt: p.observedAt,
+        receivedAt: now,
+        processedAt: now,
+        latencyMs: Math.max(0, now - p.observedAt),
+        confidence: p.confidence,
+        evidence: [`uncertainty_m:${p.uncertaintyMeters}`],
+        provenanceStr: p.quote
+      }))
+    });
+    osintCount++;
   }
 
   const alertsData = alertsOutcome.status === "fulfilled" ? alertsOutcome.value : null;
   if (
     sitrepOutcome.status === "rejected" &&
+    relayOkSources.length === 0 &&
     adsbOutcome.status === "rejected" &&
     targetsCache.payload &&
     now - targetsCache.ts < 3 * 60_000
@@ -773,6 +830,7 @@ export async function computeFailoverTargets(now = Date.now(), renderSuspended =
 
   const activeSources: string[] = [
     ...(sitrepOutcome.status === "fulfilled" ? ["alerts.in.ua/llm"] : []),
+    ...relayOkSources,
     ...(adsbOutcome.status === "fulfilled" ? adsbOutcome.value.okSources : []),
     ...(rssOutcome.status === "fulfilled" ? rssOutcome.value.okSources : []),
     ...(windVector ? ["open-meteo"] : [])
@@ -784,7 +842,8 @@ export async function computeFailoverTargets(now = Date.now(), renderSuspended =
     renderStatus: renderSuspended ? "suspended" : "unreachable",
     activeSourcesCount: activeSources.length,
     activeSources,
-    totalConfiguredSources: 18,
+    totalConfiguredSources: 36,
+    consensusEngine: "inverse-variance+circular-mean+noisy-or",
     syncState: {
       mode: "failover_http",
       serverTime: now,

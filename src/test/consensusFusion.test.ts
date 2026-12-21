@@ -1,0 +1,234 @@
+import { describe, expect, it } from "vitest";
+import { fuseConsensusThreats, type ConsensusCandidate } from "../server/core/dataQualityEngine.js";
+
+describe("Probabilistic Multi-Source Consensus Fusion", () => {
+  const now = 1_760_000_000_000;
+
+  it("fuses independent sources via inverse-variance weighting without collapsing below 2.5 km floor", () => {
+    const candidates: ConsensusCandidate[] = [
+      {
+        id: "a1",
+        source: "neptun.in.ua",
+        lineage: "relay:neptun.in.ua",
+        lat: 50.0,
+        lon: 30.0,
+        trackType: "uav",
+        modelUk: "БпЛА (тип не уточнено)",
+        typeExplicit: false,
+        heading: 270,
+        headingExplicit: true,
+        uncertaintyMeters: 4_000,
+        reliability: 0.80,
+        publishedAt: now - 60_000
+      },
+      {
+        id: "b1",
+        source: "mapa.ua",
+        lineage: "relay:mapa.ua",
+        lat: 50.08,
+        lon: 30.0,
+        trackType: "uav",
+        modelUk: "БпЛА (тип не уточнено)",
+        typeExplicit: false,
+        heading: 265,
+        headingExplicit: true,
+        uncertaintyMeters: 12_000,
+        reliability: 0.72,
+        publishedAt: now - 300_000
+      }
+    ];
+
+    const fused = fuseConsensusThreats(candidates, now);
+    expect(fused).toHaveLength(1);
+    const t = fused[0];
+    // Fresher, higher-precision Neptun source (lat 50.0) must dominate stale wider Mapa source (lat 50.08)
+    expect(t.lat).toBeLessThan(50.015);
+    expect(t.uncertaintyMeters).toBeGreaterThanOrEqual(2_500);
+    expect(t.uncertaintyMeters).toBeLessThan(4_000);
+    expect(t.independentLineages).toHaveLength(2);
+    expect(t.confidence).toBeGreaterThan(0.8);
+    expect(t.confidence).toBeLessThanOrEqual(0.95);
+    expect(t.conflictDetected).toBe(false);
+    expect(t.heading).toBeGreaterThanOrEqual(264);
+    expect(t.heading).toBeLessThanOrEqual(271);
+  });
+
+  it("computes true circular-mean heading across 0°/360° wraparound", () => {
+    const fused = fuseConsensusThreats(
+      [
+        {
+          id: "n1",
+          source: "neptun.in.ua",
+          lineage: "relay:neptun.in.ua",
+          lat: 49.5,
+          lon: 31.0,
+          trackType: "uav",
+          modelUk: "БпЛА",
+          typeExplicit: false,
+          heading: 355,
+          headingExplicit: true,
+          uncertaintyMeters: 4_000,
+          reliability: 0.8,
+          publishedAt: now - 30_000
+        },
+        {
+          id: "n2",
+          source: "ua-alert.online",
+          lineage: "relay:ua-alert.online",
+          lat: 49.51,
+          lon: 31.0,
+          trackType: "uav",
+          modelUk: "БпЛА",
+          typeExplicit: false,
+          heading: 5,
+          headingExplicit: true,
+          uncertaintyMeters: 4_000,
+          reliability: 0.8,
+          publishedAt: now - 30_000
+        }
+      ],
+      now
+    );
+
+    expect(fused).toHaveLength(1);
+    expect(fused[0].heading === 0 || fused[0].heading === 360).toBe(true);
+    expect(fused[0].headingAgreement).toBeGreaterThan(0.98);
+    expect(fused[0].conflictDetected).toBe(false);
+  });
+
+  it("suppresses heading to -1 and flags conflict when sources contradict each other", () => {
+    const fused = fuseConsensusThreats(
+      [
+        {
+          id: "c1",
+          source: "neptun.in.ua",
+          lineage: "relay:neptun.in.ua",
+          lat: 49.5,
+          lon: 32.0,
+          trackType: "uav",
+          modelUk: "БпЛА",
+          typeExplicit: false,
+          heading: 90,
+          headingExplicit: true,
+          uncertaintyMeters: 5_000,
+          reliability: 0.78,
+          publishedAt: now - 30_000
+        },
+        {
+          id: "c2",
+          source: "mapa.ua",
+          lineage: "relay:mapa.ua",
+          lat: 49.5,
+          lon: 32.01,
+          trackType: "uav",
+          modelUk: "БпЛА",
+          typeExplicit: false,
+          heading: 270,
+          headingExplicit: true,
+          uncertaintyMeters: 5_000,
+          reliability: 0.78,
+          publishedAt: now - 30_000
+        }
+      ],
+      now
+    );
+
+    expect(fused).toHaveLength(1);
+    expect(fused[0].conflictDetected).toBe(true);
+    expect(fused[0].heading).toBe(-1);
+    expect(fused[0].hasExplicitHeading).toBe(false);
+  });
+
+  it("does not inflate reliability or shrink uncertainty when multiple copies share one origin lineage", () => {
+    const single = fuseConsensusThreats(
+      [
+        {
+          id: "s1",
+          source: "alerts.in.ua",
+          lineage: "origin:air_force_ps_zsu",
+          lat: 50.45,
+          lon: 30.52,
+          trackType: "uav",
+          modelUk: "БпЛА (тип не уточнено)",
+          typeExplicit: false,
+          uncertaintyMeters: 5_000,
+          reliability: 0.80,
+          publishedAt: now - 60_000
+        }
+      ],
+      now
+    );
+    const tripled = fuseConsensusThreats(
+      [
+        {
+          id: "s1",
+          source: "alerts.in.ua",
+          lineage: "origin:air_force_ps_zsu",
+          lat: 50.45,
+          lon: 30.52,
+          trackType: "uav",
+          modelUk: "БпЛА (тип не уточнено)",
+          typeExplicit: false,
+          uncertaintyMeters: 5_000,
+          reliability: 0.80,
+          publishedAt: now - 60_000
+        },
+        {
+          id: "s2",
+          source: "mirror-1",
+          lineage: "origin:air_force_ps_zsu",
+          lat: 50.45,
+          lon: 30.52,
+          trackType: "uav",
+          modelUk: "БпЛА (тип не уточнено)",
+          typeExplicit: false,
+          uncertaintyMeters: 5_000,
+          reliability: 0.80,
+          publishedAt: now - 60_000
+        },
+        {
+          id: "s3",
+          source: "mirror-2",
+          lineage: "origin:air_force_ps_zsu",
+          lat: 50.45,
+          lon: 30.52,
+          trackType: "uav",
+          modelUk: "БпЛА (тип не уточнено)",
+          typeExplicit: false,
+          uncertaintyMeters: 5_000,
+          reliability: 0.80,
+          publishedAt: now - 60_000
+        }
+      ],
+      now
+    );
+
+    expect(tripled[0].independentLineages).toHaveLength(1);
+    expect(tripled[0].confidence).toBe(single[0].confidence);
+    expect(tripled[0].uncertaintyMeters).toBe(single[0].uncertaintyMeters);
+    expect(tripled[0].uncertaintyMeters).toBeGreaterThanOrEqual(3_500);
+  });
+
+  it("keeps generic UAV untagged unless an independent source explicitly classifies it", () => {
+    const fused = fuseConsensusThreats(
+      [
+        {
+          id: "g1",
+          source: "neptun.in.ua",
+          lineage: "relay:neptun.in.ua",
+          lat: 48.5,
+          lon: 35.0,
+          trackType: "uav",
+          modelUk: "БпЛА (тип не уточнено)",
+          typeExplicit: false,
+          uncertaintyMeters: 5_000,
+          reliability: 0.72,
+          publishedAt: now - 60_000
+        }
+      ],
+      now
+    );
+    expect(fused[0].modelUk).toBe("БпЛА (тип не уточнено)");
+    expect(fused[0].modelUk).not.toMatch(/Shahed-136/i);
+  });
+});
