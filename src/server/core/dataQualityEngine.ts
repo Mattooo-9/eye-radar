@@ -956,7 +956,7 @@ export function fuseConsensusThreats(
       Number.isFinite(c.lon) &&
       Number.isFinite(c.publishedAt) &&
       c.publishedAt > 0 &&
-      now - c.publishedAt <= 35 * 60_000
+      now - c.publishedAt <= 25 * 60_000
   );
   if (valid.length === 0) return [];
 
@@ -991,6 +991,7 @@ export function fuseConsensusThreats(
     }
   }
 
+  const usedIds = new Set<string>();
   return clusters.map((cluster) => {
     // Best single observation per independent lineage prevents copy/mirror inflation
     const byLineage = new Map<string, ConsensusCandidate>();
@@ -1140,9 +1141,18 @@ export function fuseConsensusThreats(
     const allSources = Array.from(new Set(cluster.map((c) => c.source)));
     const confidence = Math.round(Math.min(0.95, 1 - failureProbProduct) * 100) / 100;
     const stableSlug = `${Math.round(fusedLat * 20)}_${Math.round(fusedLon * 20)}_${resolvedType}`;
+    let trackId = `osint-fused-${stableSlug}`;
+    if (usedIds.has(trackId)) {
+      trackId = `osint-fused-${Math.round(fusedLat * 100)}_${Math.round(fusedLon * 100)}_${resolvedType}`;
+    }
+    let suffix = 2;
+    while (usedIds.has(trackId)) {
+      trackId = `osint-fused-${Math.round(fusedLat * 100)}_${Math.round(fusedLon * 100)}_${resolvedType}_${suffix++}`;
+    }
+    usedIds.add(trackId);
 
     return {
-      id: `osint-fused-${stableSlug}`,
+      id: trackId,
       lat: fusedLat,
       lon: fusedLon,
       heading: fusedHeading,

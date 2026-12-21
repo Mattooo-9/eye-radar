@@ -696,7 +696,7 @@ export async function computeFailoverTargets(now = Date.now(), renderSuspended =
   if (sitrepOutcome.status === "fulfilled") {
     const parsed = parseAlertsInUaSitrep(sitrepOutcome.value, now);
     const getMaxAgeMs = (tt: TrackType) =>
-      tt === "bomb" ? 10 * 60_000 : tt === "munition" ? 14 * 60_000 : 35 * 60_000;
+      tt === "bomb" ? 10 * 60_000 : tt === "munition" ? 14 * 60_000 : 25 * 60_000;
     const candidates: SitrepAirThreat[] = parsed.activeThreats.filter(
       (t) => t.isTrackedTarget && now - t.publishedAt <= getMaxAgeMs(t.trackType)
     );
@@ -842,7 +842,7 @@ export async function computeFailoverTargets(now = Date.now(), renderSuspended =
     renderStatus: renderSuspended ? "suspended" : "unreachable",
     activeSourcesCount: activeSources.length,
     activeSources,
-    totalConfiguredSources: 36,
+    totalConfiguredSources: 40,
     consensusEngine: "inverse-variance+circular-mean+noisy-or",
     syncState: {
       mode: "failover_http",
@@ -869,8 +869,9 @@ export async function computeFailoverTargets(now = Date.now(), renderSuspended =
 
 export async function computeFailoverOsintFeed(limit = 25, now = Date.now()): Promise<any> {
   const maxItems = Math.max(1, Math.min(50, limit));
-  const [sitrepRes, rssRes] = await Promise.allSettled([
+  const [sitrepRes, relaysRes, rssRes] = await Promise.allSettled([
     fetchSitrepCached(4_000),
+    fetchAllPublicThreatRelays(now),
     fetchRssCorroborationCached(now)
   ]);
 
@@ -897,6 +898,29 @@ export async function computeFailoverOsintFeed(limit = 25, now = Date.now()): Pr
       });
     channels.push({ name: "alerts.in.ua/llm", status: "online", count: sitrepItems.length });
     items.push(...sitrepItems);
+  }
+
+  if (relaysRes.status === "fulfilled" && relaysRes.value.okSources.length > 0) {
+    const relayFeedItems = relaysRes.value.candidates
+      .filter((c) => !isProtectedDefenseInfrastructureText(c.quote || ""))
+      .map((c) => ({
+        id: `relay-feed-${c.id}`,
+        source: c.source,
+        timestamp: c.publishedAt,
+        publishedAt: c.publishedAt,
+        text: stripPublicSourceText(c.quote || `${c.modelUk}${c.placeLabel ? ` · ${c.placeLabel}` : ""}`).slice(0, 220),
+        lat: c.lat,
+        lon: c.lon,
+        ...(c.placeLabel ? { city: c.placeLabel } : {}),
+        type: c.trackType,
+        isUnofficial: true
+      }));
+    channels.push({
+      name: `Структуровані реле (${relaysRes.value.okSources.join(", ")})`,
+      status: "online",
+      count: relayFeedItems.length
+    });
+    items.push(...relayFeedItems);
   }
 
   if (rssRes.status === "fulfilled" && rssRes.value.okSources.length > 0) {

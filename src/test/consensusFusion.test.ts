@@ -288,4 +288,67 @@ describe("Probabilistic Multi-Source Consensus Fusion", () => {
     expect(fused[0].modelUk).toBe("БпЛА (тип не уточнено)");
     expect(fused[0].modelUk).not.toMatch(/Shahed-136/i);
   });
+
+  it("drops stale alerts older than 25 minutes and guarantees unique IDs for nearby distinct clusters", () => {
+    const staleAndPair = fuseConsensusThreats(
+      [
+        {
+          id: "stale-uav",
+          source: "neptun.in.ua",
+          lineage: "relay:neptun.in.ua",
+          lat: 49.0,
+          lon: 31.0,
+          trackType: "uav",
+          modelUk: "БпЛА (тип не уточнено)",
+          typeExplicit: false,
+          uncertaintyMeters: 5_000,
+          reliability: 0.78,
+          publishedAt: now - 26 * 60_000
+        },
+        {
+          id: "pair-a",
+          source: "neptun.in.ua",
+          lineage: "relay:neptun.in.ua",
+          lat: 50.0,
+          lon: 30.0,
+          trackType: "uav",
+          modelUk: "БпЛА (тип не уточнено)",
+          typeExplicit: false,
+          uncertaintyMeters: 5_000,
+          reliability: 0.80,
+          publishedAt: now - 60_000
+        },
+        {
+          id: "pair-b",
+          source: "mapa.ua",
+          lineage: "relay:mapa.ua",
+          lat: 50.02,
+          lon: 30.01,
+          trackType: "munition",
+          modelUk: "Ракета",
+          typeExplicit: true,
+          uncertaintyMeters: 5_000,
+          reliability: 0.80,
+          publishedAt: now - 60_000
+        },
+        {
+          id: "far-a",
+          source: "neptun.in.ua",
+          lineage: "relay:neptun.in.ua",
+          lat: 48.0,
+          lon: 35.0,
+          trackType: "uav",
+          modelUk: "БпЛА (тип не уточнено)",
+          typeExplicit: false,
+          uncertaintyMeters: 5_000,
+          reliability: 0.80,
+          publishedAt: now - 60_000
+        }
+      ],
+      now
+    );
+    expect(staleAndPair).toHaveLength(3);
+    const ids = new Set(staleAndPair.map((t) => t.id));
+    expect(ids.size).toBe(staleAndPair.length);
+  });
 });

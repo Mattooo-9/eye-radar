@@ -35,9 +35,11 @@ import {
   computeCorridorKinematics,
   correlateCorridorSequence,
   extractCitedPrimaryOrigin,
+  fuseConsensusThreats,
   getSourceLineageGroup,
   validatePublicWarningAuthenticity
 } from "../core/dataQualityEngine.js";
+import { fetchAllPublicThreatRelays } from "./publicThreatRelays.js";
 
 export { isActiveAirThreatBulletin };
 
@@ -504,6 +506,22 @@ export class PublicOsintFeedSource {
       recordsCount: 0,
       lastError: null
     });
+    for (const relay of [
+      { id: "relay:neptun.in.ua", label: "neptun.in.ua (Відкрите реле загроз)" },
+      { id: "relay:mapa.ua", label: "mapa.ua (Відкрите реле загроз)" },
+      { id: "relay:ua-alert.online", label: "ua-alert.online (Відкрите реле загроз)" }
+    ]) {
+      this.feedDiagnostics.set(relay.id, {
+        id: relay.id,
+        label: relay.label,
+        status: "pending",
+        httpStatus: null,
+        lastAttemptAt: 0,
+        lastSuccessAt: 0,
+        recordsCount: 0,
+        lastError: null
+      });
+    }
     for (const feed of OFFICIAL_WEB_RSS_FEEDS) {
       this.feedDiagnostics.set(feed.id, {
         id: feed.id,
@@ -903,9 +921,10 @@ export class PublicOsintFeedSource {
       headers: { "User-Agent": "EyeRadar/2.0 (Civil Airspace Awareness; Non-Telegram)" },
       signal: AbortSignal.timeout(4500)
     });
-    const [sitrepOutcome, alarmOutcome] = await Promise.allSettled([
+    const [sitrepOutcome, alarmOutcome, relaysOutcome] = await Promise.allSettled([
       sitrepFetchPromise ?? Promise.resolve(null),
-      alarmFetchPromise
+      alarmFetchPromise,
+      fetchAllPublicThreatRelays(now)
     ]);
 
     if (shouldPollSitrep) {
@@ -2036,6 +2055,71 @@ export class PublicOsintFeedSource {
       }
     }
 
+    if (relaysOutcome.status === "fulfilled") {
+      const okSet = new Set(relaysOutcome.value.okSources);
+      for (const relayName of ["neptun.in.ua", "mapa.ua", "ua-alert.online"]) {
+        const diagId = `relay:${relayName}`;
+        const relayCount = relaysOutcome.value.candidates.filter((c) => c.source === relayName).length;
+        this.recordFeedResult(diagId, `${relayName} (Відкрите реле загроз)`, {
+          ok: okSet.has(relayName),
+          httpStatus: okSet.has(relayName) ? 200 : null,
+          recordsCount: relayCount,
+          ...(okSet.has(relayName) ? {} : { error: "Реле недоступне або таймаут" }),
+          now
+        });
+      }
+
+      const fusedRelays = fuseConsensusThreats(relaysOutcome.value.candidates, now);
+      for (const ft of fusedRelays) {
+        if (!isControlledUkraineLocation(ft.lat, ft.lon)) continue;
+        const alreadyCovered = Array.from(bestByKey.values()).some(
+          (existingU) =>
+            typeof existingU.lat === "number" &&
+            typeof existingU.lon === "number" &&
+            haversineMeters(ft.lat, ft.lon, existingU.lat, existingU.lon) < 18_000
+        );
+        if (alreadyCovered) continue;
+
+        const modelLabel = ft.placeLabel ? `${ft.modelUk} · ${ft.placeLabel}` : ft.modelUk;
+        const topQuote = ft.provenance.map((p) => p.quote).find((q) => q.length > 0) || "";
+        bestByKey.set(
+          ft.id,
+          createUnifiedObservation({
+            source_id: ft.sources.length > 1 ? `relay:consensus:${ft.sources.join("+")}` : `relay:${ft.sources[0]}`,
+            source_family: "osint",
+            event_id: `${ft.id}-${Math.floor(ft.timestamp / 60000)}`,
+            object_id: ft.id,
+            observed_at: now,
+            published_at: ft.timestamp,
+            received_at: now,
+            lat: ft.lat,
+            lon: ft.lon,
+            heading: ft.hasExplicitHeading ? ft.heading : undefined,
+            speed: 0,
+            altitude: undefined,
+            object_type: ft.trackType,
+            model: modelLabel,
+            callsign: ft.sources.length > 1 ? `Консенсус (${ft.sources.length}): ${ft.sources.join("+")}` : ft.sources[0],
+            measurement_accuracy: ft.uncertaintyMeters,
+            source_quality: Math.min(0.95, ft.confidence),
+            confidence: Math.min(0.95, ft.confidence),
+            isSynthetic: false,
+            evidence: [
+              "multi_source_probabilistic_consensus",
+              `independent_sources:${ft.independentLineages.length}`,
+              `heading_agreement:${ft.headingAgreement}`,
+              ...(ft.conflictDetected ? ["heading_dominant_mode_conflict"] : []),
+              ...ft.sources.map((s) => `relay:${s}`)
+            ],
+            threatEvidence: ["multi_source_probabilistic_consensus"],
+            provenance: topQuote
+              ? `${ft.sources.join(" + ")}: «${topQuote.slice(0, 160)}»`
+              : `${ft.sources.join(" + ")}: ${modelLabel}`
+          })
+        );
+      }
+    }
+
     if (toPersist.length > 0) {
       void intelligenceStore.saveBulletins(toPersist);
     }
@@ -2225,7 +2309,7 @@ export class PublicOsintFeedSource {
                   ? "Реактивний БпЛА"
                   : /гербер|пароді|імітат|розвід|zala|supercam|орлан/i.test(combinedText)
                   ? "БпЛА-імітатор / розвідник"
-                  : "Ударний БпЛА";
+                  : "БпЛА (тип не уточнено)";
 
               const parsedRss = parseOsintBulletin(combinedText, effectiveTs, now)[0];
               const exists = this.recentCorroboratingBulletins.some(
