@@ -1,7 +1,6 @@
 // src/server/bot/messageDeletionService.ts
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
-import pg from "pg";
 import { getPool, query } from "../db/pool.js";
 import { RETENTION_POLICY } from "../core/lifecyclePolicy.js";
 import { createLogger } from "../observability/logger.js";
@@ -128,13 +127,16 @@ export function cleanupOutboundPacing(now = Date.now()): number {
   return removed;
 }
 
+const MAX_LOCAL_QUEUE_SIZE = 5_000;
+const DELETION_LEASE_MS = 60_000;
+
 export class MessageDeletionService {
-  private pool: pg.Pool | null = null;
   private isPostgresAvailable = false;
   private initPromise: Promise<void> | null = null;
   private localQueue = new Map<string, DeletionJob>();
   private readonly storagePath: string;
   private isProcessing = false;
+  private nextSweepNotBefore = 0;
   private lastSweepAt: number | null = null;
   private totalDeleted = 0;
   private totalErrors = 0;
@@ -192,12 +194,19 @@ export class MessageDeletionService {
     if (process.env.NODE_ENV === "test" && !process.env.TEST_POSTGRES) {
       return false;
     }
-    if (this.isPostgresAvailable && this.pool) return true;
+    const activePool = getPool();
+    if (!activePool) {
+      this.isPostgresAvailable = false;
+      return false;
+    }
+    if (this.isPostgresAvailable) return true;
     if (!this.initPromise) {
-      this.initPromise = this.initPostgres();
+      this.initPromise = this.initPostgres().finally(() => {
+        this.initPromise = null;
+      });
     }
     await this.initPromise;
-    return this.isPostgresAvailable;
+    return this.isPostgresAvailable && Boolean(getPool());
   }
 
   private async initPostgres(): Promise<void> {
@@ -211,10 +220,12 @@ export class MessageDeletionService {
         this.isPostgresAvailable = false;
         return;
       }
-      this.pool = sharedPool;
 
-      const client = await this.pool.connect();
+      const client = await sharedPool.connect();
       try {
+        await client.query(`
+          ALTER TABLE bot_message_deletion_queue ADD COLUMN IF NOT EXISTS locked_until BIGINT;
+        `).catch(() => {});
         await client.query(`
           CREATE TABLE IF NOT EXISTS bot_message_deletion_queue (
             chat_id BIGINT NOT NULL,
@@ -228,6 +239,7 @@ export class MessageDeletionService {
             category VARCHAR(32) DEFAULT 'standard',
             dedup_key VARCHAR(128),
             hold_until_clear BOOLEAN DEFAULT false,
+            locked_until BIGINT,
             last_error TEXT,
             PRIMARY KEY (chat_id, message_id)
           );
@@ -236,9 +248,11 @@ export class MessageDeletionService {
           ALTER TABLE bot_message_deletion_queue ADD COLUMN IF NOT EXISTS category VARCHAR(32) DEFAULT 'standard';
           ALTER TABLE bot_message_deletion_queue ADD COLUMN IF NOT EXISTS dedup_key VARCHAR(128);
           ALTER TABLE bot_message_deletion_queue ADD COLUMN IF NOT EXISTS hold_until_clear BOOLEAN DEFAULT false;
+          ALTER TABLE bot_message_deletion_queue ADD COLUMN IF NOT EXISTS locked_until BIGINT;
           CREATE INDEX IF NOT EXISTS idx_bmdq_delete_at ON bot_message_deletion_queue (delete_at) WHERE status = 'pending';
           CREATE INDEX IF NOT EXISTS idx_bmdq_status ON bot_message_deletion_queue (status);
           CREATE INDEX IF NOT EXISTS idx_bmdq_chat_dedup ON bot_message_deletion_queue (chat_id, dedup_key) WHERE status = 'pending';
+          CREATE INDEX IF NOT EXISTS idx_bmdq_hold_active ON bot_message_deletion_queue (chat_id, hold_until_clear) WHERE status = 'pending' AND hold_until_clear = true;
         `);
         this.isPostgresAvailable = true;
         // Hydrate surviving pending jobs from Neon PostgreSQL into localQueue immediately on startup
@@ -320,23 +334,35 @@ export class MessageDeletionService {
       holdUntilClear
     };
 
+    if (!this.localQueue.has(key) && this.localQueue.size >= MAX_LOCAL_QUEUE_SIZE) {
+      for (const [k, existing] of this.localQueue.entries()) {
+        if (!existing.holdUntilClear || existing.status !== "pending") {
+          this.localQueue.delete(k);
+          break;
+        }
+      }
+      if (this.localQueue.size >= MAX_LOCAL_QUEUE_SIZE) {
+        const oldestKey = this.localQueue.keys().next().value;
+        if (oldestKey !== undefined) this.localQueue.delete(oldestKey);
+      }
+    }
     this.localQueue.set(key, job);
     this.persistLocalStore();
 
-    await this.ensurePostgres();
-    if (this.isPostgresAvailable && this.pool) {
+    if (await this.ensurePostgres()) {
       try {
-        await this.pool.query(
+        await query(
           `INSERT INTO bot_message_deletion_queue
-            (chat_id, message_id, sent_at, delete_at, created_at, retry_count, status, category, dedup_key, hold_until_clear)
-           VALUES ($1, $2, $3, $4, $5, 0, 'pending', $6, $7, $8)
+            (chat_id, message_id, sent_at, delete_at, created_at, retry_count, status, category, dedup_key, hold_until_clear, locked_until)
+           VALUES ($1, $2, $3, $4, $5, 0, 'pending', $6, $7, $8, NULL)
            ON CONFLICT (chat_id, message_id) DO UPDATE SET
              sent_at = $3,
              delete_at = $4,
              status = 'pending',
              category = $6,
              dedup_key = $7,
-             hold_until_clear = $8`,
+             hold_until_clear = $8,
+             locked_until = NULL`,
           [chatId, messageId, now, deleteAt, now, category, opts.dedupKey ?? null, holdUntilClear]
         );
       } catch (err) {
@@ -356,10 +382,9 @@ export class MessageDeletionService {
       }
     }
 
-    await this.ensurePostgres();
-    if (this.isPostgresAvailable && this.pool) {
+    if (await this.ensurePostgres()) {
       try {
-        const res = await this.pool.query(
+        const res = await query(
           `SELECT message_id as "messageId"
            FROM bot_message_deletion_queue
            WHERE chat_id = $1 AND dedup_key = $2 AND status = 'pending'
@@ -403,10 +428,9 @@ export class MessageDeletionService {
       this.persistLocalStore();
     }
 
-    await this.ensurePostgres();
-    if (this.isPostgresAvailable && this.pool) {
+    if (await this.ensurePostgres()) {
       try {
-        const res = await this.pool.query(
+        const res = await query(
           `UPDATE bot_message_deletion_queue
            SET hold_until_clear = false,
                delete_at = $2
@@ -456,33 +480,43 @@ export class MessageDeletionService {
     botOrTelegram?: any,
     now = Date.now()
   ): Promise<{ deleted: number; errors: number }> {
-    if (this.isProcessing) return { deleted: 0, errors: 0 };
+    if (this.isProcessing || now < this.nextSweepNotBefore) return { deleted: 0, errors: 0 };
     this.isProcessing = true;
 
     let deletedCount = 0;
     let errorCount = 0;
     const safetyCutoff = now - RETENTION_POLICY.BOT_ACTIVE_WARNING_SAFETY_TTL_MS;
+    const leaseUntil = now + DELETION_LEASE_MS;
 
     try {
       const jobsToProcess: DeletionJob[] = [];
+      const pgReady = await this.ensurePostgres();
 
-      await this.ensurePostgres();
-      if (this.isPostgresAvailable && this.pool) {
+      if (pgReady) {
         try {
-          const res = await this.pool.query(
-            `SELECT chat_id as "chatId", message_id as "messageId", delete_at as "deleteAt",
-                    created_at as "createdAt", retry_count as "retryCount",
-                    category, dedup_key as "dedupKey", hold_until_clear as "holdUntilClear"
-             FROM bot_message_deletion_queue
-             WHERE status = 'pending'
-               AND (
-                 (COALESCE(hold_until_clear, false) = false AND delete_at <= $1)
-                 OR created_at <= $2
-               )
-             ORDER BY delete_at ASC
-             LIMIT 50
-             FOR UPDATE SKIP LOCKED`,
-            [now, safetyCutoff]
+          // Atomically claim rows with a 60s lease in a single UPDATE so concurrent Render/Vercel sweeps never double-delete.
+          const res = await query(
+            `WITH claimed AS (
+               SELECT chat_id, message_id
+               FROM bot_message_deletion_queue
+               WHERE status = 'pending'
+                 AND (locked_until IS NULL OR locked_until < $3)
+                 AND (
+                   (COALESCE(hold_until_clear, false) = false AND delete_at <= $1)
+                   OR created_at <= $2
+                 )
+               ORDER BY delete_at ASC
+               LIMIT 50
+               FOR UPDATE SKIP LOCKED
+             )
+             UPDATE bot_message_deletion_queue q
+             SET locked_until = $4
+             FROM claimed
+             WHERE q.chat_id = claimed.chat_id AND q.message_id = claimed.message_id
+             RETURNING q.chat_id as "chatId", q.message_id as "messageId", q.delete_at as "deleteAt",
+                       q.created_at as "createdAt", q.retry_count as "retryCount",
+                       q.category, q.dedup_key as "dedupKey", q.hold_until_clear as "holdUntilClear"`,
+            [now, safetyCutoff, now, leaseUntil]
           );
           for (const row of res.rows) {
             jobsToProcess.push({
@@ -541,8 +575,8 @@ export class MessageDeletionService {
                   parameters?: { retry_after?: number };
                 };
                 const desc = data.description || `HTTP ${res.status}`;
-                if (res.status === 429 && data.parameters?.retry_after) {
-                  retryAfterMs = Number(data.parameters.retry_after) * 1000;
+                if (res.status === 429) {
+                  retryAfterMs = Math.max(1_000, Math.min(60_000, Number(data.parameters?.retry_after || 5) * 1000));
                   throw new Error(desc);
                 }
                 throw new Error(desc);
@@ -559,10 +593,15 @@ export class MessageDeletionService {
           const errMsg = err?.message || String(err);
           const tgRetryAfter = err?.response?.parameters?.retry_after;
           if (typeof tgRetryAfter === "number" && tgRetryAfter > 0) {
-            retryAfterMs = tgRetryAfter * 1000;
+            retryAfterMs = Math.max(1_000, Math.min(60_000, tgRetryAfter * 1000));
           }
           if (isAlreadyAbsentTelegramError(errMsg)) {
             success = true;
+          } else if (isPermanentChatBlockedError(errMsg)) {
+            errorCount++;
+            job.status = "failed";
+            job.lastError = "chat_blocked_auto_disabled";
+            await this.deactivateBlockedChat(job.chatId);
           } else if (isNonRetryableTelegramError(errMsg)) {
             errorCount++;
             job.status = "failed";
@@ -572,6 +611,7 @@ export class MessageDeletionService {
             errorCount++;
             job.lastError = "telegram_rate_limited";
             job.deleteAt = now + retryAfterMs;
+            this.nextSweepNotBefore = now + retryAfterMs;
           } else {
             errorCount++;
             job.retryCount = (job.retryCount || 0) + 1;
@@ -589,28 +629,32 @@ export class MessageDeletionService {
           deletedCount++;
           this.localQueue.delete(key);
 
-          if (this.isPostgresAvailable && this.pool) {
+          if (pgReady && getPool()) {
             try {
-              await this.pool.query(
+              await query(
                 `UPDATE bot_message_deletion_queue
-                 SET status = 'completed', deleted_at = $3, last_error = NULL
+                 SET status = 'completed', deleted_at = $3, locked_until = NULL, last_error = NULL
                  WHERE chat_id = $1 AND message_id = $2`,
                 [job.chatId, job.messageId, now]
               );
             } catch {}
           }
-        } else if (this.isPostgresAvailable && this.pool) {
+        } else if (pgReady && getPool()) {
           try {
-            await this.pool.query(
+            await query(
               `UPDATE bot_message_deletion_queue
-               SET retry_count = $1, delete_at = $2, status = $3, last_error = $4
+               SET retry_count = $1, delete_at = $2, status = $3, locked_until = NULL, last_error = $4
                WHERE chat_id = $5 AND message_id = $6`,
               [job.retryCount, job.deleteAt, job.status, job.lastError, job.chatId, job.messageId]
             );
           } catch {}
         }
 
-        await new Promise((resolveDelay) => setTimeout(resolveDelay, 35));
+        // Stop hitting Telegram immediately on HTTP 429 rate-limit until retryAfterMs elapses
+        if (retryAfterMs !== null) {
+          break;
+        }
+        await new Promise((resolveDelay) => setTimeout(resolveDelay, 40));
       }
 
       // Prune completed/failed items from local memory map
@@ -635,12 +679,11 @@ export class MessageDeletionService {
     this.localQueue.delete(key);
     this.persistLocalStore();
 
-    await this.ensurePostgres();
-    if (this.isPostgresAvailable && this.pool) {
+    if (await this.ensurePostgres()) {
       try {
-        await this.pool.query(
+        await query(
           `UPDATE bot_message_deletion_queue
-           SET status = 'completed', deleted_at = $3, last_error = NULL
+           SET status = 'completed', deleted_at = $3, locked_until = NULL, last_error = NULL
            WHERE chat_id = $1 AND message_id = $2`,
           [chatId, messageId, Date.now()]
         );
@@ -653,10 +696,9 @@ export class MessageDeletionService {
     let purged = 0;
     const messageIds: number[] = [];
 
-    await this.ensurePostgres();
-    if (this.isPostgresAvailable && this.pool) {
+    if (await this.ensurePostgres()) {
       try {
-        const res = await this.pool.query(
+        const res = await query(
           `SELECT message_id as "messageId", category
            FROM bot_message_deletion_queue
            WHERE chat_id = $1 AND status = 'pending'`,
@@ -724,8 +766,8 @@ export class MessageDeletionService {
     let changedLocal = false;
     for (const [key, job] of this.localQueue.entries()) {
       if (job.chatId === chatId && job.status === "pending") {
-        job.status = "completed";
-        job.deletedAt = now;
+        job.status = "failed";
+        job.deletedAt = undefined;
         job.lastError = "chat_blocked_auto_disabled";
         this.localQueue.set(key, job);
         changedLocal = true;
@@ -742,7 +784,7 @@ export class MessageDeletionService {
           [chatId, now]
         );
         await query(
-          `UPDATE bot_message_deletion_queue SET status = 'completed', deleted_at = $2, last_error = 'chat_blocked_auto_disabled' WHERE chat_id = $1 AND status = 'pending'`,
+          `UPDATE bot_message_deletion_queue SET status = 'failed', deleted_at = NULL, locked_until = NULL, last_error = 'chat_blocked_auto_disabled' WHERE chat_id = $1 AND status = 'pending'`,
           [chatId, now]
         );
       } catch {
@@ -834,10 +876,11 @@ export async function sendBotMessage(
     };
     if (res.status === 429) {
       const retryAfterSec = Math.min(
-        Math.max(0.1, Number(data?.parameters?.retry_after || 1)),
-        5
+        Math.max(1, Number(data?.parameters?.retry_after || 2)),
+        30
       );
       await new Promise((resolve) => setTimeout(resolve, Math.round(retryAfterSec * 1000)));
+      await paceTelegramOutboundSend(numericChatId);
       res = await fetch(`https://api.telegram.org/bot${token}/${method}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -868,10 +911,14 @@ export async function sendBotMessage(
           if (options?.reply_markup) {
             editPayload.reply_markup = options.reply_markup;
           }
-          const { res: editRes, data: editData } = await postTelegramWith429Retry(
+          let { res: editRes, data: editData } = await postTelegramWith429Retry(
             "editMessageText",
             editPayload
           );
+          if (!editRes.ok && editData?.description?.toLowerCase().includes("can't parse entities")) {
+            delete editPayload.parse_mode;
+            ({ res: editRes, data: editData } = await postTelegramWith429Retry("editMessageText", editPayload));
+          }
 
           if (editRes.ok && editData.ok) {
             await messageDeletionService.scheduleDeletion(numericChatId, existingMsgId, {

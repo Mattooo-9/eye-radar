@@ -36,13 +36,13 @@ describe('Classification Engine with Probabilistic Alternatives & Hysteresis', (
   });
 
   it('applies hysteresis in transitional speed band (260 km/h) without sudden flip to jet', () => {
-    // 260 km/h at low altitude (150m) without jet acoustic or hint is a Shahed-136 diving or in tailwind
+    // 260 km/h at low altitude (150m) from physical telemetry without jet acoustic or hint stays piston Shahed-136 (hysteresis)
     const res = classifyAerialObject({
       claimedType: 'uav',
       speedMs: 260 / 3.6,
       altitudeM: 150,
       headingDeg: 310,
-      sources: ['osint']
+      sources: ['sdr']
     });
 
     expect(res.resolvedModel).toBe('Shahed-136');

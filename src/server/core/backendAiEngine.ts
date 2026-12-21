@@ -104,6 +104,17 @@ export class BackendAiEngine {
     const reasons: string[] = [];
     let violationScore = 0;
 
+    // Skip speed/stall aerodynamic penalties on textual OSINT bulletins (stationary or corridor-derived)
+    if (track.dataCategory === "osint_message") {
+      return {
+        trackId: track.id,
+        isKinematicAnomaly: false,
+        anomalyScore: 0,
+        reasons: [],
+        confidence: track.confidence
+      };
+    }
+
     const envelope = AERODYNAMIC_ENVELOPES[track.type] ?? AERODYNAMIC_ENVELOPES.unknown;
 
     // 1. Speed envelope check

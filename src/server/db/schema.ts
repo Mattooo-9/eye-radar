@@ -12,9 +12,11 @@ CREATE TABLE IF NOT EXISTS user_preferences (
   enabled BOOLEAN DEFAULT true,
   sound_enabled BOOLEAN DEFAULT true,
   last_alert_state BOOLEAN,
+  last_alert_level VARCHAR(16),
   last_notified BIGINT,
   updated_at BIGINT NOT NULL
 );
+ALTER TABLE user_preferences ADD COLUMN IF NOT EXISTS last_alert_level VARCHAR(16);
 CREATE INDEX IF NOT EXISTS idx_user_pref_enabled ON user_preferences (enabled);
 CREATE INDEX IF NOT EXISTS idx_user_pref_geo ON user_preferences (lat, lon) WHERE enabled = true;
 CREATE INDEX IF NOT EXISTS idx_user_pref_updated ON user_preferences (updated_at DESC);
@@ -40,6 +42,7 @@ ALTER TABLE bot_message_deletion_queue ADD COLUMN IF NOT EXISTS deleted_at BIGIN
 ALTER TABLE bot_message_deletion_queue ADD COLUMN IF NOT EXISTS category VARCHAR(32) DEFAULT 'standard';
 ALTER TABLE bot_message_deletion_queue ADD COLUMN IF NOT EXISTS dedup_key VARCHAR(128);
 ALTER TABLE bot_message_deletion_queue ADD COLUMN IF NOT EXISTS hold_until_clear BOOLEAN DEFAULT false;
+ALTER TABLE bot_message_deletion_queue ADD COLUMN IF NOT EXISTS locked_until BIGINT;
 CREATE INDEX IF NOT EXISTS idx_bmdq_delete_at ON bot_message_deletion_queue (delete_at) WHERE status = 'pending';
 CREATE INDEX IF NOT EXISTS idx_bmdq_chat_dedup ON bot_message_deletion_queue (chat_id, dedup_key) WHERE status = 'pending';
 CREATE INDEX IF NOT EXISTS idx_bmdq_hold_active ON bot_message_deletion_queue (chat_id, hold_until_clear) WHERE status = 'pending' AND hold_until_clear = true;

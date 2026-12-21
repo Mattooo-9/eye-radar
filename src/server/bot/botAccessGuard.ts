@@ -158,7 +158,7 @@ export async function setChatMenuButtonAccess(
     ? { type: "web_app", text: "📡 Радар", web_app: { url: webAppUrl } }
     : { type: "commands" };
   try {
-    await fetch(`https://api.telegram.org/bot${token}/setChatMenuButton`, {
+    const res = await fetch(`https://api.telegram.org/bot${token}/setChatMenuButton`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -167,7 +167,12 @@ export async function setChatMenuButtonAccess(
       }),
       signal: AbortSignal.timeout(5000)
     });
-  } catch {}
+    if (!res.ok) {
+      console.warn(`[botAccessGuard] setChatMenuButton HTTP ${res.status} (chatId=${chatId ?? "global"})`);
+    }
+  } catch (err) {
+    console.warn(`[botAccessGuard] setChatMenuButton error:`, err instanceof Error ? err.message : String(err));
+  }
 }
 
 /**

@@ -497,14 +497,14 @@ export function classifyAerialObject(input: ClassificationInput): Classification
 
       // For textual OSINT reports without physical radar speed/altitude measurements,
       // preserve the source-grounded model label instead of fabricating specific hardware variants.
-      if (isTextOsint && input.modelHint) {
+      if (isTextOsint) {
         const classEv = uniqEv(baseEvidence, threatEvidenceList, "osint_text_classification");
         return {
           resolvedType: "uav",
-          resolvedModel: input.modelHint,
-          confidence: Math.min(posConf, 0.85),
+          resolvedModel: input.modelHint?.trim() || "БпЛА (тип не уточнено)",
+          confidence: Math.min(posConf, input.modelHint?.trim() ? 0.85 : 0.72),
           positionConfidence: posConf,
-          classConfidence: 0.82,
+          classConfidence: input.modelHint?.trim() ? 0.82 : 0.65,
           classEvidence: classEv,
           threatEvidence: threatEvidenceList,
           evidence: classEv,

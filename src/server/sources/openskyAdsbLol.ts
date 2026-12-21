@@ -80,7 +80,8 @@ export class OpenskyAdsbLolSource {
         }
         if (res.status === 429) {
           const retrySec = Number(res.headers.get("retry-after") || 0);
-          lastErrorMsg = `adsb.lol HTTP 429 (ліміт запитів, пауза ${retrySec > 0 ? Math.min(retrySec, 180) : 75} с)`;
+          const boundedRetrySec = retrySec > 0 ? Math.min(Math.max(15, retrySec), 180) : 75;
+          lastErrorMsg = `adsb.lol HTTP 429 (ліміт запитів, пауза ${boundedRetrySec} с)`;
           continue; // Try regional fallback bucket before backing off
         }
         lastErrorMsg = `adsb.lol HTTP ${res.status}`;
@@ -91,7 +92,9 @@ export class OpenskyAdsbLolSource {
 
     if (!data) {
       if (lastErrorMsg.includes("HTTP 429")) {
-        this.backoffUntil = now + 75_000;
+        const m = lastErrorMsg.match(/пауза\s+(\d+)\s*с/);
+        const waitSec = m ? Number.parseInt(m[1], 10) : 75;
+        this.backoffUntil = now + waitSec * 1000;
       }
       throw new Error(lastErrorMsg);
     }
@@ -121,6 +124,10 @@ export class OpenskyAdsbLolSource {
     }
     for (const a of aircraftList) {
       if (
+        !a ||
+        typeof a.hex !== "string" ||
+        !a.hex.trim() ||
+        a.alt_baro === "ground" ||
         typeof a.lat !== "number" ||
         typeof a.lon !== "number" ||
         typeof a.gs !== "number" ||
@@ -128,11 +135,20 @@ export class OpenskyAdsbLolSource {
       ) {
         continue;
       }
+      const seenAgeSec =
+        typeof a.seen_pos === "number" && Number.isFinite(a.seen_pos)
+          ? a.seen_pos
+          : typeof (a as any).seen === "number" && Number.isFinite((a as any).seen)
+          ? (a as any).seen
+          : 0;
+      if (seenAgeSec > 25) {
+        continue;
+      }
       if (a.lat < 41.0 || a.lat > 56.0 || a.lon < 17.0 || a.lon > 43.0) {
         continue;
       }
 
-      const hex = a.hex.toLowerCase();
+      const hex = a.hex.trim().toLowerCase();
       const flight = (a.flight ?? "").trim().replace(/\s+/g, "");
       const callsign = flight || a.t || a.hex.toUpperCase();
       const gate = shouldIngestAdsbContact(a.lat, a.lon, callsign, a.desc, a.t);
@@ -148,8 +164,7 @@ export class OpenskyAdsbLolSource {
         altitudeM: altM
       });
       const accuracy = a.nac_p && a.nac_p >= 9 ? 30 : a.nac_p && a.nac_p >= 7 ? 100 : 350;
-      const objectId = flight ? `adsb-${flight}` : `adsb-${hex}`;
-      const seenAgeSec = Math.max(0, Math.min(2, a.seen_pos ?? 0));
+      const objectId = `adsb-${hex}`;
 
       obsMap.set(
         objectId,
@@ -158,7 +173,7 @@ export class OpenskyAdsbLolSource {
           source_family: "adsb",
           event_id: `adsb-${hex}-${now}`,
           object_id: objectId,
-          observed_at: now - seenAgeSec * 1000,
+          observed_at: now - Math.max(0, seenAgeSec) * 1000,
           lat: a.lat,
           lon: a.lon,
           speed: speedMs,
@@ -172,7 +187,7 @@ export class OpenskyAdsbLolSource {
             `hex_${hex}`,
             `squawk_${a.squawk || "none"}`,
             ...classified.evidence,
-            a.mlat ? "mlat_triangulated" : "direct_adsb"
+            Array.isArray(a.mlat) && a.mlat.length > 0 ? "mlat_triangulated" : "direct_adsb"
           ],
           provenance: `ADS-B.lol · ${classified.roleLabelUk} (${callsign})`,
           model: classified.normalizedModel,

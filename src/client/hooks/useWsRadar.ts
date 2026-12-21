@@ -11,6 +11,7 @@ import { trackStore, type ClientUncertaintyEvent } from "../lib/trackStore.js";
 import { OPENFREEMAP_DARK_STYLE_URL } from "../lib/mapStyles.js";
 import { filterTruthfulDisplayPackets } from "../lib/uiTruthfulnessGuard.js";
 import { fetchWithTimeout } from "../lib/compatFetch.js";
+import { safeStorageGet, safeStorageSet } from "../lib/safeStorage.js";
 
 export interface ImpactEvent {
   id: string;
@@ -61,15 +62,13 @@ export const useWsRadar = (
 ) => {
   const [packets, setPackets] = useState<TrackPacket[]>(() => {
     try {
-      if (typeof localStorage !== "undefined") {
-        const raw = localStorage.getItem("eye-radar-tracks-v2");
-        if (raw) {
-          const parsed = JSON.parse(raw) as { ts?: number; tracks?: TrackPacket[] };
-          if (parsed?.ts && Date.now() - parsed.ts < 180_000 && Array.isArray(parsed.tracks) && parsed.tracks.length > 0) {
-            const cleanTracks = filterTruthfulDisplayPackets(parsed.tracks);
-            trackStore.replaceSnapshot(cleanTracks);
-            return cleanTracks;
-          }
+      const raw = safeStorageGet("eye-radar-tracks-v2");
+      if (raw) {
+        const parsed = JSON.parse(raw) as { ts?: number; tracks?: TrackPacket[] };
+        if (parsed?.ts && Date.now() - parsed.ts < 180_000 && Array.isArray(parsed.tracks) && parsed.tracks.length > 0) {
+          const cleanTracks = filterTruthfulDisplayPackets(parsed.tracks);
+          trackStore.replaceSnapshot(cleanTracks);
+          return cleanTracks;
         }
       }
     } catch {}
@@ -118,11 +117,9 @@ export const useWsRadar = (
     const sig = cleanTracks.map((t) => `${t[0]}:${t[1]}`).join("|");
     const structureChanged = sig !== lastTrackSigRef.current;
     lastTrackSigRef.current = sig;
-    if (now - lastSessionSaveRef.current > 3_000 || (cleanTracks.length === 0 && packets.length > 0)) {
+    if (now - lastSessionSaveRef.current > 3_000 || cleanTracks.length === 0) {
       lastSessionSaveRef.current = now;
-      try {
-        localStorage.setItem("eye-radar-tracks-v2", JSON.stringify({ ts: now, tracks: cleanTracks }));
-      } catch {}
+      safeStorageSet("eye-radar-tracks-v2", JSON.stringify({ ts: now, tracks: cleanTracks }));
     }
     if (immediate || structureChanged || now - lastSetPacketsTime.current > THROTTLE_MS) {
       lastSetPacketsTime.current = now;
@@ -187,10 +184,18 @@ export const useWsRadar = (
             }
           }
         };
-        // On worker error fall back to main‑thread decoding and immediately request fresh snapshot + HTTP sync
+        // On worker error terminate cleanly, seed fallback map from trackStore, and request fresh snapshot + HTTP sync
         worker.onerror = (e) => {
           console.warn("[worker] error, falling back to main‑thread decoding", e.message);
+          try {
+            worker.terminate();
+          } catch {}
           workerRef.current = null;
+          workerPendingSinceRef.current = 0;
+          fallbackTracksMap.current.clear();
+          for (const t of trackStore.getAllTracks()) {
+            fallbackTracksMap.current.set(t[0], t);
+          }
           if (socketRef.current?.readyState === WebSocket.OPEN) {
             try {
               socketRef.current.send(JSON.stringify([8, 0]));
@@ -252,16 +257,42 @@ export const useWsRadar = (
       return CLOUD_WS_URL;
     };
 
+    const retryNotBefore = new Map<string, number>();
+    let pollInFlight = false;
+    let pollReqId = 0;
+    let lastAuxFetchAt = 0;
+    let consecutiveEmptyTargets = 0;
+    let retryTimerId: number | null = null;
+
+    const parseRetryAfterMs = (headerVal: string | null): number => {
+      if (!headerVal) return 0;
+      const secs = Number(headerVal);
+      if (Number.isFinite(secs) && secs > 0) return Math.min(60_000, secs * 1000);
+      const dateMs = Date.parse(headerVal);
+      if (Number.isFinite(dateMs)) return Math.min(60_000, Math.max(0, dateMs - Date.now()));
+      return 0;
+    };
+
     const fetchEndpointWithCloudFallback = async (path: string): Promise<Response | null> => {
+      const blockedUntil = retryNotBefore.get(path) ?? 0;
+      if (Date.now() < blockedUntil) return null;
       try {
         const res = await fetchWithTimeout(path, 6_000);
         if (res.ok) return res;
+        if (res.status === 503 || res.status === 429) {
+          const waitMs = parseRetryAfterMs(res.headers.get("retry-after"));
+          if (waitMs > 0) retryNotBefore.set(path, Date.now() + waitMs);
+        }
       } catch {}
       // Only hit direct Render origin if the Vercel failover route itself failed (network/5xx)
       if (!failoverActiveRef.current) {
         try {
           const res2 = await fetchWithTimeout(`${CLOUD_API_BASE}${path}`, 4_500);
           if (res2.ok) return res2;
+          if (res2.status === 503 || res2.status === 429) {
+            const waitMs = parseRetryAfterMs(res2.headers.get("retry-after"));
+            if (waitMs > 0) retryNotBefore.set(path, Date.now() + waitMs);
+          }
         } catch {}
       }
       return null;
@@ -269,113 +300,139 @@ export const useWsRadar = (
 
     const pollFallback = async (forceTargets = false): Promise<boolean> => {
       if (unmounted) return false;
+      if (!forceTargets && typeof document !== "undefined" && document.hidden) return false;
+      if (pollInFlight && !forceTargets) return false;
+      pollInFlight = true;
+      const myReqId = ++pollReqId;
       const nowPoll = Date.now();
       const wsHealthyAndFresh =
         socketRef.current?.readyState === WebSocket.OPEN &&
         nowPoll - lastTrackSyncAtRef.current < 10_000;
       const dueForPeriodicReconcile = nowPoll - lastHttpReconcileAtRef.current >= (failoverActiveRef.current ? 2_000 : 15_000);
       const shouldFetchTargets = forceTargets || !wsHealthyAndFresh || dueForPeriodicReconcile;
+      const shouldFetchAux = forceTargets || !wsHealthyAndFresh || nowPoll - lastAuxFetchAt >= 15_000;
+      if (shouldFetchAux) lastAuxFetchAt = nowPoll;
       let syncedTargets = false;
 
-      // Isolated parallel fetches: a failure in impacts or thermal/uncertainty NEVER blocks live targets!
-      const [targetsOutcome, impactsOutcome, uncertaintyOutcome] = await Promise.allSettled([
-        shouldFetchTargets ? fetchEndpointWithCloudFallback("/api/targets") : Promise.resolve(null),
-        fetchEndpointWithCloudFallback("/api/impacts"),
-        fetchEndpointWithCloudFallback("/api/uncertainty-events")
-      ]);
+      try {
+        // Isolated parallel fetches: a failure in impacts or thermal/uncertainty NEVER blocks live targets!
+        const [targetsOutcome, impactsOutcome, uncertaintyOutcome] = await Promise.allSettled([
+          shouldFetchTargets ? fetchEndpointWithCloudFallback("/api/targets") : Promise.resolve(null),
+          shouldFetchAux ? fetchEndpointWithCloudFallback("/api/impacts") : Promise.resolve(null),
+          shouldFetchAux ? fetchEndpointWithCloudFallback("/api/uncertainty-events") : Promise.resolve(null)
+        ]);
 
-      if (unmounted) return false;
+        if (unmounted || myReqId !== pollReqId) return false;
 
-      if (targetsOutcome.status === "fulfilled" && targetsOutcome.value) {
-        try {
-          const data = (await targetsOutcome.value.json()) as TargetApiResponse & { failoverActive?: boolean };
-          if (Array.isArray(data.tracks)) {
-            syncedTargets = true;
-            const isFailoverPayload = Boolean(data.failoverActive);
-            failoverActiveRef.current = isFailoverPayload;
-            const syncNow = Date.now();
-            setLastSyncAt(syncNow);
-            if (isFailoverPayload) {
-              setDataMode("failover");
-            } else if (socketRef.current?.readyState === WebSocket.OPEN) {
-              setDataMode("ws");
-            } else {
-              setDataMode("failover");
-            }
-            const converted: TrackPacket[] = data.tracks.map((t) => {
-              const isTextual =
-                t.dataCategory === "osint_message" ||
-                t.dataCategory === "unverified_report" ||
-                t.id.startsWith("osint-") ||
-                t.id.startsWith("citizen-");
-              const resolvedHeading = isTextual
-                ? (typeof t.measuredHeading === "number" && Number.isFinite(t.measuredHeading)
-                    ? t.measuredHeading
-                    : typeof t.heading === "number" && t.heading >= 0
-                    ? t.heading
-                    : -1)
-                : t.heading;
-              return [
-                t.id,
-                t.type,
-                t.lat,
-                t.lon,
-                resolvedHeading,
-                t.speed,
-                t.timestamp,
-                t.confidence,
-                t.uncertaintyRadius,
-                t.threatLevel as ThreatLevel | undefined,
-                t.altitude,
-                t.model,
-                t.callsign
-              ];
-            });
-            const cleanConverted = filterTruthfulDisplayPackets(converted);
-            lastTrackSyncAtRef.current = Date.now();
-            lastHttpReconcileAtRef.current = lastTrackSyncAtRef.current;
-            trackStore.replaceSnapshot(cleanConverted);
-            for (const t of data.tracks) {
-              if (Array.isArray(t.measuredHistory) && t.measuredHistory.length >= 2) {
-                trackStore.seedTrail(
-                  t.id,
-                  t.measuredHistory.map(([hLat, hLon]) => [hLat, hLon] as [number, number])
-                );
+        if (targetsOutcome.status === "fulfilled" && targetsOutcome.value) {
+          try {
+            const data = (await targetsOutcome.value.json()) as TargetApiResponse & { failoverActive?: boolean };
+            if (Array.isArray(data.tracks)) {
+              syncedTargets = true;
+              const isFailoverPayload = Boolean(data.failoverActive);
+              if (data.tracks.length === 0 && isFailoverPayload && trackStore.getAllTracks().length > 0 && consecutiveEmptyTargets < 1) {
+                consecutiveEmptyTargets += 1;
+              } else {
+                consecutiveEmptyTargets = 0;
+                failoverActiveRef.current = isFailoverPayload;
+                const syncNow = Date.now();
+                setLastSyncAt(syncNow);
+                if (isFailoverPayload) {
+                  setDataMode("failover");
+                } else if (socketRef.current?.readyState === WebSocket.OPEN) {
+                  setDataMode("ws");
+                } else {
+                  setDataMode("failover");
+                }
+                const converted: TrackPacket[] = data.tracks.map((t) => {
+                  const isTextual =
+                    t.dataCategory === "osint_message" ||
+                    t.dataCategory === "unverified_report" ||
+                    t.id.startsWith("osint-") ||
+                    t.id.startsWith("citizen-");
+                  const resolvedHeading = isTextual
+                    ? (typeof t.measuredHeading === "number" && Number.isFinite(t.measuredHeading)
+                        ? t.measuredHeading
+                        : typeof t.heading === "number" && t.heading >= 0
+                        ? t.heading
+                        : -1)
+                    : t.heading;
+                  return [
+                    t.id,
+                    t.type,
+                    t.lat,
+                    t.lon,
+                    resolvedHeading,
+                    t.speed,
+                    t.timestamp,
+                    t.confidence,
+                    t.uncertaintyRadius,
+                    t.threatLevel as ThreatLevel | undefined,
+                    t.altitude,
+                    t.model,
+                    t.callsign
+                  ];
+                });
+                const cleanConverted = filterTruthfulDisplayPackets(converted);
+                lastTrackSyncAtRef.current = Date.now();
+                lastHttpReconcileAtRef.current = lastTrackSyncAtRef.current;
+                trackStore.replaceSnapshot(cleanConverted);
+                for (const t of data.tracks) {
+                  if (Array.isArray(t.measuredHistory) && t.measuredHistory.length >= 2) {
+                    trackStore.seedTrail(
+                      t.id,
+                      t.measuredHistory.map(([hLat, hLon]) => [hLat, hLon] as [number, number])
+                    );
+                  }
+                }
+                throttledSetPackets(cleanConverted, true);
+                const nowSave = Date.now();
+                if (nowSave - lastSessionSaveRef.current > 3_000 || cleanConverted.length === 0) {
+                  lastSessionSaveRef.current = nowSave;
+                  safeStorageSet("eye-radar-tracks-v2", JSON.stringify({ ts: nowSave, tracks: cleanConverted }));
+                }
               }
             }
-            throttledSetPackets(cleanConverted, true);
-            const nowSave = Date.now();
-            if (nowSave - lastSessionSaveRef.current > 3_000 || cleanConverted.length === 0) {
-              lastSessionSaveRef.current = nowSave;
-              try {
-                localStorage.setItem("eye-radar-tracks-v2", JSON.stringify({ ts: nowSave, tracks: cleanConverted }));
-              } catch {}
+          } catch {}
+        }
+
+        if (impactsOutcome.status === "fulfilled" && impactsOutcome.value) {
+          try {
+            const impactData = (await impactsOutcome.value.json()) as { events?: ImpactEvent[] };
+            if (Array.isArray(impactData.events)) {
+              trackStore.setImpacts(impactData.events);
+              setImpacts(impactData.events);
             }
-          }
-        } catch {}
-      }
+          } catch {}
+        }
 
-      if (impactsOutcome.status === "fulfilled" && impactsOutcome.value) {
-        try {
-          const impactData = (await impactsOutcome.value.json()) as { events?: ImpactEvent[] };
-          if (Array.isArray(impactData.events)) {
-            trackStore.setImpacts(impactData.events);
-            setImpacts(impactData.events);
-          }
-        } catch {}
-      }
+        if (uncertaintyOutcome.status === "fulfilled" && uncertaintyOutcome.value) {
+          try {
+            const uData = (await uncertaintyOutcome.value.json()) as { events?: ClientUncertaintyEvent[] };
+            if (Array.isArray(uData.events)) {
+              trackStore.setUncertaintyEvents(uData.events);
+              setUncertaintyEvents(uData.events);
+            }
+          } catch {}
+        }
 
-      if (uncertaintyOutcome.status === "fulfilled" && uncertaintyOutcome.value) {
-        try {
-          const uData = (await uncertaintyOutcome.value.json()) as { events?: ClientUncertaintyEvent[] };
-          if (Array.isArray(uData.events)) {
-            trackStore.setUncertaintyEvents(uData.events);
-            setUncertaintyEvents(uData.events);
-          }
-        } catch {}
+        return syncedTargets;
+      } finally {
+        if (myReqId === pollReqId) {
+          pollInFlight = false;
+        }
       }
+    };
 
-      return syncedTargets;
+    const detachAndCloseSocket = (sock: WebSocket | null) => {
+      if (!sock) return;
+      try {
+        sock.onopen = null;
+        sock.onclose = null;
+        sock.onerror = null;
+        sock.onmessage = null;
+        sock.close();
+      } catch {}
     };
 
     let activeWsUrl = determineWsUrl();
@@ -400,18 +457,16 @@ export const useWsRadar = (
               failoverActiveRef.current = true;
               setDataMode("failover");
               reconnectDelayRef.current = 45_000;
-              try {
-                socketRef.current?.close();
-              } catch {}
+              detachAndCloseSocket(socketRef.current);
+              socketRef.current = null;
               return;
             }
             failoverActiveRef.current = false;
             const resolved = determineWsUrl(config.wsUrl);
             if (resolved !== activeWsUrl) {
               activeWsUrl = resolved;
-              try {
-                socketRef.current?.close();
-              } catch {}
+              detachAndCloseSocket(socketRef.current);
+              socketRef.current = null;
               connect(resolved);
             }
           })
@@ -428,12 +483,16 @@ export const useWsRadar = (
       }
 
       try {
+        if (socketRef.current) {
+          detachAndCloseSocket(socketRef.current);
+          socketRef.current = null;
+        }
         const socket = new WebSocket(wsUrl);
         socket.binaryType = "arraybuffer";
         socketRef.current = socket;
 
         socket.onopen = () => {
-          if (unmounted) return;
+          if (unmounted || socketRef.current !== socket) return;
           failoverActiveRef.current = false;
           reconnectDelayRef.current = 1500;
           lastWsFrameAtRef.current = Date.now();
@@ -450,7 +509,8 @@ export const useWsRadar = (
         };
 
         socket.onclose = () => {
-          if (unmounted) return;
+          if (unmounted || socketRef.current !== socket) return;
+          socketRef.current = null;
           setConnectionState("closed");
           if (reconnectTimerRef.current) {
             clearTimeout(reconnectTimerRef.current);
@@ -467,11 +527,14 @@ export const useWsRadar = (
         };
 
         socket.onerror = () => {
-          socket.close();
+          if (unmounted || socketRef.current !== socket) return;
+          try {
+            socket.close();
+          } catch {}
         };
 
         socket.onmessage = (event: MessageEvent) => {
-          if (unmounted) return;
+          if (unmounted || socketRef.current !== socket) return;
           lastWsFrameAtRef.current = Date.now();
 
           const processBinaryPayload = (buffer: ArrayBuffer) => {
@@ -497,6 +560,15 @@ export const useWsRadar = (
                 } catch {}
                 workerRef.current = null;
                 workerPendingSinceRef.current = 0;
+                fallbackTracksMap.current.clear();
+                for (const t of trackStore.getAllTracks()) {
+                  fallbackTracksMap.current.set(t[0], t);
+                }
+                if (socketRef.current?.readyState === WebSocket.OPEN) {
+                  try {
+                    socketRef.current.send(JSON.stringify([8, 0]));
+                  } catch {}
+                }
               } else {
                 workerPendingSinceRef.current = workerPendingSinceRef.current || Date.now();
                 // Offload decoding to Web Worker using transferable ArrayBuffer
@@ -544,7 +616,7 @@ export const useWsRadar = (
           if (event.data instanceof Blob) {
             readBlobAsArrayBuffer(event.data)
               .then((buf) => {
-                if (!unmounted) processBinaryPayload(buf);
+                if (!unmounted && socketRef.current === socket) processBinaryPayload(buf);
               })
               .catch((err) => {
                 console.warn("[ws] Failed to read Blob frame", err);
@@ -602,9 +674,7 @@ export const useWsRadar = (
         } catch {}
       } else {
         // Closed or half-open mobile zombie socket: tear down and reconnect immediately
-        try {
-          ws?.close();
-        } catch {}
+        detachAndCloseSocket(ws);
         socketRef.current = null;
         void connect();
       }
@@ -626,9 +696,7 @@ export const useWsRadar = (
         reconnectTimerRef.current = null;
       }
       if (!socketRef.current || socketRef.current.readyState !== WebSocket.OPEN) {
-        try {
-          socketRef.current?.close();
-        } catch {}
+        detachAndCloseSocket(socketRef.current);
         socketRef.current = null;
         void connect();
       }
@@ -659,17 +727,16 @@ export const useWsRadar = (
       const ws = socketRef.current;
       if (ws && ws.readyState === WebSocket.OPEN && Date.now() - lastWsFrameAtRef.current > 20_000) {
         // Half-open zombie WebSocket watchdog: force clean reconnect + HTTP sync so autonomous updates never stall
-        try {
-          ws.close();
-        } catch {}
+        detachAndCloseSocket(ws);
         socketRef.current = null;
         void connect();
         void pollFallback(true);
         return;
       }
       void pollFallback(false).then((synced) => {
-        if (!synced && !unmounted && failoverActiveRef.current) {
-          window.setTimeout(() => {
+        if (!synced && !unmounted && failoverActiveRef.current && retryTimerId === null) {
+          retryTimerId = window.setTimeout(() => {
+            retryTimerId = null;
             if (!unmounted) void pollFallback(true);
           }, 2_500);
         }
@@ -700,13 +767,22 @@ export const useWsRadar = (
       }
       if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
       if (pollTimerRef.current) clearInterval(pollTimerRef.current);
+      if (retryTimerId !== null) {
+        clearTimeout(retryTimerId);
+        retryTimerId = null;
+      }
+      if (setPacketsThrottleTimer.current) {
+        clearTimeout(setPacketsThrottleTimer.current);
+        setPacketsThrottleTimer.current = null;
+      }
       for (const tid of startupRetryTimers) clearTimeout(tid);
       clearInterval(telemetryInterval);
       if (workerRef.current) {
         workerRef.current.terminate();
         workerRef.current = null;
       }
-      socketRef.current?.close();
+      detachAndCloseSocket(socketRef.current);
+      socketRef.current = null;
     };
   }, []);
 

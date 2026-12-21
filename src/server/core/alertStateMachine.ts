@@ -224,6 +224,20 @@ export class AlertStateMachine {
     return notifications;
   }
 
+  pruneStale(now = Date.now(), activeTrackIds?: Set<string>): number {
+    let removed = 0;
+    for (const [key, record] of this.lifecycles.entries()) {
+      if (
+        now - record.lastEvaluatedAt > 15 * 60_000 ||
+        (activeTrackIds && !activeTrackIds.has(record.trackId) && record.state === "CLEARED")
+      ) {
+        this.lifecycles.delete(key);
+        removed++;
+      }
+    }
+    return removed;
+  }
+
   getRecord(chatId: number, trackId: string): TrackStateRecord | undefined {
     return this.lifecycles.get(this.getKey(chatId, trackId));
   }

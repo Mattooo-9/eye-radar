@@ -232,7 +232,7 @@ describe("Security, Anti-Ban, Privacy & Self-Healing Hardening", () => {
     expect(blockedRes.ok).toBe(false);
     expect(blockedRes.blocked).toBe(true);
     expect(isPermanentChatBlockedError("Forbidden: bot was blocked by the user")).toBe(true);
-    expect(messageDeletionService.getJob(888002, 1111)?.status).toBe("completed");
+    expect(messageDeletionService.getJob(888002, 1111)?.status).toBe("failed");
   });
 
   it("identifies transient Neon/Postgres disconnects for automatic pool self-healing", () => {

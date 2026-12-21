@@ -214,10 +214,6 @@ export class OpenMeteoWindSource {
       return metSamples;
     }
 
-    if (this.cache.size > 0) {
-      return [...this.cache.values()];
-    }
-
     throw new Error(primaryError || "Open-Meteo & MET Norway unavailable");
   }
 }

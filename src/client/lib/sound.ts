@@ -1,8 +1,10 @@
+import { safeStorageGet, safeStorageSet } from "./safeStorage";
+
 class RadarSoundEngine {
   private soundEnabled = false;
 
   constructor() {
-    this.soundEnabled = localStorage.getItem("eye-radar-sound-v2") === "true";
+    this.soundEnabled = safeStorageGet("eye-radar-sound-v2") === "true";
   }
 
   isSoundEnabled(): boolean {
@@ -11,7 +13,7 @@ class RadarSoundEngine {
 
   toggleSound(): boolean {
     this.soundEnabled = !this.soundEnabled;
-    localStorage.setItem("eye-radar-sound-v2", String(this.soundEnabled));
+    safeStorageSet("eye-radar-sound-v2", String(this.soundEnabled));
     return this.soundEnabled;
   }
 

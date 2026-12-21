@@ -82,7 +82,7 @@ export function extractCitedPrimaryOrigin(text?: string | null): string | null {
   if (/дснс|державн[а-яіїєґ']*\s+служб[а-яіїєґ']*\s+з\s+надзвичайн/i.test(t)) {
     return "origin:dsns";
   }
-  if (/\bова\b|\bмва\b|військов[а-яіїєґ']*\s+адміністраці/i.test(t)) {
+  if (/(?:^|[^а-яіїєґa-z0-9])(?:ова|мва)(?=$|[^а-яіїєґa-z0-9])|військов[а-яіїєґ']*\s+адміністраці/i.test(t)) {
     return "origin:regional_ova";
   }
   return null;
@@ -122,8 +122,8 @@ export function getSourceLineageGroup(channel: string, citedOrigin?: string | nu
   if (c.startsWith("private:") || c.includes("private.intel")) {
     return `origin:${c}`;
   }
-  // Secondary media outlet quoting a primary authority collapses into that primary authority's lineage
-  if (citedOrigin && c.startsWith("web:")) {
+  // Secondary media/news outlet (web: or gov: news agency) quoting a primary authority collapses into that primary authority's lineage
+  if (citedOrigin && (c.startsWith("web:") || c.startsWith("gov:"))) {
     return citedOrigin;
   }
   return `channel:${c}`;

@@ -62,9 +62,36 @@ export function normalizeAlertKey(name: string): string {
   return clean;
 }
 
+function getKyivOffsetString(datePart: string, timePart: string): string {
+  // Determine Ukraine DST (EET +02:00 / EEST +03:00) cleanly via Intl Europe/Kyiv
+  try {
+    const probe = new Date(`${datePart}T${timePart}Z`);
+    if (Number.isFinite(probe.getTime())) {
+      const parts = new Intl.DateTimeFormat("en-US", {
+        timeZone: "Europe/Kyiv",
+        timeZoneName: "shortOffset"
+      }).formatToParts(probe);
+      const tz = parts.find((p) => p.type === "timeZoneName")?.value || "";
+      const m = tz.match(/GMT([+-]\d{1,2})/);
+      if (m) {
+        const hrs = Number.parseInt(m[1], 10);
+        const sign = hrs >= 0 ? "+" : "-";
+        return `${sign}${String(Math.abs(hrs)).padStart(2, "0")}:00`;
+      }
+    }
+  } catch {}
+  return "+02:00";
+}
+
 export function parseChangedTimestamp(raw?: string | null): number | undefined {
   if (!raw || typeof raw !== "string") return undefined;
-  const iso = raw.includes("T") ? raw : `${raw.trim().replace(" ", "T")}+02:00`;
+  const trimmed = raw.trim();
+  const hasTz = /[zZ]|[+-]\d{2}:?\d{2}$/.test(trimmed);
+  let iso = trimmed.includes("T") ? trimmed : trimmed.replace(" ", "T");
+  if (!hasTz) {
+    const [dPart, tPart = "00:00:00"] = iso.split("T");
+    iso = `${dPart}T${tPart}${getKyivOffsetString(dPart, tPart)}`;
+  }
   const ts = Date.parse(iso);
   return Number.isFinite(ts) && ts > 0 ? ts : undefined;
 }

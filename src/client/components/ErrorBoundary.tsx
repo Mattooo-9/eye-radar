@@ -36,6 +36,21 @@ export default class ErrorBoundary extends Component<Props, State> {
         <div style={{ padding: '1rem', textAlign: 'center', color: '#e2e8f0' }}>
           <h2>Сталася помилка відображення інтерфейсу.</h2>
           <p>Спробуйте оновити сторінку або перезапустити міні-додаток.</p>
+          <button
+            type="button"
+            onClick={() => window.location.reload()}
+            style={{
+              marginTop: '0.75rem',
+              padding: '0.5rem 1rem',
+              borderRadius: '8px',
+              border: '1px solid #38bdf8',
+              background: '#0f172a',
+              color: '#e2e8f0',
+              cursor: 'pointer'
+            }}
+          >
+            Оновити
+          </button>
         </div>
       );
     }

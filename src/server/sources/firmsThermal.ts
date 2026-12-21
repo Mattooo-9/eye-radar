@@ -44,8 +44,10 @@ export class FirmsThermalSource {
         });
         if (res.ok) {
           const text = await res.text();
-          if (text.trim().length > 0) {
+          if (text.trim().startsWith("latitude,")) {
             csvPayloads.push({ satellite: "VIIRS API", text });
+          } else {
+            errors.push("FIRMS MAP_KEY API: invalid CSV response");
           }
         } else {
           errors.push(`FIRMS MAP_KEY API HTTP ${res.status}`);
@@ -120,7 +122,8 @@ export class FirmsThermalSource {
               const paddedTime = timeStr.trim().padStart(4, "0");
               const hh = parseInt(paddedTime.slice(0, 2), 10) || 0;
               const mm = parseInt(paddedTime.slice(2, 4), 10) || 0;
-              observedAt = Date.UTC(y, m - 1, d, hh, mm);
+              const parsedTs = Date.UTC(y, m - 1, d, hh, mm);
+              if (Number.isFinite(parsedTs)) observedAt = parsedTs;
             }
           } catch {}
 

@@ -27,12 +27,20 @@ export const logger = pino({
     paths: [
       "req.headers.authorization",
       "req.headers['x-api-key']",
+      "req.headers['x-telegram-init-data']",
+      "req.headers['x-telegram-bot-api-secret-token']",
       "headers.authorization",
+      "headers['x-telegram-init-data']",
+      "headers['x-telegram-bot-api-secret-token']",
       "token",
       "botToken",
       "apiKey",
+      "secret",
+      "signature",
       "databaseUrl",
-      "password"
+      "password",
+      "chatId",
+      "chat_id"
     ],
     censor: "[REDACTED]"
   }

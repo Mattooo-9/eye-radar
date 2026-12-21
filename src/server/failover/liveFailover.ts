@@ -22,7 +22,7 @@ import {
   isInsideUkraineGeo
 } from "../sources/ukraineGeo.js";
 import { haversineMeters } from "../domain/geo.js";
-import { isProtectedDefenseInfrastructureText } from "../domain/opsecGuard.js";
+import { isCitizenAirDefenseOrMilitaryReport, isProtectedDefenseInfrastructureText } from "../domain/opsecGuard.js";
 import type { AlertRegion, TrackType } from "../domain/types.js";
 
 const RENDER_ORIGIN = "https://eye-radar.onrender.com";
@@ -474,10 +474,11 @@ async function fetchAdsbMilUkraine(now: number): Promise<{ tracks: any[]; okSour
   const v2Endpoints = [
     { url: "https://api.adsb.lol/v2/mil", source: "adsb.lol" },
     { url: "https://opendata.adsb.fi/api/v2/mil", source: "adsb.fi" },
-    { url: "https://api.adsb.one/v2/mil", source: "adsb.one" }
+    { url: "https://opendata.adsb.fi/api/v2/lat/48.8/lon/31.2/dist/250", source: "adsb.fi_regional" }
   ];
 
   const fetchOpenSky = async () => {
+    const nowSec = now / 1000;
     const r = await fetch(
       "https://opensky-network.org/api/states/all?lamin=44.0&lomin=22.0&lamax=52.6&lomax=40.5",
       {
@@ -487,17 +488,22 @@ async function fetchAdsbMilUkraine(now: number): Promise<{ tracks: any[]; okSour
     );
     if (!r.ok) throw new Error(`opensky HTTP ${r.status}`);
     const data = (await r.json()) as { states?: any[][] | null };
-    const list = (data.states ?? []).map((st) => ({
-      hex: st?.[0],
-      flight: typeof st?.[1] === "string" ? st[1].trim() : "",
-      lon: st?.[5],
-      lat: st?.[6],
-      alt_baro: typeof st?.[7] === "number" ? st[7] / 0.3048 : undefined,
-      gs: typeof st?.[9] === "number" ? st[9] / 0.514444 : 0,
-      track: st?.[10],
-      onGround: Boolean(st?.[8]),
-      seen_pos: 1
-    }));
+    const states = Array.isArray(data.states) ? data.states : [];
+    const list = states.map((st) => {
+      const timePos = typeof st?.[3] === "number" ? st[3] : typeof st?.[4] === "number" ? st[4] : 0;
+      const seenPos = timePos > 0 ? Math.max(0, nowSec - timePos) : 999;
+      return {
+        hex: st?.[0],
+        flight: typeof st?.[1] === "string" ? st[1].trim() : "",
+        lon: st?.[5],
+        lat: st?.[6],
+        alt_baro: typeof st?.[7] === "number" ? st[7] / 0.3048 : undefined,
+        gs: typeof st?.[9] === "number" ? st[9] / 0.514444 : 0,
+        track: st?.[10],
+        onGround: Boolean(st?.[8]),
+        seen_pos: seenPos
+      };
+    });
     return { source: "opensky.network", list };
   };
 
@@ -509,7 +515,8 @@ async function fetchAdsbMilUkraine(now: number): Promise<{ tracks: any[]; okSour
       });
       if (!r.ok) throw new Error(`${ep.source} HTTP ${r.status}`);
       const d = (await r.json()) as { ac?: any[]; aircraft?: any[] };
-      return { source: ep.source, list: d.ac ?? d.aircraft ?? [] };
+      const list = Array.isArray(d.ac) ? d.ac : Array.isArray(d.aircraft) ? d.aircraft : [];
+      return { source: ep.source, list };
     }),
     fetchOpenSky()
   ]);
@@ -520,7 +527,7 @@ async function fetchAdsbMilUkraine(now: number): Promise<{ tracks: any[]; okSour
     if (res.status !== "fulfilled") continue;
     okSources.push(res.value.source);
     for (const a of res.value.list) {
-      if (a?.onGround) continue;
+      if (a?.onGround || a?.alt_baro === "ground") continue;
       const lat = a?.lat;
       const lon = a?.lon;
       if (typeof lat !== "number" || typeof lon !== "number" || !Number.isFinite(lat) || !Number.isFinite(lon)) continue;
@@ -605,11 +612,12 @@ export async function computeFailoverTargets(now = Date.now(), renderSuspended =
 
   if (sitrepOutcome.status === "fulfilled") {
     const parsed = parseAlertsInUaSitrep(sitrepOutcome.value, now);
-    const maxAgeMs = 35 * 60_000;
-    const candidates: SitrepAirThreat[] = [
-      ...parsed.activeThreats.filter((t) => t.isTrackedTarget && now - t.publishedAt <= maxAgeMs),
-      ...parsed.airForceMessages.filter((t) => t.isTrackedTarget && now - t.publishedAt <= maxAgeMs)
-    ];
+    // Parity with primary backend: ONLY §4 activeThreats (never §6 historical log!), with per-class TTLs
+    const getMaxAgeMs = (tt: TrackType) =>
+      tt === "bomb" ? 10 * 60_000 : tt === "munition" ? 14 * 60_000 : 35 * 60_000;
+    const candidates: SitrepAirThreat[] = parsed.activeThreats.filter(
+      (t) => t.isTrackedTarget && now - t.publishedAt <= getMaxAgeMs(t.trackType)
+    );
 
     const isJetThreat = (st: SitrepAirThreat) =>
       /реактив|jet|герань-?3|герань-?5|shahed-?238/i.test(`${st.modelUk} ${st.rawText}`);
@@ -702,9 +710,9 @@ export async function computeFailoverTargets(now = Date.now(), renderSuspended =
           heading: typeof orientHeading === "number" ? orientHeading : -1,
           measuredHeading: typeof orientHeading === "number" ? orientHeading : undefined,
           speed,
-          timestamp: now,
+          timestamp: st.publishedAt,
           confidence,
-          uncertaintyRadius: Math.min(20_000, kin.uncertaintyMeters),
+          uncertaintyRadius: kin.uncertaintyMeters,
           threatLevel: st.trackType === "munition" ? "critical" : "high",
           model: `${st.modelUk} · ${routeLabel}`,
           callsign: st.isUnofficialMonitor ? `Неофіційний · ${st.sourceLabel}` : st.sourceLabel,
@@ -814,33 +822,45 @@ export async function computeFailoverOsintFeed(limit = 25, now = Date.now()): Pr
     const parsed = parseAlertsInUaSitrep(sitrepRes.value, now);
     const sitrepItems = [...parsed.airForceMessages, ...parsed.activeThreats]
       .filter((t) => !isProtectedDefenseInfrastructureText(t.rawText))
-      .map((t) => ({
-        id: t.id,
-        source: t.sourceLabel,
-        timestamp: t.publishedAt,
-        publishedAt: t.publishedAt,
-        text: stripPublicSourceText(t.rawText),
-        lat: t.place.lat,
-        lon: t.place.lon,
-        city: t.place.nameUk,
-        type: t.trackType,
-        isUnofficial: Boolean(t.isUnofficialMonitor)
-      }));
+      .map((t) => {
+        const redactCoords = isCitizenAirDefenseOrMilitaryReport("", t.rawText);
+        return {
+          id: t.id,
+          source: t.sourceLabel,
+          timestamp: t.publishedAt,
+          publishedAt: t.publishedAt,
+          text: stripPublicSourceText(t.rawText),
+          ...(redactCoords ? {} : { lat: t.place.lat, lon: t.place.lon }),
+          city: t.place.nameUk,
+          type: t.trackType,
+          isUnofficial: Boolean(t.isUnofficialMonitor)
+        };
+      });
     channels.push({ name: "alerts.in.ua/llm", status: "online", count: sitrepItems.length });
     items.push(...sitrepItems);
   }
 
   if (rssRes.status === "fulfilled" && rssRes.value.okSources.length > 0) {
-    const rssFeedItems = rssRes.value.items.map((r) => ({
-      id: r.id,
-      source: r.source,
-      timestamp: r.publishedAt,
-      publishedAt: r.publishedAt,
-      text: r.title,
-      ...(typeof r.lat === "number" && typeof r.lon === "number" ? { lat: r.lat, lon: r.lon, city: r.city } : {}),
-      type: "uav",
-      isUnofficial: false
-    }));
+    const rssFeedItems = rssRes.value.items.map((r) => {
+      const lower = r.title.toLowerCase();
+      const rssType: TrackType = /ракет|баліст|іскандер|кинджал|калібр|х-101|х-59|х-22/.test(lower)
+        ? "munition"
+        : /каб|авіабомб/.test(lower)
+        ? "bomb"
+        : /бпла|дрон|шахед|shahed|геран/.test(lower)
+        ? "uav"
+        : "unknown";
+      return {
+        id: r.id,
+        source: r.source,
+        timestamp: r.publishedAt,
+        publishedAt: r.publishedAt,
+        text: r.title,
+        ...(typeof r.lat === "number" && typeof r.lon === "number" ? { lat: r.lat, lon: r.lon, city: r.city } : {}),
+        type: rssType,
+        isUnofficial: false
+      };
+    });
     channels.push({
       name: `RSS (${rssRes.value.okSources.length} держ./новинних стрічок)`,
       status: "online",

@@ -189,12 +189,23 @@ export class TechnicalFailureMonitor {
 
   private notifyIfAllowed(action: "OPEN" | "RESOLVED", incident: TechnicalIncident, now: number): void {
     if (!this.dispatcher) return;
+    const prevNotified = this.lastNotifiedAt.get(incident.key);
     if (action === "OPEN") {
-      const last = this.lastNotifiedAt.get(incident.key) ?? 0;
+      const last = prevNotified ?? 0;
       if (now - last < NOTIFY_COOLDOWN_MS) return;
       this.lastNotifiedAt.set(incident.key, now);
+    } else {
+      if (prevNotified === undefined) return;
+      this.lastNotifiedAt.delete(incident.key);
     }
     void this.dispatcher.send({ action, incident }).catch((err) => {
+      // Roll back optimistic state on failed send so next sweep retries cleanly
+      if (action === "OPEN") {
+        if (prevNotified === undefined) this.lastNotifiedAt.delete(incident.key);
+        else this.lastNotifiedAt.set(incident.key, prevNotified);
+      } else if (prevNotified !== undefined) {
+        this.lastNotifiedAt.set(incident.key, prevNotified);
+      }
       log.warn({ err: err instanceof Error ? err.message : String(err), key: incident.key }, "Failure alert dispatch failed");
     });
   }
@@ -230,7 +241,7 @@ export const createDefaultAlertDispatcher = (): AlertDispatcher => ({
     const text = `${emoji} [Eye Radar ${action}] ${incident.title}\nSeverity: ${incident.severity.toUpperCase()}\nDetail: ${incident.detail}`;
 
     if (webhookUrl) {
-      await fetch(webhookUrl, {
+      const wRes = await fetch(webhookUrl, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -242,13 +253,16 @@ export const createDefaultAlertDispatcher = (): AlertDispatcher => ({
         }),
         signal: AbortSignal.timeout(5000)
       });
+      if (!wRes.ok) {
+        throw new Error(`Alert webhook HTTP ${wRes.status}`);
+      }
     }
 
     const tgAlertEnabled = process.env.ALERT_TELEGRAM_ENABLED === "true";
-    const botToken = process.env.BOT_TOKEN?.trim();
+    const botToken = (process.env.BOT_TOKEN || process.env.TELEGRAM_BOT_TOKEN || "").trim();
     const adminChatId = (process.env.ADMIN_ALERT_CHAT_ID || process.env.ADMIN_ID || "").trim();
     if (tgAlertEnabled && botToken && adminChatId && /^\d+$/.test(adminChatId)) {
-      await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
+      const tgRes = await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -257,6 +271,9 @@ export const createDefaultAlertDispatcher = (): AlertDispatcher => ({
         }),
         signal: AbortSignal.timeout(5000)
       });
+      if (!tgRes.ok) {
+        throw new Error(`Telegram admin alert HTTP ${tgRes.status}`);
+      }
     }
   }
 });

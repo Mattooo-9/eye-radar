@@ -17,6 +17,8 @@ interface AdsbFiAircraft {
   lon?: number;
   category?: string;
   squawk?: string;
+  seen_pos?: number;
+  seen?: number;
 }
 
 interface AdsbFiResponse {
@@ -92,19 +94,38 @@ export class AirplanesLiveSource {
       throw lastErr || new Error("adsb.fi unreachable");
     }
     for (const a of aircraftList) {
-      if (a.lat === undefined || a.lon === undefined || a.gs === undefined || a.gs <= 25) {
+      if (
+        !a ||
+        typeof a.hex !== "string" ||
+        !a.hex.trim() ||
+        a.alt_baro === "ground" ||
+        a.lat === undefined ||
+        a.lon === undefined ||
+        a.gs === undefined ||
+        a.gs <= 25
+      ) {
+        continue;
+      }
+      const seenAgeSec =
+        typeof a.seen_pos === "number" && Number.isFinite(a.seen_pos)
+          ? a.seen_pos
+          : typeof a.seen === "number" && Number.isFinite(a.seen)
+          ? a.seen
+          : 0;
+      if (seenAgeSec > 25) {
         continue;
       }
       if (a.lat < 41.0 || a.lat > 56.0 || a.lon < 17.0 || a.lon > 43.0) {
         continue;
       }
 
+      const hex = a.hex.trim().toLowerCase();
       const flightCode = (a.flight ?? "").trim().replace(/\s+/g, "");
-      const callsign = flightCode || a.t || a.hex;
+      const callsign = flightCode || a.t || hex.toUpperCase();
       const gate = shouldIngestAdsbContact(a.lat, a.lon, callsign, a.desc, a.t);
       if (!gate.allowed) continue;
 
-      const id = flightCode ? `adsb-${flightCode}` : `adsb-${a.hex}`;
+      const id = `adsb-${hex}`;
       const speedMs = a.gs * 0.514444;
       const altM = typeof a.alt_baro === "number" ? Math.round(a.alt_baro * 0.3048) : undefined;
       const classified = classifyMilitaryTransponder({
@@ -123,7 +144,7 @@ export class AirplanesLiveSource {
         heading: typeof a.track === "number" ? Math.round(a.track) : undefined,
         speed: Number(speedMs.toFixed(1)),
         altitude: altM,
-        timestamp: now,
+        timestamp: now - Math.max(0, seenAgeSec) * 1000,
         source: "airplanes.live",
         confidence: classified.confidence,
         meta: {

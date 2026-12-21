@@ -1,3 +1,4 @@
+import { haversineMeters } from "../domain/geo.js";
 import type { ImpactEvent, TrackType } from "../domain/types.js";
 
 export const IMPACT_TTL_MS = 60 * 60 * 1000;      // 60 minutes for impacts / explosions
@@ -7,11 +8,17 @@ export class ImpactManager {
   private events: ImpactEvent[] = [];
   private readonly maxEvents = 60;
 
-  recordEvent(event: ImpactEvent): void {
-    // Avoid dropping duplicate badges directly on top of recent nearby events within 2 minutes
+  recordEvent(event: ImpactEvent, now = Date.now()): void {
+    // Prune expired events first so stale items never block new alerts or evict live 60m impacts
+    this.events = this.events.filter((e) => {
+      const ttl = e.type === "impact" ? IMPACT_TTL_MS : INTERCEPT_TTL_MS;
+      return now - e.timestamp <= ttl;
+    });
+
+    // Avoid dropping duplicate badges directly on top of recent nearby events within 2 minutes (~5.5 km)
     const isDuplicate = this.events.some(
       (e) =>
-        Math.hypot(e.lat - event.lat, e.lon - event.lon) < 0.05 &&
+        haversineMeters(e.lat, e.lon, event.lat, event.lon) < 5_500 &&
         Math.abs(e.timestamp - event.timestamp) < 2 * 60 * 1000 &&
         e.type === event.type
     );

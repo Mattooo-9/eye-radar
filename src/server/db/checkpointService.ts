@@ -47,8 +47,6 @@ export class CheckpointService {
     if (sequenceId === this.lastSavedSeq && tracks.length === this.lastSavedTracksCount) {
       return true;
     }
-    this.lastSavedSeq = sequenceId;
-    this.lastSavedTracksCount = tracks.length;
 
     const cloudOnlyProd = process.env.NODE_ENV === "production" && Boolean(getDatabaseUrl());
     const serializedTracks = JSON.stringify(tracks, (key, val) => {
@@ -58,6 +56,7 @@ export class CheckpointService {
       return val;
     });
 
+    let savedLocal = false;
     // 1. Atomic local file backup (dev/test/offline only — zero local disk churn in cloud production)
     if (!cloudOnlyProd) {
       try {
@@ -75,6 +74,7 @@ export class CheckpointService {
         const tmp = `${this.localBackupPath}.tmp`;
         writeFileSync(tmp, data, "utf8");
         renameSync(tmp, this.localBackupPath);
+        savedLocal = true;
       } catch (err) {
         console.warn("CheckpointService: local file save warning:", err);
       }
@@ -95,13 +95,20 @@ export class CheckpointService {
              created_at = NOW()`,
           [sequenceId, tracks.length, serializedTracks, timestamp]
         );
+        this.lastSavedSeq = sequenceId;
+        this.lastSavedTracksCount = tracks.length;
         return true;
       } catch (err: any) {
         console.warn("CheckpointService: Postgres save warning:", err?.message || err);
+        return false;
       }
     }
 
-    return false;
+    if (savedLocal) {
+      this.lastSavedSeq = sequenceId;
+      this.lastSavedTracksCount = tracks.length;
+    }
+    return savedLocal;
   }
 
   /**

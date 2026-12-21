@@ -342,7 +342,9 @@ export class ImmFilter2D {
       };
     }
 
-    const dt = Math.max((timestamp - this.lastTime) / 1000, 0.1);
+    const rawDt = (timestamp - this.lastTime) / 1000;
+    const isOutOfOrder = rawDt < 0;
+    const dt = Math.max(rawDt, 0.1);
     const { x: zx, y: zy } = this.toEnu(lat, lon);
 
     // 1. Bar-Shalom Model Interaction / Mixing
@@ -402,7 +404,7 @@ export class ImmFilter2D {
     this.pCv = updCv.pPost;
     this.xCt = updCt.xPost;
     this.pCt = updCt.pPost;
-    this.lastTime = timestamp;
+    this.lastTime = isOutOfOrder ? this.lastTime : timestamp;
 
     // 4. Model Probability Update (exact normalized 2D Gaussian Mahalanobis innovation PDFs)
     const expCv = Math.exp(-0.5 * Math.min(80, updCv.mahaSq));
@@ -471,7 +473,9 @@ export class ImmFilter2D {
 
   predict(timestamp: number): FilterResult | null {
     if (!this.initialized) return null;
-    const dt = Math.max((timestamp - this.lastTime) / 1000, 0.1);
+    const rawDt = (timestamp - this.lastTime) / 1000;
+    const isOutOfOrder = rawDt < 0;
+    const dt = Math.max(rawDt, 0.1);
 
     const stepCv = predictCvState(this.xCv, dt);
     const qMatCv = processNoiseQ(this.qCv, dt);

@@ -52,7 +52,7 @@ function resolveGlyphVariant(type: string, model: string): GlyphVariant {
     if (/кинджал|циркон|аеробаліст|kinzhal|zircon|aeroballistic|х-47/i.test(model)) {
       return "missile_aeroballistic";
     }
-    return /баліст|іскандер|ballistic|iskander|kn-23/i.test(model)
+    return /баліст|іскандер|ballistic|iskander|kn-23|с-?300|с-?400/i.test(model)
       ? "missile_ballistic"
       : "missile_cruise";
   }

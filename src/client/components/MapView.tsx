@@ -1538,7 +1538,8 @@ export const syncUkraineAlerts = (
         : ["==", ["get", "shapeISO"], "___NONE___"];
 
     const standardColor = "#facc15";
-    const missileColor = isStale ? "#facc15" : "#ef4444";
+    // Never downgrade active red missile danger to yellow when feed is stale; opacity signals staleness cleanly.
+    const missileColor = "#ef4444";
 
     // 3. Standard / Drone regional alert shading (vivid yellow)
     if (!map.getLayer("ukraine-alerts-fill")) {
@@ -2755,6 +2756,10 @@ export const MapView = memo(({
       resizeCanvasSafe();
       triggerInstantRedraw();
     });
+    let styleErrorStreak = 0;
+    map.on("style.load", () => {
+      styleErrorStreak = 0;
+    });
     map.on("error", (ev: any) => {
       const msg = String(ev?.error?.message || "");
       const isStyleFailure =
@@ -2766,10 +2771,11 @@ export const MapView = memo(({
         isStyleFailure &&
         currentStyleKeyRef.current &&
         !currentStyleKeyRef.current.startsWith("pmtiles-local") &&
-        styleFallbackCountRef.current < 1 &&
-        typeof navigator !== "undefined" &&
-        navigator.onLine === false
+        styleFallbackCountRef.current < 1
       ) {
+        styleErrorStreak += 1;
+        const offline = typeof navigator !== "undefined" && navigator.onLine === false;
+        if (!offline && styleErrorStreak < 2) return;
         styleFallbackCountRef.current += 1;
         const fallback = resolveMapStyle({
           visionMode: "tactical",
@@ -3195,7 +3201,7 @@ export const MapView = memo(({
             typeof heading === "number" &&
             Number.isFinite(heading) &&
             heading >= 0 &&
-            (isSensorTrack ? speed > 0 || heading >= 0 : true);
+            (isSensorTrack ? speed > 0 : true);
           // Unknown course is NEVER invented: render neutral (north-up) instead of a made-up flight direction
           const effectiveHeading = hasKnownHeading ? heading : 0;
 

@@ -216,11 +216,14 @@ export class LifecycleCleanupService {
           const r3 = await query(`DELETE FROM radar_events WHERE created_at < $1`, [cutoff24h]);
           const r4 = await query(`DELETE FROM worker_locks WHERE expires_at < $1`, [now]);
           deletedTempRecords = (r1.rowCount ?? 0) + (r2.rowCount ?? 0) + (r3.rowCount ?? 0) + (r4.rowCount ?? 0);
-          // Deduplicate identical (channel, text) OSINT rows while preserving the latest record
+          // Deduplicate identical (channel, text) OSINT rows preserving the newest published_at (never ctid!)
           const rDup = await query(
-            `DELETE FROM osint_bulletins a
-             USING osint_bulletins b
-             WHERE a.ctid < b.ctid AND a.channel = b.channel AND a.text = b.text`
+            `WITH ranked AS (
+               SELECT id, ROW_NUMBER() OVER (PARTITION BY channel, text ORDER BY published_at DESC, id DESC) AS rn
+               FROM osint_bulletins
+             )
+             DELETE FROM osint_bulletins
+             WHERE id IN (SELECT id FROM ranked WHERE rn > 1)`
           );
           deletedDuplicates = rDup.rowCount ?? 0;
         } catch (err) {

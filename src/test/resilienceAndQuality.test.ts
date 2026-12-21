@@ -54,8 +54,22 @@ describe("Data Quality Engine — Mathematical Scoring, Dedup & Contradiction Re
     expect(rich.completeness).toBeGreaterThan(sparse.completeness);
     expect(rich.provenance).toBeGreaterThan(sparse.provenance);
     expect(rich.qualityScore).toBeGreaterThan(sparse.qualityScore);
-    expect(rich.factStatus).toBe("confirmed_fact");
+    // 3 news agencies all quoting "ПС ЗСУ" collapse into 1 primary origin lineage (no repost inflation -> corroborated_bulletin)
+    expect(rich.factStatus).toBe("corroborated_bulletin");
     expect(sparse.factStatus).toBe("unconfirmed_alert");
+
+    const multiOrigin = evaluateMessageQuality({
+      channel: "gov:Укрінформ",
+      corroboratingChannels: ["gov:Суспільне", "sdr:receiver-1"],
+      text: "Група ударних БпЛА курсом на Київ зі сходу",
+      publishedAt: now - 2 * 60_000,
+      now,
+      lat: 50.45,
+      lon: 30.52,
+      hasExplicitClass: true,
+      hasExplicitDirection: true
+    });
+    expect(multiOrigin.factStatus).toBe("confirmed_fact");
 
     // Noisy-OR strictly increases with distinct independent sources but never hits 1.0
     const r1 = computeNoisyOrReliability(["web:NV.ua"]).reliability;

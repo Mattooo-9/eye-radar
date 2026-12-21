@@ -914,6 +914,13 @@ export class PublicOsintFeedSource {
           const sitrepRes = sitrepOutcome.value;
           if (sitrepRes.ok) {
             const md = await sitrepRes.text();
+            // Reject HTTP 200 Cloudflare challenges, HTML errors, or truncated payloads so they never wipe live tracks!
+            const looksValidSitrep =
+              md.length >= 200 &&
+              (md.includes("## 4. THREAT ACTIVITY") || md.includes("CURRENT WARNING STATUS"));
+            if (!looksValidSitrep) {
+              throw new Error("alerts.in.ua/llm invalid or challenge HTML payload");
+            }
             const parsed = parseAlertsInUaSitrep(md, now);
             if (parsed.unresolvedPlaces && parsed.unresolvedPlaces.length > 0) {
               this.scheduleDynamicPlaceLookup(parsed.unresolvedPlaces, now);
@@ -925,17 +932,27 @@ export class PublicOsintFeedSource {
               (t) => now - t.publishedAt <= 2 * 3600 * 1000
             );
 
-            // Ingest fresh live incidents from §5
+            // Ingest fresh live incidents from §5 (strict OPSEC + exclude air-defense shootdowns/interceptions!)
             for (const inc of parsed.incidents) {
+              if (
+                isProtectedDefenseInfrastructureText(inc.rawText) ||
+                isCitizenAirDefenseOrMilitaryReport("", inc.rawText)
+              ) {
+                continue;
+              }
               if (!this.seenImpactRefs.has(inc.id) && now - inc.publishedAt <= 60 * 60 * 1000) {
+                if (this.seenImpactRefs.size > 2000) {
+                  const first = this.seenImpactRefs.values().next().value;
+                  if (first !== undefined) this.seenImpactRefs.delete(first);
+                }
                 this.seenImpactRefs.add(inc.id);
                 this.pendingImpactEvents.push({
                   type: "impact",
-                  lat: inc.place.lat,
-                  lon: inc.place.lon,
+                  lat: Number(inc.place.lat.toFixed(3)),
+                  lon: Number(inc.place.lon.toFixed(3)),
                   timestamp: inc.publishedAt,
                   region: inc.place.nameUk,
-                  targetType: "uav",
+                  targetType: "unknown",
                   targetModel: "Повідомлення про вибух / приліт",
                   details: inc.rawText,
                   id: `evt-${inc.id}`,
@@ -1278,15 +1295,11 @@ export class PublicOsintFeedSource {
     }
 
     // Tier-2 Failover Resilience:
-    // 1) If UkraineAlarm v3 hiccups briefly (< 3 min), keep last confirmed sector observations (filtered by live oblast alerts)
+    // 1) If UkraineAlarm v3 hiccups briefly (< 3 min), keep last confirmed sector observations (preserve real observed_at!)
     if (!alarmApiOk && this.lastConfirmedAlarmObs.length > 0 && now - this.lastConfirmedAlarmAt < 180_000 && this.activeAlertOblasts.size > 0) {
       for (const prevObs of this.lastConfirmedAlarmObs) {
         if (prevObs.object_id) {
-          bestByKey.set(prevObs.object_id, {
-            ...prevObs,
-            observed_at: now,
-            received_at: now
-          });
+          bestByKey.set(prevObs.object_id, prevObs);
         }
       }
     }
@@ -1296,7 +1309,10 @@ export class PublicOsintFeedSource {
     // so the map & bot NEVER go blind during a single-provider outage!
     if (!alarmApiOk && bestByKey.size === 0 && this.activeAlertOblasts.size > 0 && now - this.activeAlertOblastFreshAt < 180_000) {
       for (const oblastRaw of this.activeAlertOblasts) {
-        const place = findCityInText(oblastRaw);
+        const place =
+          findCityInText(oblastRaw) ||
+          findCityInText(`${oblastRaw} область`) ||
+          findCityInText(`м. ${oblastRaw}`);
         if (!place || !isControlledUkraineLocation(place.lat, place.lon)) continue;
         const citySlug = place.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
         const objectId = `osint-dsns-${citySlug}`;

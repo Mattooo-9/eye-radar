@@ -206,7 +206,10 @@ export class AlertsInUaSource {
       const data = (await response.json()) as { states?: Record<string, { alertnow: boolean; changed?: string }> };
       if (!data.states || typeof data.states !== "object") throw new Error("ubilling invalid payload");
       const regions: AlertRegion[] = [];
+      let newestChanged = 0;
       for (const [regionName, info] of Object.entries(data.states)) {
+        const changedTs = parseChangedTimestamp(info.changed);
+        if (changedTs && changedTs > newestChanged) newestChanged = changedTs;
         if (info.alertnow) {
           regions.push({
             id: normalizeAlertKey(regionName),
@@ -215,9 +218,13 @@ export class AlertsInUaSource {
             type: regionName.includes("область") ? "oblast" : "city",
             updatedAt: now,
             changedAt: info.changed || undefined,
-            startedAt: parseChangedTimestamp(info.changed)
+            startedAt: changedTs
           });
         }
+      }
+      // Reject frozen ubilling mirror (>72h stale across all regions) so stale alerts never stick permanently
+      if (newestChanged > 0 && now - newestChanged > 72 * 3600 * 1000) {
+        throw new Error("ubilling stale (>72h since last update)");
       }
       return { source: "ubilling", regions };
     };

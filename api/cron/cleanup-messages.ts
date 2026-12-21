@@ -1,16 +1,38 @@
 // api/cron/cleanup-messages.ts
-export default async function handler(_req: any, res: any) {
+import crypto from "node:crypto";
+
+function isAuthorizedCron(req: any): boolean {
+  const cronSecret = (process.env.CRON_SECRET || process.env.ADMIN_API_KEY || "").trim();
+  if (!cronSecret) return true; // Preserves Vercel Hobby default cron until CRON_SECRET is configured
+  const auth = String(req?.headers?.authorization || "").replace(/^Bearer\s+/i, "").trim();
+  const apiKey = String(req?.headers?.["x-api-key"] || "").trim();
+  const provided = auth || apiKey;
+  if (!provided) return false;
+  const hA = crypto.createHash("sha256").update(provided).digest();
+  const hB = crypto.createHash("sha256").update(cronSecret).digest();
+  return crypto.timingSafeEqual(hA, hB);
+}
+
+export default async function handler(req: any, res: any) {
+  if (!isAuthorizedCron(req)) {
+    const body = { ok: false, error: "Unauthorized" };
+    if (typeof res.status === "function") return res.status(401).json(body);
+    res.writeHead(401, { "Content-Type": "application/json" });
+    res.end(JSON.stringify(body));
+    return;
+  }
   try {
     const [{ messageDeletionService }, { lifecycleCleanupService }] = await Promise.all([
       import("../../src/server/bot/messageDeletionService.js"),
       import("../../src/server/core/lifecyclePolicy.js")
     ]);
 
-    // Trigger Render worker's cleanup endpoint as well (Render always holds BOT_TOKEN for Telegram deleteMessage calls)
+    const adminKey = (process.env.CRON_SECRET || process.env.ADMIN_API_KEY || "").trim();
     const [localResult, lifecycle, renderResult] = await Promise.all([
       messageDeletionService.processPendingDeletions(),
       lifecycleCleanupService.runCleanupSweep(),
       fetch("https://eye-radar.onrender.com/api/cron/cleanup-messages", {
+        headers: adminKey ? { Authorization: `Bearer ${adminKey}` } : undefined,
         signal: AbortSignal.timeout(10_000)
       })
         .then(async (r) => (r.ok ? ((await r.json()) as any) : null))
@@ -34,7 +56,7 @@ export default async function handler(_req: any, res: any) {
   } catch (err: any) {
     const payload = {
       ok: false,
-      error: err?.message || String(err)
+      error: "Cleanup sweep failed"
     };
     if (typeof res.status === "function") {
       return res.status(500).json(payload);

@@ -192,17 +192,40 @@ describe("Unified Information Lifecycle & Self-Cleaning Policy", () => {
       }
     };
 
-    const res = await service.processPendingDeletions(mockTg, t0 + 5_000);
-    // 203 is confirmed absent (deleted=1); 202 fails terminally without claiming deletion; 201 reschedules +45s
+    // Queue 203 & 202 before 201 so the sweep verifies 48h terminal handling AND 429 loop break without hammering further items
+    const service2 = new MessageDeletionService(resolve(process.cwd(), "data", `test_lc_429_b_${Date.now()}.json`));
+    await service2.scheduleDeletion(6001, 203, 1000, t0);
+    await service2.scheduleDeletion(6001, 202, 1000, t0);
+    await service2.scheduleDeletion(6001, 201, 1000, t0);
+
+    const res = await service2.processPendingDeletions(mockTg, t0 + 5_000);
+    // 203 is confirmed absent (deleted=1); 202 fails terminally without claiming deletion; 201 hits 429, breaks loop, reschedules +45s
     expect(res.deleted).toBe(1);
     expect(res.errors).toBe(2);
-    const job201 = service.getJob(6001, 201);
+    const job201 = service2.getJob(6001, 201);
     expect(job201?.deleteAt).toBe(t0 + 5_000 + 45_000);
-    expect(service.getJob(6001, 202)).toBeUndefined();
+    expect(service2.getJob(6001, 202)).toBeUndefined();
 
     // Second sweep confirms 202 is never retried in an infinite loop
-    await service.processPendingDeletions(mockTg, t0 + 10_000);
+    await service2.processPendingDeletions(mockTg, t0 + 10_000);
     expect(calls202).toBe(1);
+
+    // Separate queue confirms a leading 429 halts the sweep immediately (Telegram anti-ban)
+    let tailCalled = false;
+    const mockTg429 = {
+      deleteMessage: async (_cId: number, mId: number) => {
+        if (mId === 201) {
+          const err: any = new Error("Too Many Requests: retry after 45");
+          err.response = { parameters: { retry_after: 45 } };
+          throw err;
+        }
+        tailCalled = true;
+      }
+    };
+    const res429 = await service.processPendingDeletions(mockTg429, t0 + 5_000);
+    expect(res429.deleted).toBe(0);
+    expect(tailCalled).toBe(false);
+    expect(service.getJob(6001, 201)?.deleteAt).toBe(t0 + 5_000 + 45_000);
 
     if (existsSync(testPath)) unlinkSync(testPath);
   });

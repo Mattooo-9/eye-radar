@@ -27,15 +27,22 @@ ctx.onmessage = (event: MessageEvent) => {
     try {
       const decoded = decodeBinaryTracks(buffer, tracksMap);
 
-      // Check sequence gap (resync needed if missed >= 2 packets)
-      if (lastSequence > 0 && decoded.seq > lastSequence + 2) {
+      // Check sequence gap (resync on ANY dropped packet >= 1 or server restart seq rewind)
+      const isOutOfSequence =
+        decoded.kind !== 0x00 &&
+        lastSequence > 0 &&
+        (decoded.seq > lastSequence + 1 || decoded.seq < lastSequence);
+      if (isOutOfSequence) {
         ctx.postMessage({
           type: "RESYNC_NEEDED",
-          expectedSeq: lastSequence + 1,
+          expectedSeq: decoded.seq < lastSequence ? 0 : lastSequence + 1,
           receivedSeq: decoded.seq
         });
+        return;
       }
-      lastSequence = decoded.seq;
+      if (decoded.kind === 0x00 || decoded.seq >= lastSequence) {
+        lastSequence = decoded.seq;
+      }
 
       // Update internal track map with delta/snapshot
       if (decoded.kind === 0x00) {

@@ -130,6 +130,8 @@ export function detectHardwareTier(): PerformanceTier {
               score += 25;
             }
           }
+          // Release temporary WebGL context immediately so budget Android WebViews do not exhaust context slots
+          (gl as WebGLRenderingContext).getExtension("WEBGL_lose_context")?.loseContext();
         }
       } catch {}
     }

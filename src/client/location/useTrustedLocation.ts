@@ -219,6 +219,12 @@ export const useTrustedLocation = () => {
 
   const resetToGps = useCallback(() => {
     setIsManual(false);
+    setConfirmedLocation(null);
+    setIsConfirmed(false);
+    try {
+      localStorage.removeItem("eye-radar-user-location");
+      localStorage.removeItem("eye-radar-user-location-confirmed");
+    } catch {}
     if (lastGpsRef.current) {
       setLocation(lastGpsRef.current);
       setTrustScore(95);

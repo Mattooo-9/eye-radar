@@ -35,7 +35,7 @@ import {
 } from "../domain/opsecGuard.js";
 
 export function escapeTelegramMd(text: string): string {
-  return String(text || "").replace(/([_*`\[])/g, "\\$1");
+  return String(text || "").replace(/([\\_*`\[\]])/g, "\\$1");
 }
 
 function compassDirectionUk(deg: number): { short: string; phraseFromUser: string } {
@@ -1056,7 +1056,7 @@ export class EyeRadarBotManager {
         await sendBotMessage(
           chatId,
           `📍 *Локацію в Україні підтверджено!*\n\n` +
-            `🎯 Сектор: *${resolvedCity}* (${nearest.oblast} обл.)\n` +
+            `🎯 Сектор: *${escapeTelegramMd(resolvedCity)}* (${escapeTelegramMd(nearest.oblast)} обл.)\n` +
             `🌐 Координати: \`${lat.toFixed(4)}, ${lon.toFixed(4)}\`\n` +
             `📏 Радіус контролю: *${radiusKm} км*\n\n` +
             `🔓 *Повний доступ до всіх даних EYE RADAR відкрито!*\n` +
@@ -1173,16 +1173,16 @@ export class EyeRadarBotManager {
           isFirstCheck && targetAlertLevel !== "none" && now - (pref.lastNotified ?? 0) > 3 * 60_000;
 
         if (isFirstCheck && !shouldSendInitialActive) {
-          pref.lastAlertState = isOblastAlarmed;
-          pref.lastAlertLevel = targetAlertLevel;
-          this.storage.savePreference(pref);
+          this.storage.updateAlertState(pref.chatId, {
+            lastAlertState: isOblastAlarmed,
+            lastAlertLevel: targetAlertLevel
+          });
         } else if (shouldSendInitialActive || isOblastAlarmed !== pref.lastAlertState || targetAlertLevel !== prevLevel) {
-          pref.lastAlertState = isOblastAlarmed;
-          pref.lastAlertLevel = targetAlertLevel;
-          if (shouldSendInitialActive) {
-            pref.lastNotified = now;
-          }
-          this.storage.savePreference(pref);
+          this.storage.updateAlertState(pref.chatId, {
+            lastAlertState: isOblastAlarmed,
+            lastAlertLevel: targetAlertLevel,
+            ...(shouldSendInitialActive ? { lastNotified: now } : {})
+          });
 
           const capturedPref = pref;
           const capturedNearest = nearest;
@@ -1203,10 +1203,10 @@ export class EyeRadarBotManager {
                   }),
                   {
                     parse_mode: "Markdown",
-                    category: "standard",
+                    category: "active_warning",
                     ttlMs: SIX_HOURS_MS,
                     dedupKey: `oblast_alert:${capturedOblastKey}`,
-                    holdUntilClear: false
+                    holdUntilClear: true
                   }
                 );
               } else {
@@ -1250,8 +1250,7 @@ export class EyeRadarBotManager {
           }
           const evalResult = alertStateMachine.evaluateTrack(pref, track, now);
           if (evalResult.shouldNotify) {
-            pref.lastNotified = now;
-            this.storage.savePreference(pref);
+            this.storage.updateAlertState(pref.chatId, { lastNotified: now });
 
             const msg = formatBotTrackNotification({
               track,
@@ -1267,10 +1266,10 @@ export class EyeRadarBotManager {
                 try {
                   const trackSendRes = await sendBotMessage(capturedPref.chatId, msg, {
                     parse_mode: "Markdown",
-                    category: "standard",
+                    category: "active_warning",
                     ttlMs: SIX_HOURS_MS,
                     dedupKey: `track:${capturedTrackId}`,
-                    holdUntilClear: false
+                    holdUntilClear: true
                   });
                   if (trackSendRes.blocked) {
                     capturedPref.enabled = false;
@@ -1286,6 +1285,9 @@ export class EyeRadarBotManager {
         }
       }
     }
+
+    // Periodically prune obsolete alertStateMachine lifecycle entries so RAM stays bounded forever
+    alertStateMachine.pruneStale(now, new Set(tracks.map((t) => t.id)));
 
     // Flush queued Telegram messages with bounded concurrency so one slow chat never blocks others
     if (sendJobs.length > 0) {

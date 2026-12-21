@@ -74,7 +74,7 @@ export class DeepStateFrontlineSource {
       }
     }
     if (allPts.length <= 260) return allPts;
-    const step = Math.max(1, Math.floor(allPts.length / 260));
+    const step = Math.max(1, Math.ceil(allPts.length / 260));
     const sampled: Array<{ lat: number; lon: number }> = [];
     for (let i = 0; i < allPts.length; i += step) {
       sampled.push(allPts[i]);

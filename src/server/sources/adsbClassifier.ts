@@ -2,19 +2,21 @@
 // Single Source of Truth for ADS-B / MLAT transponder classification across all feeds.
 import { isInsideUkraineGeo } from "./ukraineGeo.js";
 
-const MILITARY_KEYWORDS = [
+const MILITARY_SUBSTRING_KEYWORDS = [
   "C-17", "GLOBEMASTER", "C-5", "GALAXY", "C-27", "SPARTAN", "C-130", "HERCULES",
   "A400", "ATLAS", "KC-", "K35R", "STRATOTANKER", "PEGASUS", "P-8", "POSEIDON",
   "E-3", "E-7", "AWACS", "SENTRY", "RQ-", "MQ-", "GLOBAL HAWK", "REAPER",
-  "C295", "C-295", "PERSUADER", "SKYTRUCK", "M-28", "M28", "C-37", "C37",
-  "C-21", "C21", "C-26", "C26", "METRO", "F-16", "F-15", "F-35", "FIGHTER",
-  "TYPHOON", "RAFALE", "GRIPEN", "MIRAGE", "SU-", "MIG-", "TU-", "AN-", "IL-",
-  "FORTE", "LAGR", "HOMER", "JAKE", "VIPER", "RED", "NATO", "RCH", "REACH",
-  "ROF", "BAF", "GAF", "IAM", "RFR", "ASCOT", "PLF", "HAF", "TUAF", "USAF",
-  "CNV", "DAF", "SQF", "CEF", "HRZ", "FAF", "RAFR", "PAROL", "BRIO", "DRAGN",
-  "SVF", "MMF", "NCHO", "HOIST", "HVK", "MIL_", "MILITARY", "NAVY", "ARMY",
-  "TANKER", "BOMBER"
+  "C295", "C-295", "PERSUADER", "SKYTRUCK", "M-28", "C-37", "C-21", "C-26",
+  "F-16", "F-15", "F-35", "FIGHTER", "TYPHOON", "RAFALE", "GRIPEN", "MIRAGE",
+  "FORTE", "LAGR", "HOMER", "JAKE", "VIPER", "NATO", "REACH", "ASCOT", "TUAF",
+  "USAF", "RAFR", "PAROL", "BRIO", "DRAGN", "NCHO", "HOIST", "MIL_", "MILITARY",
+  "NAVY", "ARMY", "TANKER", "BOMBER"
 ];
+
+// Short prefixes/codes matched ONLY on word boundaries or start-of-callsign so civil flights like
+// "REDWINGS", "ALFRED", "FRED", "METROJET", or "PAN-..." never misclassify as military.
+const MILITARY_TOKEN_RE =
+  /(?:^|[\s_-])(?:M28|C37|C21|C26|METRO|SU-\d|MIG-\d|TU-\d|AN-\d|IL-\d|RED\d|RCH\d|ROF\d|BAF\d|GAF\d|IAM\d|RFR\d|PLF\d|HAF\d|CNV\d|DAF\d|SQF\d|CEF\d|HRZ\d|FAF\d|SVF\d|MMF\d|HVK\d|RCH|ROF|BAF|GAF|IAM|RFR|PLF|HAF|CNV|DAF|SQF|CEF|HRZ|FAF|SVF|MMF|HVK)(?=$|[\s_-]|\d)/;
 
 const HELICOPTER_KEYWORDS = [
   "HELICOPTER", "ROTORCRAFT", "BELL ", "SIKORSKY", "EUROCOPTER",
@@ -32,12 +34,14 @@ export const CIVIL_AIRLINE_PREFIXES = [
 
 const CIVIL_AIRFRAME_MARKERS = [
   "B73", "B74", "B75", "B76", "B77", "B78",
-  "A31", "A32", "A33", "A35", "A38", "A20N", "A21N", "B38M", "B39M", "CIVIL"
+  "A31", "A32", "A33", "A35", "A38", "A20N", "A21N", "A220", "BCS1", "BCS3",
+  "B38M", "B39M", "E170", "E175", "E190", "E195", "CRJ", "DH8D", "AT72", "AT75", "AT76", "CIVIL"
 ];
 
 export function isMilitaryAircraft(callsign?: string, desc?: string, model?: string): boolean {
   const text = `${callsign ?? ""} ${desc ?? ""} ${model ?? ""}`.toUpperCase();
-  return MILITARY_KEYWORDS.some((kw) => text.includes(kw));
+  if (MILITARY_SUBSTRING_KEYWORDS.some((kw) => text.includes(kw))) return true;
+  return MILITARY_TOKEN_RE.test(text);
 }
 
 export function isHelicopterAirframe(desc?: string, model?: string): boolean {

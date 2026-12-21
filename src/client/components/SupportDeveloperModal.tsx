@@ -79,12 +79,19 @@ export const SupportDeveloperModal: React.FC<SupportDeveloperModalProps> = ({
       ...(Number.isFinite(parsedUid) && parsedUid > 0 ? { userId: parsedUid } : {})
     };
 
+    const initData = window.Telegram?.WebApp?.initData;
+    const reqHeaders: Record<string, string> = {
+      "Content-Type": "application/json",
+      ...(initData ? { "X-Telegram-Init-Data": initData } : {})
+    };
+    let awaitInvoiceCallback = false;
+
     try {
       let res: Response | null = null;
       try {
         const localRes = await fetchWithTimeout("/api/payments/stars/invoice", 7_000, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: reqHeaders,
           body: JSON.stringify(payload)
         });
         if (localRes.ok || localRes.status < 500) res = localRes;
@@ -93,7 +100,7 @@ export const SupportDeveloperModal: React.FC<SupportDeveloperModalProps> = ({
       if (!res) {
         res = await fetchWithTimeout("https://eye-radar.onrender.com/api/payments/stars/invoice", 8_000, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: reqHeaders,
           body: JSON.stringify(payload)
         });
       }
@@ -113,6 +120,7 @@ export const SupportDeveloperModal: React.FC<SupportDeveloperModalProps> = ({
         typeof tgApp?.openInvoice === "function" &&
         (typeof tgApp.isVersionAtLeast !== "function" || tgApp.isVersionAtLeast("6.1"));
       if (canOpenNativeInvoice) {
+        awaitInvoiceCallback = true;
         tgApp.openInvoice(data.invoiceUrl, (invoiceStatus: string) => {
           setSubmitting(false);
           if (invoiceStatus === "paid") {
@@ -151,7 +159,9 @@ export const SupportDeveloperModal: React.FC<SupportDeveloperModalProps> = ({
         text: err instanceof Error ? err.message : "Помилка з'єднання із сервером платежів."
       });
     } finally {
-      setSubmitting(false);
+      if (!awaitInvoiceCallback) {
+        setSubmitting(false);
+      }
     }
   };
 

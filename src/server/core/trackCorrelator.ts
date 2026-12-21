@@ -46,16 +46,22 @@ export class TrackCorrelator {
     if (directMatch) {
       return { matchedTrackId: directMatch.id, confidenceBonus: 0.1, mahalanobisDistance: 0 };
     }
-    if (observation.id.startsWith("osint-dsns-") || observation.id.startsWith("osint-sitrep-")) {
-      return { matchedTrackId: null, confidenceBonus: 0 };
-    }
+    const isTextualId = (id: string) =>
+      id.startsWith("osint-") || id.startsWith("citizen-");
 
     let bestTrack: TrackState | null = null;
     let minDistance = Infinity;
     let bestMahalanobis = Infinity;
 
     for (const track of activeTracks) {
-      if (track.id.startsWith("osint-dsns-") || track.id.startsWith("osint-sitrep-")) {
+      // Never collapse two distinct OSINT/citizen report IDs onto each other
+      if (isTextualId(observation.id) && isTextualId(track.id)) {
+        continue;
+      }
+      // Block textual OSINT/manual observations from spatially merging onto physical sensor/ADS-B tracks
+      const obsIsText = observation.source === "osint" || observation.source === "manual";
+      const trackIsAdsb = track.id.startsWith("adsb-") || track.dataCategory === "sensor_observation";
+      if (obsIsText && trackIsAdsb) {
         continue;
       }
       // 2. Type compatibility gating: fundamentally different types cannot merge (e.g. aircraft vs munition)
@@ -67,7 +73,8 @@ export class TrackCorrelator {
         continue;
       }
 
-      const timeDiffSec = Math.abs(observation.timestamp - track.timestamp) / 1000;
+      const signedDtSec = (observation.timestamp - track.timestamp) / 1000;
+      const timeDiffSec = Math.abs(signedDtSec);
 
       // 3. Speed compatibility gating: reject sudden impossible acceleration jumps
       if (
@@ -106,7 +113,8 @@ export class TrackCorrelator {
         timeDiffSec > 0.4 &&
         timeDiffSec < 30
       ) {
-        const extrapolated = destinationPoint(track.lat, track.lon, track.heading, track.speed * timeDiffSec);
+        const bearing = signedDtSec >= 0 ? track.heading : (track.heading + 180) % 360;
+        const extrapolated = destinationPoint(track.lat, track.lon, bearing, track.speed * timeDiffSec);
         referenceLat = extrapolated.lat;
         referenceLon = extrapolated.lon;
       }

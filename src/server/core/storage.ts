@@ -47,41 +47,88 @@ export class StorageManager {
       const res = await query(
         `SELECT chat_id as "chatId", lat, lon, city_name as "cityName", radius_km as "radiusKm",
                 enabled, sound_enabled as "soundEnabled", last_alert_state as "lastAlertState",
-                last_notified as "lastNotified", updated_at as "updatedAt"
+                last_alert_level as "lastAlertLevel", last_notified as "lastNotified", updated_at as "updatedAt"
          FROM user_preferences`
       );
-      if (res.rows.length > 0) {
-        for (const row of res.rows) {
-          const chatId = Number(row.chatId);
-          const dbUpdatedAt = row.updatedAt ? Number(row.updatedAt) : undefined;
-          const existing = this.preferences.get(chatId);
-          // Avoid regressing newer local alert-state changes unless DB timestamp is newer or entry is absent
-          if (existing?.updatedAt && dbUpdatedAt && existing.updatedAt > dbUpdatedAt) {
-            continue;
-          }
-          const pref: UserAlertPreference = {
-            chatId,
-            lat: Number(row.lat),
-            lon: Number(row.lon),
-            cityName: row.cityName || undefined,
-            radiusKm: Number(row.radiusKm || 30),
-            enabled: Boolean(row.enabled),
-            soundEnabled: Boolean(row.soundEnabled),
-            lastAlertState: row.lastAlertState !== null ? Boolean(row.lastAlertState) : undefined,
-            lastAlertLevel: existing?.lastAlertLevel,
-            lastNotified: row.lastNotified ? Number(row.lastNotified) : undefined,
-            updatedAt: dbUpdatedAt
-          };
-          this.preferences.set(pref.chatId, pref);
+      const seenChatIds = new Set<number>();
+      for (const row of res.rows) {
+        const chatId = Number(row.chatId);
+        seenChatIds.add(chatId);
+        const dbUpdatedAt = row.updatedAt ? Number(row.updatedAt) : undefined;
+        const existing = this.preferences.get(chatId);
+        // Avoid regressing newer local preference changes unless DB timestamp is newer or entry is absent
+        if (existing?.updatedAt && dbUpdatedAt && existing.updatedAt > dbUpdatedAt) {
+          continue;
         }
-        this.persistLocal();
-        if (verbose) {
-          console.log(`🐘 Synced ${res.rows.length} user subscriptions from Neon Postgres`);
+        const rawLevel = row.lastAlertLevel;
+        const dbLevel: "none" | "air_raid" | "missile" | undefined =
+          rawLevel === "missile" || rawLevel === "air_raid" || rawLevel === "none" ? rawLevel : existing?.lastAlertLevel;
+        const pref: UserAlertPreference = {
+          chatId,
+          lat: Number(row.lat),
+          lon: Number(row.lon),
+          cityName: row.cityName || undefined,
+          radiusKm: Number(row.radiusKm || 30),
+          enabled: Boolean(row.enabled),
+          soundEnabled: Boolean(row.soundEnabled),
+          lastAlertState: row.lastAlertState !== null ? Boolean(row.lastAlertState) : undefined,
+          lastAlertLevel: dbLevel,
+          lastNotified: row.lastNotified ? Number(row.lastNotified) : undefined,
+          updatedAt: dbUpdatedAt
+        };
+        this.preferences.set(pref.chatId, pref);
+      }
+      // Prune entries deleted from DB (only when SELECT succeeded cleanly)
+      for (const chatId of Array.from(this.preferences.keys())) {
+        if (!seenChatIds.has(chatId)) {
+          this.preferences.delete(chatId);
         }
+      }
+      this.persistLocal();
+      if (verbose && res.rows.length > 0) {
+        console.log(`🐘 Synced ${res.rows.length} user subscriptions from Neon Postgres`);
       }
     } catch (err) {
       console.warn("StorageManager: Postgres sync warning:", err);
     }
+  }
+
+  /**
+   * Column-scoped alert state update: NEVER touches lat/lon/city_name/radius_km/enabled/updated_at
+   * so background 1 Hz broadcasts cannot revert webhook changes or re-enable blocked chats.
+   */
+  updateAlertState(
+    chatId: number,
+    patch: {
+      lastAlertState?: boolean;
+      lastAlertLevel?: "none" | "air_raid" | "missile";
+      lastNotified?: number;
+    }
+  ): void {
+    const pref = this.preferences.get(chatId);
+    if (pref) {
+      if (patch.lastAlertState !== undefined) pref.lastAlertState = patch.lastAlertState;
+      if (patch.lastAlertLevel !== undefined) pref.lastAlertLevel = patch.lastAlertLevel;
+      if (patch.lastNotified !== undefined) pref.lastNotified = patch.lastNotified;
+      this.persistLocal();
+    }
+    const pool = getPool();
+    if (!pool) return;
+    void query(
+      `UPDATE user_preferences
+       SET last_alert_state = COALESCE($2, last_alert_state),
+           last_alert_level = COALESCE($3, last_alert_level),
+           last_notified = COALESCE($4, last_notified)
+       WHERE chat_id = $1 AND enabled = TRUE`,
+      [
+        chatId,
+        patch.lastAlertState !== undefined ? patch.lastAlertState : null,
+        patch.lastAlertLevel !== undefined ? patch.lastAlertLevel : null,
+        patch.lastNotified !== undefined ? patch.lastNotified : null
+      ]
+    ).catch((err) => {
+      console.warn("StorageManager: failed to update alert state in Postgres:", err);
+    });
   }
 
   private async syncToPostgres(pref: UserAlertPreference): Promise<void> {
@@ -90,8 +137,8 @@ export class StorageManager {
 
     try {
       await query(
-        `INSERT INTO user_preferences (chat_id, lat, lon, city_name, radius_km, enabled, sound_enabled, last_alert_state, last_notified, updated_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+        `INSERT INTO user_preferences (chat_id, lat, lon, city_name, radius_km, enabled, sound_enabled, last_alert_state, last_alert_level, last_notified, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
          ON CONFLICT (chat_id) DO UPDATE SET
            lat = EXCLUDED.lat,
            lon = EXCLUDED.lon,
@@ -100,6 +147,7 @@ export class StorageManager {
            enabled = EXCLUDED.enabled,
            sound_enabled = EXCLUDED.sound_enabled,
            last_alert_state = EXCLUDED.last_alert_state,
+           last_alert_level = EXCLUDED.last_alert_level,
            last_notified = EXCLUDED.last_notified,
            updated_at = EXCLUDED.updated_at`,
         [
@@ -111,6 +159,7 @@ export class StorageManager {
           pref.enabled !== false,
           pref.soundEnabled !== false,
           pref.lastAlertState !== undefined ? pref.lastAlertState : null,
+          pref.lastAlertLevel ?? null,
           pref.lastNotified || null,
           pref.updatedAt ?? Date.now()
         ]

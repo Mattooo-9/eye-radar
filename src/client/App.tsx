@@ -44,6 +44,7 @@ import { detectHardwareTier } from "./lib/hardwareBenchmark.js";
 import { trackStore, isCivilAviation } from "./lib/trackStore.js";
 import { filterTruthfulDisplayPackets, isConfirmedAirTargetPacket } from "./lib/uiTruthfulnessGuard.js";
 import { fetchWithTimeout, safeRandomId } from "./lib/compatFetch.js";
+import { safeStorageGet, safeStorageSet } from "./lib/safeStorage.js";
 
 const getUserId = (): string => {
   const tgUserId = window.Telegram?.WebApp?.initDataUnsafe?.user?.id;
@@ -51,13 +52,13 @@ const getUserId = (): string => {
     return String(tgUserId);
   }
 
-  const stored = localStorage.getItem("eye-radar-user-id");
+  const stored = safeStorageGet("eye-radar-user-id");
   if (stored) {
     return stored;
   }
 
   const generated = safeRandomId();
-  localStorage.setItem("eye-radar-user-id", generated);
+  safeStorageSet("eye-radar-user-id", generated);
   return generated;
 };
 
@@ -79,7 +80,7 @@ interface StoredUiPrefs {
 
 const loadStoredUiPrefs = (): StoredUiPrefs => {
   try {
-    const raw = localStorage.getItem(UI_PREFS_STORAGE_KEY);
+    const raw = safeStorageGet(UI_PREFS_STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw);
       if (parsed && typeof parsed === "object") return parsed as StoredUiPrefs;
@@ -104,7 +105,7 @@ const formatAlertDuration = (startedAt?: number): string | null => {
 
 const loadCachedAlertState = (): ClientAlertState => {
   try {
-    const raw = localStorage.getItem(ALERTS_CACHE_KEY);
+    const raw = safeStorageGet(ALERTS_CACHE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<ClientAlertState>;
       if (Array.isArray(parsed.activeAlerts) && typeof parsed.lastConfirmedAt === "number" && parsed.lastConfirmedAt > 0) {
@@ -292,10 +293,12 @@ export const App = () => {
   }, []);
 
   useEffect(() => {
-    if (packets.length > 0 || connectionState === "open" || lastSyncAt > 0) {
-      setLastDataSyncAt(lastSyncAt > 0 ? Math.max(Date.now(), lastSyncAt) : Date.now());
+    if (lastSyncAt > 0) {
+      setLastDataSyncAt(lastSyncAt);
+    } else if (connectionState === "open") {
+      setLastDataSyncAt(Date.now());
     }
-  }, [packets, connectionState, lastSyncAt]);
+  }, [connectionState, lastSyncAt]);
 
   useEffect(() => {
     const tgApp = window.Telegram?.WebApp as any;
@@ -357,9 +360,10 @@ export const App = () => {
 
     const fetchAlerts = async () => {
       try {
-        const res = await fetchWithTimeout("/api/alerts", 6_000).catch(() =>
-          fetchWithTimeout(CLOUD_ALERTS_FALLBACK_URL, 5_000)
-        );
+        let res = await fetchWithTimeout("/api/alerts", 6_000).catch(() => null);
+        if (!res || !res.ok) {
+          res = await fetchWithTimeout(CLOUD_ALERTS_FALLBACK_URL, 5_000);
+        }
         if (!res || !res.ok) {
           throw new Error(`HTTP ${res?.status ?? 0}`);
         }
@@ -914,8 +918,9 @@ export const App = () => {
 
       {/* 3. The Unified Tactical Options Drawer / Dropdown (lazy-loaded to keep initial boot lean) */}
       {tacticalMenuOpen && (
-        <Suspense fallback={null}>
-          <TacticalMenuModal
+        <ErrorBoundary>
+          <Suspense fallback={null}>
+            <TacticalMenuModal
             isOpen={tacticalMenuOpen}
             onClose={() => setTacticalMenuOpen(false)}
             map={mapInstance}
@@ -971,7 +976,8 @@ export const App = () => {
             alertStatus={alertState.status}
             alertsUpdatedAt={alertState.lastConfirmedAt}
           />
-        </Suspense>
+          </Suspense>
+        </ErrorBoundary>
       )}
 
       {/* 4. Active Target Flyout Card (dynamically updated with live telemetry) */}
@@ -1204,51 +1210,59 @@ export const App = () => {
 
       {/* Modals (lazy-loaded on demand for fast budget-phone startup) */}
       {briefingOpen && (
-        <Suspense fallback={null}>
-          <AiBriefingModal
-            isOpen={briefingOpen}
-            cityName={selectedCityName}
-            userLat={confirmedLocation ? confirmedLocation.lat : location?.lat}
-            userLon={confirmedLocation ? confirmedLocation.lon : location?.lon}
-            onClose={() => setBriefingOpen(false)}
-          />
-        </Suspense>
+        <ErrorBoundary>
+          <Suspense fallback={null}>
+            <AiBriefingModal
+              isOpen={briefingOpen}
+              cityName={selectedCityName}
+              userLat={confirmedLocation ? confirmedLocation.lat : location?.lat}
+              userLon={confirmedLocation ? confirmedLocation.lon : location?.lon}
+              onClose={() => setBriefingOpen(false)}
+            />
+          </Suspense>
+        </ErrorBoundary>
       )}
 
       {reportOpen && (
-        <Suspense fallback={null}>
-          <CitizenReportModal
-            isOpen={reportOpen}
-            location={location}
-            trustScore={trustScore}
-            onClose={() => setReportOpen(false)}
-          />
-        </Suspense>
+        <ErrorBoundary>
+          <Suspense fallback={null}>
+            <CitizenReportModal
+              isOpen={reportOpen}
+              location={location}
+              trustScore={trustScore}
+              onClose={() => setReportOpen(false)}
+            />
+          </Suspense>
+        </ErrorBoundary>
       )}
 
       {locationSetupOpen && (
-        <Suspense fallback={null}>
-          <LocationSetupModal
-            isOpen={locationSetupOpen}
-            onClose={() => setLocationSetupOpen(false)}
-            currentLocation={confirmedLocation}
-            onConfirmLocation={handleConfirmLocation}
-            onStartPickOnMap={() => {
-              setIsPickingLocation(true);
-              setLocationSetupOpen(false);
-            }}
-            isFirstLaunch={!isConfirmed}
-          />
-        </Suspense>
+        <ErrorBoundary>
+          <Suspense fallback={null}>
+            <LocationSetupModal
+              isOpen={locationSetupOpen}
+              onClose={() => setLocationSetupOpen(false)}
+              currentLocation={confirmedLocation}
+              onConfirmLocation={handleConfirmLocation}
+              onStartPickOnMap={() => {
+                setIsPickingLocation(true);
+                setLocationSetupOpen(false);
+              }}
+              isFirstLaunch={!isConfirmed}
+            />
+          </Suspense>
+        </ErrorBoundary>
       )}
       {supportOpen && (
-        <Suspense fallback={null}>
-          <SupportDeveloperModal
-            isOpen={supportOpen}
-            onClose={() => setSupportOpen(false)}
-            userId={userId}
-          />
-        </Suspense>
+        <ErrorBoundary>
+          <Suspense fallback={null}>
+            <SupportDeveloperModal
+              isOpen={supportOpen}
+              onClose={() => setSupportOpen(false)}
+              userId={userId}
+            />
+          </Suspense>
+        </ErrorBoundary>
       )}
     </main>
   );

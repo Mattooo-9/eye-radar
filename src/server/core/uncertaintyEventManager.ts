@@ -15,14 +15,30 @@ export class UncertaintyEventManager {
     radar: 300_000        // 5 minutes
   };
 
+  private readonly maxEvents = 1_000;
+
   /**
    * Ingest a direct UncertaintyEvent
    */
   ingest(event: UncertaintyEvent, now = Date.now()): void {
     const ttl = event.ttlMs ?? this.defaultTtls[event.sourceFamily] ?? 300_000;
+    const baseTs = typeof event.timestamp === "number" && Number.isFinite(event.timestamp) && event.timestamp > 0
+      ? Math.min(event.timestamp, now)
+      : now;
+    const expiresAt = baseTs + ttl;
+    if (now >= expiresAt) {
+      return;
+    }
+    if (!this.events.has(event.id) && this.events.size >= this.maxEvents) {
+      this.pruneExpired(now);
+      if (this.events.size >= this.maxEvents) {
+        const oldestKey = this.events.keys().next().value;
+        if (oldestKey !== undefined) this.events.delete(oldestKey);
+      }
+    }
     this.events.set(event.id, {
       ...event,
-      expiresAt: now + ttl
+      expiresAt
     });
   }
 
@@ -116,6 +132,7 @@ export class UncertaintyEventManager {
     this.pruneExpired(now);
     const results: UncertaintyEvent[] = [];
     for (const item of this.events.values()) {
+      if (item.sourceFamily === "radar") continue;
       const dist = haversineMeters(lat, lon, item.lat, item.lon);
       // Event intersects if distance between centers <= radius + event.uncertaintyRadius
       if (dist <= radiusMeters + item.uncertaintyRadius) {

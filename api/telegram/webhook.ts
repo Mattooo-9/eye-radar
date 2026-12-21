@@ -63,6 +63,11 @@ function findNearestOblast(lat: number, lon: number): { nameUk: string; oblast: 
   return { nameUk: closest.nameUk, oblast: closest.oblast || closest.nameUk };
 }
 
+export const config = { api: { bodyParser: false } };
+
+const matchesBotCommand = (text: string, cmd: string): boolean =>
+  new RegExp(`^\\/${cmd}(?:@\\S+)?(?:\\s|$)`, "i").test(text);
+
 async function isChatInBlockCooldown(chatId: number): Promise<boolean> {
   const cachedBlockedAt = blockedOutsideUkraineChats.get(chatId);
   if (typeof cachedBlockedAt === "number" && Date.now() - cachedBlockedAt < BLOCK_COOLDOWN_MS) {
@@ -88,8 +93,10 @@ async function isChatInBlockCooldown(chatId: number): Promise<boolean> {
         return true;
       }
     }
-  } catch {}
-  return false;
+    return false;
+  } catch {
+    return true; // Fail closed when DB cooldown check errors
+  }
 }
 
 async function isChatVerifiedInUkraine(chatId: number): Promise<boolean> {
@@ -106,8 +113,12 @@ async function isChatVerifiedInUkraine(chatId: number): Promise<boolean> {
       const row = res.rows[0];
       const lat = Number(row.lat);
       const lon = Number(row.lon);
-      if (row.enabled === false || row.city_name === "BLOCKED_OUTSIDE_UA" || !isControlledUkraineLocation(lat, lon)) {
+      if (row.city_name === "BLOCKED_OUTSIDE_UA" || !isControlledUkraineLocation(lat, lon)) {
         rememberBlockedChat(chatId, Date.now());
+        return false;
+      }
+      if (row.enabled === false) {
+        // User previously blocked/paused the bot (NOT an occupied-territory attempt) — require fresh GPS, do NOT 24h-ban.
         return false;
       }
       rememberVerifiedChat(chatId);
@@ -578,15 +589,15 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
             }
           }
 
-          // Command: /alerts (real live active oblasts from /api/alerts with missile vs drone separation)
-          else if (text.startsWith("/alerts")) {
+          // Command: /alerts (real live active oblasts from Vercel/Render /api/alerts with missile vs drone separation)
+          else if (matchesBotCommand(text, "alerts")) {
             const verified = await isChatVerifiedInUkraine(chatId);
             if (!verified) {
               await sendUkraineVerificationPrompt(chatId);
             } else {
               let alertsText = "⚠️ *Стан офіційних тривог тимчасово недоступний* (це НЕ відбій — перевіряйте офіційні канали ДСНС).";
               try {
-                const resA = await fetch("https://eye-radar.onrender.com/api/alerts", {
+                const resA = await fetch("https://eye-radar.vercel.app/api/alerts", {
                   signal: AbortSignal.timeout(4500)
                 });
                 if (resA.ok) {
@@ -597,7 +608,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
               await sendBotMessage(chatId, alertsText, {
                 parse_mode: "Markdown",
                 reply_markup: {
-                  inline_keyboard: [[{ text: "🗺️ Переглянути карту тривог", web_app: { url: `${webAppUrl}?v=4.3.0` } }]]
+                  inline_keyboard: [[{ text: "🗺️ Переглянути карту тривог", web_app: { url: `${webAppUrl}?v=4.4.0` } }]]
                 },
                 ttlMs: EPHEMERAL_TTL_MS,
                 category: "ephemeral",
@@ -607,7 +618,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
           }
 
           // Command: /support (voluntary Telegram Stars support — zero preset templates; requires verified Ukraine access)
-          else if (text.startsWith("/support")) {
+          else if (matchesBotCommand(text, "support")) {
             const verified = await isChatVerifiedInUkraine(chatId);
             if (!verified) {
               await sendUkraineVerificationPrompt(chatId);
@@ -622,6 +633,13 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
                     category: "ephemeral"
                   });
                 }
+              } else if (argRaw.length > 0) {
+                await sendBotMessage(chatId, "ℹ️ Вкажіть цілу кількість Telegram Stars від *1* до *2500* (наприклад, `/support 10`).", {
+                  parse_mode: "Markdown",
+                  ttlMs: SIX_HOURS_MS,
+                  category: "ephemeral",
+                  dedupKey: "cmd:support"
+                });
               } else {
                 await sendBotMessage(
                   chatId,
@@ -642,8 +660,8 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
             }
           }
 
-          // Command: /briefing (live situational briefing + 15-min auto-delete)
-          else if (text.startsWith("/briefing")) {
+          // Command: /briefing (live situational briefing localized to verified user sector)
+          else if (matchesBotCommand(text, "briefing")) {
             const verified = await isChatVerifiedInUkraine(chatId);
             if (!verified) {
               await sendUkraineVerificationPrompt(chatId);
@@ -652,9 +670,16 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
                 `📊 *Оперативне тактичне зведення*\n\n` +
                 `Постійний моніторинг повітряного простору активний. Відкрийте радар для перегляду актуальної обстановки.`;
               try {
-                const resB = await fetch("https://eye-radar.onrender.com/api/briefing", {
-                  signal: AbortSignal.timeout(6000)
-                });
+                let bUrl = "https://eye-radar.onrender.com/api/briefing";
+                const pool = getPool();
+                if (pool) {
+                  const pr = await query(`SELECT lat, lon, city_name FROM user_preferences WHERE chat_id = $1 LIMIT 1`, [chatId]).catch(() => null);
+                  const row = pr?.rows?.[0];
+                  if (row && Number.isFinite(Number(row.lat)) && Number.isFinite(Number(row.lon))) {
+                    bUrl += `?lat=${encodeURIComponent(String(row.lat))}&lon=${encodeURIComponent(String(row.lon))}&city=${encodeURIComponent(String(row.city_name || ""))}`;
+                  }
+                }
+                const resB = await fetch(bUrl, { signal: AbortSignal.timeout(6000) });
                 if (resB.ok) {
                   const data = (await resB.json()) as any;
                   if (typeof data.briefing === "string" && data.briefing.trim().length > 20) {
@@ -744,7 +769,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
                   `⚙️ *Статус Eye Radar*\n` +
                   `📡 Цілей/секторів: *${h.tracks ?? 0}*\n` +
                   `🟢 Живих сканерів: *${h.summary?.liveSources ?? 0}* (${h.summary?.overallHealth ?? "OK"})\n` +
-                  `🗑️ Автовидалення: *30 хв · тривоги: 30 хв після відбою*`;
+                  `🗑️ Автовидалення: *6 год · тривоги: 30 хв після відбою*`;
               }
             } catch {}
             await sendBotMessage(chatId, statusText, {
@@ -764,8 +789,9 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       res.end(JSON.stringify({ ok: true, processedInMs: elapsedMs }));
     } catch (err: any) {
       console.error("[Telegram Webhook] Error processing update:", err);
-      res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ ok: true, error: err?.message || String(err) }));
+      // Return HTTP 500 on unexpected/transient errors so Telegram retries delivery (never leak raw err.message!)
+      res.writeHead(500, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: false, error: "Temporary webhook processing error" }));
     }
   });
 }

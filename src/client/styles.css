@@ -3272,7 +3272,7 @@ body {
     padding-left: 6px;
     padding-right: 6px;
     gap: 4px;
-    height: 42px;
+    height: calc(42px + var(--app-top-inset));
   }
   .live-status-pill {
     padding: 3px;
@@ -3289,7 +3289,10 @@ body {
     padding: 3px 6px;
     font-size: 9px;
     white-space: nowrap;
-    flex-shrink: 0;
+    min-width: 0;
+    flex-shrink: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   .alert-pill-chevron {
     display: none;
@@ -5481,7 +5484,7 @@ button.top-bar-calm-pill {
 /* Weak connection / Offline / Stale Telemetry Status Strip */
 .network-stale-strip {
   position: fixed;
-  top: 46px;
+  top: calc(46px + var(--app-top-inset));
   left: 50%;
   transform: translateX(-50%);
   z-index: 48;
@@ -5788,9 +5791,9 @@ button.top-bar-calm-pill {
 
 .support-custom-row {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
   margin-bottom: 12px;
 }
 
@@ -5801,8 +5804,9 @@ button.top-bar-calm-pill {
 }
 
 .support-custom-input {
-  width: 110px;
-  padding: 6px 9px;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 8px 10px;
   border-radius: 8px;
   background: rgba(15, 23, 42, 0.85);
   border: 1px solid rgba(148, 163, 184, 0.35);

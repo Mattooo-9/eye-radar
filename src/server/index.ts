@@ -448,10 +448,9 @@ const LOCATION_RATE_LIMIT_MAX = 20;
 const locationRateLimits = new Map<string, number[]>();
 
 const timingSafeEqualStr = (a: string, b: string): boolean => {
-  const bufA = Buffer.from(a, "utf8");
-  const bufB = Buffer.from(b, "utf8");
-  if (bufA.length !== bufB.length) return false;
-  return crypto.timingSafeEqual(bufA, bufB);
+  const hashA = crypto.createHash("sha256").update(a, "utf8").digest();
+  const hashB = crypto.createHash("sha256").update(b, "utf8").digest();
+  return crypto.timingSafeEqual(hashA, hashB);
 };
 
 const extractHeaderToken = (req: IncomingMessage): string =>
@@ -460,12 +459,32 @@ const extractHeaderToken = (req: IncomingMessage): string =>
     ? req.headers.authorization.replace(/^Bearer\s+/i, "").trim()
     : "");
 
-const isAuthorizedAdminOrIngest = (req: IncomingMessage): boolean => {
-  const configuredSecret = (process.env.INGEST_API_KEY || process.env.ADMIN_API_KEY || "").trim();
-  if (!configuredSecret) return false;
+const isAuthorizedAdmin = (req: IncomingMessage): boolean => {
+  const adminKey = (process.env.ADMIN_API_KEY || "").trim();
+  if (!adminKey) return false;
   const headerKey = extractHeaderToken(req);
-  return headerKey.length > 0 && timingSafeEqualStr(headerKey, configuredSecret);
+  return headerKey.length > 0 && timingSafeEqualStr(headerKey, adminKey);
 };
+
+const isAuthorizedAdminOrIngest = (req: IncomingMessage): boolean => {
+  const candidates = [process.env.ADMIN_API_KEY, process.env.INGEST_API_KEY]
+    .map((s) => (s || "").trim())
+    .filter(Boolean);
+  if (candidates.length === 0) return false;
+  const headerKey = extractHeaderToken(req);
+  return headerKey.length > 0 && candidates.some((secret) => timingSafeEqualStr(headerKey, secret));
+};
+
+const isAuthorizedCron = (req: IncomingMessage): boolean => {
+  const configured = [process.env.CRON_SECRET, process.env.ADMIN_API_KEY]
+    .map((s) => (s || "").trim())
+    .filter(Boolean);
+  if (configured.length === 0) return true; // Keep working until CRON_SECRET/ADMIN_API_KEY is configured
+  const headerKey = extractHeaderToken(req);
+  return headerKey.length > 0 && configured.some((secret) => timingSafeEqualStr(headerKey, secret));
+};
+
+let cachedSourcesTest: { at: number; results: Record<string, any> } | null = null;
 
 const isAuthorizedPrivateIntel = (req: IncomingMessage): boolean => {
   const candidates = [
@@ -601,23 +620,31 @@ const verifyRequestTelegramSession = (
 ): { ok: true } | { ok: false; error: string } => {
   const rawHeader = req.headers["x-telegram-init-data"];
   const initData = (Array.isArray(rawHeader) ? rawHeader[0] : rawHeader || "").trim();
+  const hasBotToken = Boolean(env.botToken && env.botToken !== "YOUR_TELEGRAM_BOT_TOKEN");
   if (!initData) {
+    // Strictly fail closed in production when Telegram userId is claimed and BOT_TOKEN is active
+    if (
+      process.env.NODE_ENV === "production" &&
+      hasBotToken &&
+      typeof claimedUserId === "number" &&
+      Number.isFinite(claimedUserId) &&
+      claimedUserId > 0
+    ) {
+      return { ok: false, error: "Потрібен дійсний підпис сесії Telegram WebApp." };
+    }
     return { ok: true };
   }
-  if (!env.botToken || env.botToken === "YOUR_TELEGRAM_BOT_TOKEN") {
+  if (!hasBotToken) {
     return { ok: true };
   }
   const verified = verifyTelegramWebAppInitData(initData, env.botToken);
   if (!verified.ok) {
     return { ok: false, error: "Недійсний або прострочений підпис сесії Telegram WebApp." };
   }
-  if (
-    typeof claimedUserId === "number" &&
-    Number.isFinite(claimedUserId) &&
-    verified.userId !== undefined &&
-    verified.userId !== claimedUserId
-  ) {
-    return { ok: false, error: "Підпис сесії Telegram не відповідає вказаному користувачу." };
+  if (typeof claimedUserId === "number" && Number.isFinite(claimedUserId)) {
+    if (verified.userId === undefined || verified.userId !== claimedUserId) {
+      return { ok: false, error: "Підпис сесії Telegram не відповідає вказаному користувачу." };
+    }
   }
   return { ok: true };
 };
@@ -758,11 +785,13 @@ const serveClient = async (req: IncomingMessage, res: ServerResponse): Promise<v
   }
 
   const cleanPath = pathname.replace(/^\//, "");
-  const filePath = join(DIST_CLIENT, cleanPath);
-  const fallback = join(DIST_CLIENT, "index.html");
+  const filePath = resolve(DIST_CLIENT, cleanPath);
+  const fallback = resolve(DIST_CLIENT, "index.html");
+  const isContained = filePath === DIST_CLIENT || filePath.startsWith(`${DIST_CLIENT}${process.platform === "win32" ? "\\" : "/"}`);
+  const candidateExists = isContained && existsSync(filePath) && statSync(filePath).isFile();
 
-  const finalPath = existsSync(filePath) ? filePath : fallback;
-  if (!existsSync(finalPath)) {
+  const finalPath = candidateExists ? filePath : fallback;
+  if (!existsSync(finalPath) || !statSync(finalPath).isFile()) {
     notFound(res);
     return;
   }
@@ -792,7 +821,9 @@ const serveClient = async (req: IncomingMessage, res: ServerResponse): Promise<v
         res.end();
         return;
       }
-      createReadStream(finalPath, { start, end }).pipe(res);
+      const stream = createReadStream(finalPath, { start, end });
+      stream.on("error", () => { if (!res.headersSent) notFound(res); else res.destroy(); });
+      stream.pipe(res);
       return;
     }
   }
@@ -810,7 +841,9 @@ const serveClient = async (req: IncomingMessage, res: ServerResponse): Promise<v
     res.end();
     return;
   }
-  createReadStream(finalPath).pipe(res);
+  const stream = createReadStream(finalPath);
+  stream.on("error", () => { if (!res.headersSent) notFound(res); else res.destroy(); });
+  stream.pipe(res);
 };
 
 const server = createServer(async (req, res) => {
@@ -850,18 +883,7 @@ const server = createServer(async (req, res) => {
     const osintSummary = publicOsintSource.getChannelSummary();
     const alertMeta = alertsSource.getMetadata();
     const syncState = buildCanonicalSyncState(dbHealth.ok);
-    const monitoringSnapshot = failureMonitor.evaluate({
-      uptimeSeconds: process.uptime(),
-      memoryMb: watchdogHealth.memoryMb ?? Math.round(process.memoryUsage().rss / 1024 / 1024),
-      dbOk: dbHealth.ok,
-      dbLatencyMs: dbHealth.latencyMs,
-      dbError: dbHealth.error,
-      alertStatus: alertMeta.status,
-      alertConsecutiveFailures: alertMeta.consecutiveFailures,
-      alertError: alertMeta.lastError,
-      osintTotalChannels: osintSummary.totalChannels,
-      osintRespondingChannels: osintSummary.respondingChannels
-    });
+    const monitoringSnapshot = failureMonitor.getSnapshot();
 
     json(res, 200, {
       ok: true,
@@ -929,7 +951,7 @@ const server = createServer(async (req, res) => {
   }
 
   if (req.method === "GET" && url.pathname === "/api/monitoring/incidents") {
-    if (!isAuthorizedAdminOrIngest(req)) {
+    if (!isAuthorizedAdmin(req)) {
       json(res, 401, { error: "Unauthorized: admin API key required" });
       return;
     }
@@ -957,6 +979,14 @@ const server = createServer(async (req, res) => {
   }
 
   if (req.method === "GET" && url.pathname === "/api/diagnostics/sources-test") {
+    if (!isAuthorizedAdmin(req)) {
+      json(res, 401, { error: "Unauthorized: admin API key required" });
+      return;
+    }
+    if (cachedSourcesTest && Date.now() - cachedSourcesTest.at < 30_000) {
+      json(res, 200, cachedSourcesTest.results);
+      return;
+    }
     const results: Record<string, any> = {};
     const testEndpoints = [
       { name: "adsb_lol_point", url: "https://api.adsb.lol/v2/point/48.8/31.2/250" },
@@ -1013,6 +1043,7 @@ const server = createServer(async (req, res) => {
         }
       })
     );
+    cachedSourcesTest = { at: Date.now(), results };
     json(res, 200, results);
     return;
   }
@@ -1023,6 +1054,10 @@ const server = createServer(async (req, res) => {
   }
 
   if ((req.method === "GET" || req.method === "POST") && url.pathname === "/api/cron/cleanup-messages") {
+    if (!isAuthorizedCron(req)) {
+      json(res, 401, { ok: false, error: "Unauthorized" });
+      return;
+    }
     const [result, lifecycle] = await Promise.all([
       messageDeletionService.processPendingDeletions(),
       lifecycleCleanupService.runCleanupSweep()
@@ -1039,12 +1074,20 @@ const server = createServer(async (req, res) => {
   }
 
   if (req.method === "GET" && url.pathname === "/api/bot/diagnostic-lifecycle") {
-    if (!isAuthorizedAdminOrIngest(req)) {
+    if (!isAuthorizedAdmin(req)) {
       json(res, 401, { ok: false, error: "Unauthorized: admin API key required" });
+      return;
+    }
+    if (!env.botToken || env.botToken === "YOUR_TELEGRAM_BOT_TOKEN") {
+      json(res, 503, { ok: false, error: "BOT_TOKEN not configured" });
       return;
     }
     const rawChatId = url.searchParams.get("chatId") || env.adminId;
     const chatId = parseInt(rawChatId, 10);
+    if (!Number.isFinite(chatId) || chatId <= 0) {
+      json(res, 400, { ok: false, error: "Invalid chatId" });
+      return;
+    }
     const ttlSeconds = Math.min(30, Math.max(1, parseInt(url.searchParams.get("ttl") || "5", 10) || 5));
     const ttlMs = ttlSeconds * 1000;
     const sentAt = Date.now();
@@ -1114,8 +1157,15 @@ const server = createServer(async (req, res) => {
   }
 
   if (req.method === "GET" && url.pathname.startsWith("/api/tracks/") && url.pathname.endsWith("/diagnostic")) {
-    const id = url.pathname.replace("/api/tracks/", "").replace("/diagnostic", "");
-    const diag = trackManager.getTrackDiagnostic(decodeURIComponent(id));
+    const rawId = url.pathname.replace("/api/tracks/", "").replace("/diagnostic", "");
+    let id = rawId;
+    try {
+      id = decodeURIComponent(rawId);
+    } catch {
+      json(res, 400, { ok: false, error: "Malformed track id encoding" });
+      return;
+    }
+    const diag = trackManager.getTrackDiagnostic(id);
     if (diag) {
       json(res, 200, diag);
     } else {
@@ -1356,12 +1406,12 @@ const server = createServer(async (req, res) => {
         ? { lat: latParam, lon: lonParam }
         : undefined;
     const briefing = await ai.generateBriefing({
-      tracks: trackManager.snapshot(),
+      tracks: trackManager.snapshot(false),
       userCity: city,
       userCoords,
       activeAlerts: alertsSource.getActiveAlertOblastNames(),
       alertsStatus: alertsSource.getStatus(),
-      firmsHotspotsCount: uncertaintyEventManager.getCount()
+      firmsHotspotsCount: uncertaintyEventManager.getActiveEvents().filter((e) => e.sourceFamily === "thermal").length
     });
     json(res, 200, { briefing });
     return;
@@ -1520,13 +1570,17 @@ const server = createServer(async (req, res) => {
           lat: minLat,
           lon: minLon,
           name: city,
-          accuracy: parsed.accuracy ?? 110,
-          source: parsed.source ?? "manual",
-          trusted: parsed.trusted ?? true,
+          accuracy: 110,
+          source: "verified_server",
+          trusted: true,
           updatedAt: Date.now()
         }
       });
-    } catch {
+    } catch (err: any) {
+      if (err?.message === "Body too large") {
+        json(res, 413, { ok: false, error: "Payload too large" });
+        return;
+      }
       json(res, 400, { error: "Invalid payload" });
     }
     return;
@@ -1548,7 +1602,7 @@ const server = createServer(async (req, res) => {
   }
 
   if (req.method === "GET" && url.pathname === "/api/admin/stars/summary") {
-    if (!isAuthorizedAdminOrIngest(req)) {
+    if (!isAuthorizedAdmin(req)) {
       json(res, 401, { ok: false, error: "Unauthorized: admin API key required" });
       return;
     }
@@ -1580,6 +1634,17 @@ const server = createServer(async (req, res) => {
         json(res, 400, { ok: false, error: "Вкажіть коректну кількість Telegram Stars (від 1 до 2500)." });
         return;
       }
+      if (parsed.data.userId !== undefined) {
+        const sessionCheck = verifyRequestTelegramSession(req, parsed.data.userId);
+        if (!sessionCheck.ok) {
+          json(res, 403, { ok: false, error: sessionCheck.error });
+          return;
+        }
+        if (await isChatBlockedInCooldown(parsed.data.userId)) {
+          json(res, 403, { ok: false, error: "Доступ тимчасово обмежено." });
+          return;
+        }
+      }
       const result = await createStarsInvoiceLink({
         amountStars: parsed.data.amountStars,
         chatId: parsed.data.userId
@@ -1589,7 +1654,11 @@ const server = createServer(async (req, res) => {
         return;
       }
       json(res, 200, result);
-    } catch {
+    } catch (err: any) {
+      if (err?.message === "Body too large") {
+        json(res, 413, { ok: false, error: "Payload too large" });
+        return;
+      }
       json(res, 400, { ok: false, error: "Некоректний запит формування рахунку." });
     }
     return;
@@ -1738,6 +1807,14 @@ const server = createServer(async (req, res) => {
       }
       const { lat, lon, type: reportType, direction, comment: safeComment } = result.data;
 
+      if (!isControlledUkraineLocation(lat, lon)) {
+        json(res, 403, {
+          ok: false,
+          error: "Рапорти приймаються виключно з підконтрольної території України."
+        });
+        return;
+      }
+
       // OPSEC guard: strictly reject reports of Ukrainian air-defense (ППО), mobile fire groups, military radars, or military infrastructure
       if (
         isCitizenAirDefenseOrMilitaryReport(reportType, safeComment) ||
@@ -1809,8 +1886,8 @@ const server = createServer(async (req, res) => {
       if (isImpact) {
         impactManager.createAndRecord(
           "impact",
-          lat,
-          lon,
+          Number(lat.toFixed(3)),
+          Number(lon.toFixed(3)),
           isMunition ? "Повітряна ціль (непідтверджено)" : "БпЛА (непідтверджено)",
           isMunition ? "munition" : "uav",
           "За повідомленням очевидця",
@@ -1826,7 +1903,11 @@ const server = createServer(async (req, res) => {
         message: "Рапорт успішно прийнято та внесено в ситуаційну сітку.",
         trackId: observation.id
       });
-    } catch {
+    } catch (err: any) {
+      if (err?.message === "Body too large") {
+        json(res, 413, { ok: false, error: "Payload too large" });
+        return;
+      }
       json(res, 400, { error: "Invalid report payload" });
     }
     return;
@@ -2154,6 +2235,7 @@ if (sdrReceiverSource.isConfigured()) {
       }
     } catch (err) {
       healthTracker.recordError("sdr.receiver", err instanceof Error ? err : String(err));
+      throw err;
     }
   });
 }
@@ -2176,6 +2258,7 @@ if (groundSensorSource.isConfigured()) {
       }
     } catch (err) {
       healthTracker.recordError("ground.sensor", err instanceof Error ? err : String(err));
+      throw err;
     }
   });
 }
@@ -2194,6 +2277,7 @@ if (satelliteCoordSource.isConfigured()) {
       healthTracker.recordSuccess("satellite.eo_coords", latency, satObs.length);
     } catch (err) {
       healthTracker.recordError("satellite.eo_coords", err instanceof Error ? err : String(err));
+      throw err;
     }
   });
 }

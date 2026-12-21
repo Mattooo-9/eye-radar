@@ -157,7 +157,7 @@ export const LiveThreatDrawer: React.FC<LiveThreatDrawerProps> = ({
           <span className="threat-row-model">{item.model}</span>
           <span className="threat-row-speed">
             {item.isSensor && item.speedKmh !== null
-              ? `${compassArrow(item.heading)} ${item.speedKmh} км/год${item.altM ? ` · ${item.altM} м` : ""}`
+              ? `${item.hasVector ? `${compassArrow(item.heading)} ` : ""}${item.speedKmh} км/год${item.altM ? ` · ${item.altM} м` : ""}`
               : item.hasVector
               ? `${compassArrow(item.heading)} ${item.heading}° · ${item.uncertaintyStr || "±4 км"}`
               : item.uncertaintyStr || "Район"}

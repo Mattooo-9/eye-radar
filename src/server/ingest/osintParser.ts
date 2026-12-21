@@ -20,10 +20,6 @@ const typeByKeyword: Array<{ keywords: string[]; type: TrackType }> = [
     type: "fpv"
   },
   {
-    keywords: ["герань-5", "реактив", "реактивний", "шахед", "shahed", "герань", "гербера", "пародія", "італмас", "дрон", "мопед", "бпла", "uav", "крило", "розвідник", "ударних", "ударні", "ударний", "ударных", "ударный", "ударные", "zala", "supercam", "орлан"],
-    type: "uav"
-  },
-  {
     keywords: [
       "ракета",
       "калібр",
@@ -55,17 +51,22 @@ const typeByKeyword: Array<{ keywords: string[]; type: TrackType }> = [
     type: "munition"
   },
   {
+    keywords: ["гелікоптер", "вертоліт", "вертолет", "ка-52", "мі-8", "мі-28", "helicopter"],
+    type: "helicopter"
+  },
+  {
     keywords: ["літак", "винищувач", "бомбардувальник", "су-34", "су-35", "ту-95", "ту-22", "міг-31", "aircraft"],
     type: "aircraft"
   },
   {
-    keywords: ["гелікоптер", "вертоліт", "вертолет", "ка-52", "мі-8", "мі-28", "helicopter"],
-    type: "helicopter"
+    keywords: ["герань-5", "реактив", "реактивний", "шахед", "shahed", "герань", "гербера", "пародія", "італмас", "дрон", "мопед", "бпла", "uav", "крило", "розвідник", "ударних", "ударні", "ударний", "ударных", "ударный", "ударные", "zala", "supercam", "орлан"],
+    type: "uav"
   }
 ];
 
+// Do NOT greedily scrape target counts or HH:MM clock digits as heading/speed!
 const coordinatePattern =
-  /(?:(?<id>[A-Za-z0-9_-]{3,24})\s+)?(?:(?<typeKeyword>aircraft|helicopter|uav|drone|munition|missile|шахед|ракета|каб|умпк|fpv|фпв|бомба)\s+)?(?<lat>\b[4-5]\d\.\d{2,7}\b)[,\s]+(?<lon>\b[2-4]\d\.\d{2,7}\b)(?:.*?(?<heading>\b\d{1,3}(?:\.\d+)?\b))?(?:.*?(?<speed>\b\d{1,4}(?:\.\d+)?\b))?/gi;
+  /(?:(?<id>[A-Za-z0-9_-]{3,24})\s+)?(?:(?<typeKeyword>aircraft|helicopter|uav|drone|munition|missile|шахед|ракета|каб|умпк|fpv|фпв|бомба)\s+)?(?<lat>\b[4-5]\d\.\d{2,7}\b)[,\s]+(?<lon>\b[2-4]\d\.\d{2,7}\b)(?:\s+(?:hdg|курс|course)[:\s]*(?<heading>\d{1,3}(?:\.\d+)?))?(?:\s+(?:spd|швидкість|швидк\.?|шв\.?|speed)[:\s]*(?<speed>\d{1,4}(?:\.\d+)?))?/gi;
 
 const detectType = (text: string): TrackType => {
   const lower = deobfuscateCyrillic(text).toLowerCase();

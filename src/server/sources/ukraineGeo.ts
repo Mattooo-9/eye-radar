@@ -775,7 +775,7 @@ export const normalizeUkText = (text: string): string => {
   if (!cleaned) return "";
   return cleaned
     .split(" ")
-    .map((tok) => (tok in DISTRICT_STEM_MAP ? DISTRICT_STEM_MAP[tok] : tok))
+    .map((tok) => (Object.hasOwn(DISTRICT_STEM_MAP, tok) ? DISTRICT_STEM_MAP[tok] : tok))
     .filter(Boolean)
     .join(" ")
     .replace(/-/g, " ")

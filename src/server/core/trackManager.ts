@@ -15,8 +15,11 @@ import { uncertaintyEventManager } from "./uncertaintyEventManager.js";
 export function findNearestOblast(lat: number, lon: number): { nameUk: string; oblast: string } {
   let minD = Infinity;
   let closest = UKRAINE_CITIES.kyiv;
+  const cosLat = Math.cos((lat * Math.PI) / 180) || 1;
   for (const c of Object.values(UKRAINE_CITIES)) {
-    const d = (c.lat - lat) ** 2 + (c.lon - lon) ** 2;
+    const dLat = c.lat - lat;
+    const dLon = (c.lon - lon) * cosLat;
+    const d = dLat * dLat + dLon * dLon;
     if (d < minD) {
       minD = d;
       closest = c;
@@ -458,6 +461,7 @@ export class TrackManager {
           ? (observation.meta.measurement_accuracy as number)
           : observation.uncertaintyRadius;
       const imm = filter.update(observation.timestamp, observation.lat, observation.lon, createObsAccuracy);
+      // Never fabricate default 45 m/s speed or 0° North heading on unmeasured contacts
       const effectiveSpeed =
         typeof observation.speed === "number"
           ? observation.speed
@@ -465,8 +469,15 @@ export class TrackManager {
           ? 0
           : imm.speedMs > 2
           ? imm.speedMs
-          : 45;
-      const effectiveHeading = observation.heading ?? (isTextReport ? 0 : (imm.headingDeg || 0));
+          : 0;
+      const effectiveHeading =
+        typeof observation.heading === "number" && Number.isFinite(observation.heading)
+          ? observation.heading
+          : isTextReport
+          ? -1
+          : imm.speedMs > 2 && Number.isFinite(imm.headingDeg)
+          ? imm.headingDeg
+          : -1;
 
       const obsThreatEvidence: string[] = splitEvidenceTokens(
         (observation.meta as any)?.threatEvidence ?? observation.threatEvidence
@@ -557,8 +568,7 @@ export class TrackManager {
           ? (obsEvidenceList.includes("explicit_air_force_heading") ||
               obsEvidenceList.includes("explicit_osint_heading") ||
               obsEvidenceList.includes("corridor_sequence_verified") ||
-              obsEvidenceList.includes("ukrainealarm_wave_corroborated") ||
-              obsEvidenceList.includes("inferred_frontline_approach")
+              obsEvidenceList.includes("ukrainealarm_wave_corroborated")
               ? observation.heading
               : undefined)
           : observation.heading,
@@ -608,7 +618,6 @@ export class TrackManager {
       sourceFamily !== "alert" &&
       observation.timestamp < previous.timestamp - 1500
     ) {
-      existing.lastMeasurementTime = Math.max(existing.lastMeasurementTime, now);
       const mergedSources = new Set([...previous.sources, observation.source]);
       const updatedProvenance = previous.provenanceChain
         ? [provenanceEntry, ...previous.provenanceChain].slice(0, 8)
@@ -616,7 +625,6 @@ export class TrackManager {
       existing.state = {
         ...previous,
         sources: mergedSources,
-        lastUpdated: now,
         provenanceChain: updatedProvenance
       };
       return existing.state;
@@ -626,24 +634,49 @@ export class TrackManager {
       typeof observation.meta?.measurement_accuracy === "number"
         ? (observation.meta.measurement_accuracy as number)
         : observation.uncertaintyRadius;
-    const imm = existing.filter.update(observation.timestamp, observation.lat, observation.lon, explicitObsAccuracy);
-    existing.hitsCount += 1;
-    existing.lastImmResult = imm;
-    existing.lastMahalanobisDistance = correlation.mahalanobisDistance;
 
-    const elapsedSeconds = Math.max((observation.timestamp - previous.timestamp) / 1000, 0.5);
+    // EW / Impossible Jump Detection BEFORE updating IMM filter so spoofed outliers never corrupt covariance/velocity!
+    const rawElapsedSec = Math.max((observation.timestamp - previous.timestamp) / 1000, 0.5);
+    const rawDistMeters = haversineMeters(previous.lat, previous.lon, observation.lat, observation.lon);
+    const rawDerivedSpeed = rawDistMeters / rawElapsedSec;
+    const minJumpDistM = sourceFamily === "adsb" ? 15_000 : 3_000;
+    const isImpossibleJump = !isSynthetic && sourceFamily !== "osint" && sourceFamily !== "manual" && sourceFamily !== "alert" && (
+      (rawDerivedSpeed > 1100 && rawDistMeters > minJumpDistM) ||
+      (rawDistMeters > 40_000 && rawElapsedSec < 30 && previous.speed < 300)
+    );
+
+    const prevSpeed = Math.max(0, previous.speed || 0);
+    const prevHeading = typeof previous.heading === "number" && previous.heading >= 0 ? previous.heading : 0;
+    const prevHeadingRad = (prevHeading * Math.PI) / 180;
+    const imm = isImpossibleJump
+      ? existing.lastImmResult ?? {
+          lat: previous.lat,
+          lon: previous.lon,
+          velocityLat: Math.cos(prevHeadingRad) * prevSpeed,
+          velocityLon: Math.sin(prevHeadingRad) * prevSpeed,
+          headingDeg: prevHeading,
+          speedMs: prevSpeed,
+          uncertaintyRadiusMeters: previous.uncertaintyRadius ?? 1000,
+          covLat: previous.covLat ?? 1e-4,
+          covLon: previous.covLon ?? 1e-4,
+          cvProbability: 1,
+          ctProbability: 0,
+          activeModel: previous.immActiveModel ?? "CV",
+          turnRateDegPerSec: previous.turnRateDegPerSec ?? 0
+        }
+      : existing.filter.update(observation.timestamp, observation.lat, observation.lon, explicitObsAccuracy);
+    if (!isImpossibleJump) {
+      existing.hitsCount += 1;
+      existing.lastImmResult = imm;
+      existing.lastMahalanobisDistance = correlation.mahalanobisDistance;
+    }
+
+    const elapsedSeconds = rawElapsedSec;
     const distanceMeters = haversineMeters(previous.lat, previous.lon, imm.lat, imm.lon);
     const derivedHeading = distanceMeters > 40
       ? bearingDegrees(previous.lat, previous.lon, imm.lat, imm.lon)
       : (imm.headingDeg || previous.heading);
     const derivedSpeed = distanceMeters / elapsedSeconds;
-
-    // EW / Impossible Jump Detection (OSINT/manual/alert updates excluded; ADS-B multi-aggregator cache skew tolerated up to 15km):
-    const minJumpDistM = sourceFamily === "adsb" ? 15_000 : 3_000;
-    const isImpossibleJump = !isSynthetic && sourceFamily !== "osint" && sourceFamily !== "manual" && sourceFamily !== "alert" && (
-      (derivedSpeed > 1100 && distanceMeters > minJumpDistM) ||
-      (distanceMeters > 40_000 && elapsedSeconds < 30 && previous.speed < 300)
-    );
     const isTextReportUpdate = sourceFamily === "osint" || sourceFamily === "manual" || sourceFamily === "alert";
     const effectiveLat = isTextReportUpdate ? observation.lat : (isImpossibleJump ? previous.lat : imm.lat);
     const effectiveLon = isTextReportUpdate ? observation.lon : (isImpossibleJump ? previous.lon : imm.lon);
@@ -653,7 +686,7 @@ export class TrackManager {
       ? previous.speed
       : (observation.speed ?? (derivedSpeed > 10 && derivedSpeed < 1100 ? derivedSpeed : (imm.speedMs || previous.speed)));
     const updatedHeading = isTextReportUpdate
-      ? (observation.heading ?? 0)
+      ? (typeof observation.heading === "number" ? observation.heading : -1)
       : (isImpossibleJump ? previous.heading : (observation.heading ?? derivedHeading));
 
     const mergedSources = new Set([...previous.sources, observation.source]);
@@ -894,14 +927,14 @@ export class TrackManager {
     for (const [id, entry] of this.tracks.entries()) {
       const measurementAge = now - entry.lastMeasurementTime;
 
-      // 1. Drop unconfirmed tentative tracks if no follow-up hit within 10s
-      if (entry.state.lifecycle === "TENTATIVE" && measurementAge > 10_000) {
+      // 1. Drop unconfirmed tentative sensor tracks if no follow-up hit within 10s (exempt manual eyewitness reports -> 5m TTL)
+      const isManualSpotter = entry.state.evidenceFamilies?.includes("manual");
+      if (entry.state.lifecycle === "TENTATIVE" && !isManualSpotter && measurementAge > 10_000) {
         this.removeTrack(id);
         continue;
       }
 
       // 2. Stale measurement timeout (45s for sensor streams; 5 min for manual eyewitness spotters)
-      const isManualSpotter = entry.state.evidenceFamilies?.includes("manual");
       const effectiveStaleMs = isManualSpotter ? 300_000 : STALE_AFTER_MS;
       if (measurementAge > effectiveStaleMs) {
         this.removeTrack(id);

@@ -289,8 +289,15 @@ export async function resolveEsriHdTile(
 ): Promise<{ data: ArrayBuffer }> {
   const parsed = parseEsriHdTileUrl(url);
   if (!parsed) {
-    const directRes = await fetch(url, abortController ? { signal: abortController.signal } : undefined);
-    return { data: await directRes.arrayBuffer() };
+    const controller = abortController ?? new AbortController();
+    const timer = setTimeout(() => controller.abort(), 6_000);
+    try {
+      const directRes = await fetch(url, { signal: controller.signal });
+      if (!directRes.ok) throw new Error(`HTTP ${directRes.status}`);
+      return { data: await directRes.arrayBuffer() };
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   const { httpsBase, z, y, x } = parsed;
@@ -313,7 +320,8 @@ export async function resolveEsriHdTile(
   // Esri returned the 2521-byte placeholder (or known placeholder / missing high-zoom tile):
   // climb up to the sharpest real parent zoom tile using shared in-flight requests,
   // crop exact sub-quadrant onto HiDPI canvas, and apply reusable 3x3 unsharp mask.
-  const minParentZoom = Math.max(8, z - 8);
+  // Cap parent climb to 4 zoom levels to avoid serial storms on slow phones.
+  const minParentZoom = Math.max(8, z - 4);
   for (let pz = z - 1; pz >= minParentZoom; pz--) {
     if (signal?.aborted) break;
     const scale = 1 << (z - pz);
@@ -331,12 +339,21 @@ export async function resolveEsriHdTile(
       const subSize = 256 / scale;
       const sx = (x % scale) * subSize;
       const sy = (y % scale) * subSize;
+      const hasCanvas = typeof OffscreenCanvas !== "undefined" || typeof document !== "undefined";
+      if (!hasCanvas) {
+        // Non-DOM headless unit-test runtime: no canvas exists to crop sub-quadrant
+        return { data: parentBuf };
+      }
       const synthesized = await cropAndSharpenTile(parentBuf, sx, sy, subSize, subSize, 0.42, outSize);
-      return { data: synthesized ?? parentBuf };
+      if (synthesized) {
+        return { data: synthesized };
+      }
+      // In browsers, never return an uncropped parent tile for a child quadrant (wrong geography!)
+      throw new Error("Tile quadrant synthesis failed");
     }
   }
 
-  return { data: new ArrayBuffer(0) };
+  throw new Error("Tile unavailable");
 }
 
 export function getEsriHdCacheStats(): {

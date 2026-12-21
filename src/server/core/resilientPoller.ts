@@ -212,12 +212,16 @@ export class ResilientPollerManager {
         entry.opts.maxOpenCooldownMs,
         entry.opts.openCooldownMs * Math.pow(1.6, Math.min(4, entry.openTrips - 1))
       );
-      entry.opts.onFailure?.(lastErr ?? new Error(entry.lastError), entry.consecutiveFailures, entry.state);
+      try {
+        entry.opts.onFailure?.(lastErr ?? new Error(entry.lastError), entry.consecutiveFailures, entry.state);
+      } catch {}
       this.scheduleNext(entry, cooldown);
       return;
     }
 
-    entry.opts.onFailure?.(lastErr ?? new Error(entry.lastError), entry.consecutiveFailures, entry.state);
+    try {
+      entry.opts.onFailure?.(lastErr ?? new Error(entry.lastError), entry.consecutiveFailures, entry.state);
+    } catch {}
 
     // Fast recovery if a long-interval source (e.g. DeepStateMap 10m) failed on boot before ever succeeding
     const nextDelay =
@@ -232,7 +236,7 @@ export class ResilientPollerManager {
    */
   async triggerNow(name: string): Promise<boolean> {
     const entry = this.entries.get(name);
-    if (!entry || entry.stopped) return false;
+    if (!entry || entry.stopped || entry.inFlight) return false;
     if (entry.timer) {
       clearTimeout(entry.timer);
       entry.timer = null;

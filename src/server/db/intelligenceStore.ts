@@ -55,13 +55,14 @@ export class IntelligenceStore {
     if (!pool) return;
 
     try {
-      // Deduplicate by postRef and batch into a single multi-row INSERT (up to 40x fewer DB round-trips)
+      // Deduplicate by postRef and chunk into batched multi-row INSERTs of 40 (never drop >40 items!)
       const deduped = new Map<string, PersistedOsintBulletin>();
-      for (const item of items.slice(0, 40)) {
+      for (const item of items) {
         deduped.set(item.postRef, item);
       }
-      const batch = Array.from(deduped.values());
-      if (batch.length > 0) {
+      const allItems = Array.from(deduped.values());
+      for (let offset = 0; offset < allItems.length; offset += 40) {
+        const batch = allItems.slice(offset, offset + 40);
         const values: unknown[] = [];
         const placeholders = batch.map((item, idx) => {
           const b = idx * 11;
@@ -155,7 +156,6 @@ export class IntelligenceStore {
     const realTracks = tracks.filter((t) => !t.isSynthetic);
     if (realTracks.length === 0) return;
 
-    this.lastSnapshotAt = now;
     const pool = getPool();
     if (!pool) return;
 
@@ -182,6 +182,7 @@ export class IntelligenceStore {
          VALUES ($1, $2, $3)`,
         [now, compact.length, JSON.stringify(compact)]
       );
+      this.lastSnapshotAt = now;
       await this.pruneOldRecordsIfDue(now);
     } catch (err: any) {
       console.warn("⚠️ IntelligenceStore recordTrackSnapshot warning:", err?.message || err);
@@ -246,7 +247,6 @@ export class IntelligenceStore {
 
   private async pruneOldRecordsIfDue(now: number): Promise<void> {
     if (now - this.lastPruneAt < 30 * 60 * 1000) return;
-    this.lastPruneAt = now;
     const pool = getPool();
     if (!pool) return;
     try {
@@ -254,6 +254,7 @@ export class IntelligenceStore {
         query(`DELETE FROM osint_bulletins WHERE published_at < $1`, [now - 24 * 60 * 60 * 1000]),
         query(`DELETE FROM track_history_snapshots WHERE recorded_at < $1`, [now - 2 * 60 * 60 * 1000])
       ]);
+      this.lastPruneAt = now;
     } catch {
       // Autonomous retention cleanup is best-effort
     }
