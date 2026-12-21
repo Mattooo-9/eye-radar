@@ -1033,11 +1033,19 @@ export function fuseConsensusThreats(
       ? Math.max(2_500, Math.round(1 / Math.sqrt(invVarSum)))
       : Math.max(3_500, Math.round(minSigma));
 
-    // 2. Weighted circular-mean heading fusion with directional agreement R in [0, 1]
+    // 2. Dominant-mode weighted circular-mean heading fusion (von Mises-style ±55° mode voting).
+    // Preserves the highest-probability heading instead of dropping to -1 when one outlier dissents,
+    // while explicitly flagging conflictDetected=true and withholding hasExplicitHeading on disagreement.
+    interface WeightedHeadingSample {
+      heading: number;
+      weight: number;
+      publishedAt: number;
+      explicit: boolean;
+    }
+    const hSamples: WeightedHeadingSample[] = [];
     let hW = 0;
     let sinSum = 0;
     let cosSum = 0;
-    let hasExplicitHeading = false;
     for (const c of independent) {
       if (typeof c.heading !== "number" || !Number.isFinite(c.heading) || c.heading < 0) continue;
       const ageSec = Math.max(0, (now - c.publishedAt) / 1000);
@@ -1045,18 +1053,59 @@ export function fuseConsensusThreats(
       const explicitBoost = c.headingExplicit ? 1.0 : 0.55;
       const hw = Math.max(0.05, c.reliability) * fresh * explicitBoost;
       const rad = (c.heading * Math.PI) / 180;
+      hSamples.push({
+        heading: ((c.heading % 360) + 360) % 360,
+        weight: hw,
+        publishedAt: c.publishedAt,
+        explicit: Boolean(c.headingExplicit)
+      });
       hW += hw;
       sinSum += hw * Math.sin(rad);
       cosSum += hw * Math.cos(rad);
-      if (c.headingExplicit) hasExplicitHeading = true;
     }
 
     const headingAgreement = hW > 0 ? Math.min(1, Math.hypot(cosSum, sinSum) / hW) : 0;
-    const conflictDetected = hW > 0 && independent.filter((c) => typeof c.heading === "number" && c.heading >= 0).length >= 2 && headingAgreement < 0.45;
-    const fusedHeading =
-      hW > 0 && !conflictDetected && headingAgreement >= 0.45
-        ? Math.round((((Math.atan2(sinSum, cosSum) * 180) / Math.PI) + 360) % 360)
-        : -1;
+    const conflictDetected = hSamples.length >= 2 && headingAgreement < 0.60;
+
+    let fusedHeading = -1;
+    let hasExplicitHeading = false;
+    if (hSamples.length === 1) {
+      fusedHeading = Math.round(hSamples[0].heading) % 360;
+      hasExplicitHeading = hSamples[0].explicit;
+    } else if (hSamples.length >= 2) {
+      if (!conflictDetected) {
+        fusedHeading = Math.round((((Math.atan2(sinSum, cosSum) * 180) / Math.PI) + 360) % 360) % 360;
+        hasExplicitHeading = hSamples.some((s) => s.explicit);
+      } else {
+        // Select winning directional mode within ±55° angular support; break ties by freshest explicit weight
+        const angularDiff = (a: number, b: number) => {
+          const d = Math.abs(a - b) % 360;
+          return d > 180 ? 360 - d : d;
+        };
+        let bestScore = -1;
+        let bestMembers: WeightedHeadingSample[] = [];
+        for (const anchor of hSamples) {
+          const members = hSamples.filter((s) => angularDiff(anchor.heading, s.heading) <= 55);
+          const supportW = members.reduce((acc, m) => acc + m.weight, 0);
+          const tieBreak = anchor.weight * (anchor.explicit ? 1.15 : 1.0) + anchor.publishedAt * 1e-16;
+          const totalScore = supportW * 100 + tieBreak;
+          if (totalScore > bestScore) {
+            bestScore = totalScore;
+            bestMembers = members;
+          }
+        }
+        let mSin = 0;
+        let mCos = 0;
+        for (const m of bestMembers) {
+          const rad = (m.heading * Math.PI) / 180;
+          mSin += m.weight * Math.sin(rad);
+          mCos += m.weight * Math.cos(rad);
+        }
+        fusedHeading = Math.round((((Math.atan2(mSin, mCos) * 180) / Math.PI) + 360) % 360) % 360;
+        // Keep hasExplicitHeading false under disagreement so cards never claim unanimous radar certainty
+        hasExplicitHeading = false;
+      }
+    }
 
     // 3. Explicit type & model consensus (never upgrade generic UAV to unconfirmed Shahed-136)
     const explicitTypeWeights = new Map<TrackType, number>();

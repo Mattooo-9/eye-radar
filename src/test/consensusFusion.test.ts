@@ -96,11 +96,69 @@ describe("Probabilistic Multi-Source Consensus Fusion", () => {
     expect(fused[0].conflictDetected).toBe(false);
   });
 
-  it("suppresses heading to -1 and flags conflict when sources contradict each other", () => {
-    const fused = fuseConsensusThreats(
+  it("selects dominant-mode heading on outlier and fresher source on opposite tie while flagging conflict", () => {
+    // 2 sources agree ~270° vs 1 opposite outlier 90° -> dominant mode picks ~270° (never -1!)
+    const majority = fuseConsensusThreats(
       [
         {
           id: "c1",
+          source: "neptun.in.ua",
+          lineage: "relay:neptun.in.ua",
+          lat: 49.5,
+          lon: 32.0,
+          trackType: "uav",
+          modelUk: "БпЛА",
+          typeExplicit: false,
+          heading: 265,
+          headingExplicit: true,
+          uncertaintyMeters: 5_000,
+          reliability: 0.78,
+          publishedAt: now - 30_000
+        },
+        {
+          id: "c2",
+          source: "ua-alert.online",
+          lineage: "relay:ua-alert.online",
+          lat: 49.5,
+          lon: 32.01,
+          trackType: "uav",
+          modelUk: "БпЛА",
+          typeExplicit: false,
+          heading: 275,
+          headingExplicit: true,
+          uncertaintyMeters: 5_000,
+          reliability: 0.78,
+          publishedAt: now - 30_000
+        },
+        {
+          id: "c3",
+          source: "mapa.ua",
+          lineage: "relay:mapa.ua",
+          lat: 49.5,
+          lon: 32.01,
+          trackType: "uav",
+          modelUk: "БпЛА",
+          typeExplicit: false,
+          heading: 90,
+          headingExplicit: true,
+          uncertaintyMeters: 5_000,
+          reliability: 0.78,
+          publishedAt: now - 90_000
+        }
+      ],
+      now
+    );
+    expect(majority).toHaveLength(1);
+    expect(majority[0].conflictDetected).toBe(true);
+    expect(majority[0].heading).toBeGreaterThanOrEqual(265);
+    expect(majority[0].heading).toBeLessThanOrEqual(275);
+    expect(majority[0].hasExplicitHeading).toBe(false);
+
+    // 1 stale vs 1 fresh opposing source -> picks fresher 270°, flags conflict honestly
+    const tie = fuseConsensusThreats(
+      [
+        {
+          id: "t1",
           source: "neptun.in.ua",
           lineage: "relay:neptun.in.ua",
           lat: 49.5,
@@ -112,10 +170,10 @@ describe("Probabilistic Multi-Source Consensus Fusion", () => {
           headingExplicit: true,
           uncertaintyMeters: 5_000,
           reliability: 0.78,
-          publishedAt: now - 30_000
+          publishedAt: now - 300_000
         },
         {
-          id: "c2",
+          id: "t2",
           source: "mapa.ua",
           lineage: "relay:mapa.ua",
           lat: 49.5,
@@ -127,16 +185,15 @@ describe("Probabilistic Multi-Source Consensus Fusion", () => {
           headingExplicit: true,
           uncertaintyMeters: 5_000,
           reliability: 0.78,
-          publishedAt: now - 30_000
+          publishedAt: now - 20_000
         }
       ],
       now
     );
-
-    expect(fused).toHaveLength(1);
-    expect(fused[0].conflictDetected).toBe(true);
-    expect(fused[0].heading).toBe(-1);
-    expect(fused[0].hasExplicitHeading).toBe(false);
+    expect(tie).toHaveLength(1);
+    expect(tie[0].conflictDetected).toBe(true);
+    expect(tie[0].heading).toBe(270);
+    expect(tie[0].hasExplicitHeading).toBe(false);
   });
 
   it("does not inflate reliability or shrink uncertainty when multiple copies share one origin lineage", () => {

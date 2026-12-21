@@ -789,7 +789,7 @@ export async function computeFailoverTargets(now = Date.now(), renderSuspended =
         "multi_source_probabilistic_consensus",
         `independent_sources:${ft.independentLineages.length}`,
         `heading_agreement:${ft.headingAgreement}`,
-        ...(ft.conflictDetected ? ["heading_conflict_suppressed"] : []),
+        ...(ft.conflictDetected ? ["heading_dominant_mode_conflict"] : []),
         ...(rssCorr > 0 ? ["multi_source_rss_corroborated"] : []),
         ...ft.sources.map((s) => `relay:${s}`)
       ],
