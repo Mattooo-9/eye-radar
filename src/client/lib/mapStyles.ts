@@ -174,8 +174,8 @@ export function buildRealisticSatelliteStyle(options: {
         "raster-fade-duration": 100,
         "raster-resampling": "linear",
         "raster-brightness-max": 0.98,
-        "raster-saturation": 0.04,
-        "raster-contrast": 0.16
+        "raster-saturation": 0.08,
+        "raster-contrast": 0.22
       }
     },
     // Crisp GPU administrative borders (country / oblast / rayon)

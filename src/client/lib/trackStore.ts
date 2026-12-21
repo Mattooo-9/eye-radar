@@ -115,33 +115,14 @@ export const isCivilAviation = (packet: TrackPacket): boolean => {
     callsign.includes("HOMER") ||
     callsign.includes("JAKE") ||
     callsign.includes("LAGR") ||
-    callsign.includes("RED") ||
     callsign.includes("VIPER") ||
     callsign.includes("NATO") ||
-    callsign.includes("RCH") ||
     callsign.includes("REACH") ||
-    callsign.includes("BRK") ||
-    callsign.includes("CTM") ||
-    callsign.includes("HVK") ||
-    callsign.includes("MMF") ||
-    callsign.includes("ROF") ||
-    callsign.includes("BAF") ||
-    callsign.includes("GAF") ||
-    callsign.includes("IAM") ||
-    callsign.includes("RFR") ||
     callsign.includes("ASCOT") ||
-    callsign.includes("PLF") ||
-    callsign.includes("HAF") ||
     callsign.includes("TUAF") ||
-    callsign.includes("CNV") ||
-    callsign.includes("DAF") ||
-    callsign.includes("SQF") ||
-    callsign.includes("CEF") ||
-    callsign.includes("HRZ") ||
-    callsign.includes("FAF") ||
-    callsign.includes("RAFR") ||
     callsign.includes("PAROL") ||
-    callsign.includes("USAF")
+    callsign.includes("USAF") ||
+    /(?:^|[\s_-])(?:RED\d|RCH\d|BRK\d|CTM\d|HVK\d|MMF\d|ROF\d|BAF\d|GAF\d|IAM\d|RFR\d|PLF\d|HAF\d|CNV\d|DAF\d|SQF\d|CEF\d|HRZ\d|FAF\d|RCH|BRK|CTM|HVK|MMF|ROF|BAF|GAF|IAM|RFR|PLF|HAF|CNV|DAF|SQF|CEF|HRZ|FAF|RAFR)(?=$|[\s_-]|\d)/.test(callsign)
   ) {
     return false;
   }

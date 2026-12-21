@@ -2726,6 +2726,23 @@ export const MapView = memo(({
       triggerInstantRedraw();
     });
     map.on("style.load", () => {
+      // Ensure ALL vector styles (including tactical OpenFreeMap & local PMTiles) hide map labels at maximum zoom
+      try {
+        const layers = map.getStyle()?.layers || [];
+        for (const lyr of layers) {
+          if (lyr.type === "symbol" && !lyr.id.startsWith("ofm-") && lyr.layout && "text-field" in lyr.layout) {
+            map.setPaintProperty(lyr.id, "text-opacity", [
+              "interpolate",
+              ["linear"],
+              ["zoom"],
+              15.5,
+              1.0,
+              16.8,
+              0.0
+            ]);
+          }
+        }
+      } catch {}
       applyImmediateSolarLighting(map);
       syncUkraineBorders(map, showFrontlineRef.current !== false);
       syncUkraineAlerts(

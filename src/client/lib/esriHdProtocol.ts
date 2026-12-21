@@ -46,8 +46,14 @@ export function parseEsriHdTileUrl(
 }
 
 export function getTargetSharpenSize(): number {
+  if (typeof window !== "undefined" && typeof window.devicePixelRatio === "number" && window.devicePixelRatio >= 1.5) {
+    return 512;
+  }
   return 256;
 }
+
+const EOX_S2_2025_URL = (z: number, y: number, x: number): string =>
+  `https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2025_3857/default/g/${z}/${y}/${x}.jpg`;
 
 /**
  * Synchronous, zero-per-tile-allocation 3x3 unsharp-mask luminance sharpener over packed RGBA pixels.
@@ -283,6 +289,36 @@ async function cropAndSharpenTile(
   }
 }
 
+async function sharpenNativeTile(
+  sourceBuf: ArrayBuffer,
+  sharpenAmount: number,
+  targetSize: number
+): Promise<ArrayBuffer | null> {
+  const workCanvas = createWorkCanvas(targetSize, targetSize);
+  if (!workCanvas) return null;
+  let decoded: { source: CanvasImageSource; cleanup: () => void } | null = null;
+  try {
+    decoded = await decodeTileSource(sourceBuf);
+    if (!decoded) return null;
+    const ctx = workCanvas.getContext("2d") as
+      | OffscreenCanvasRenderingContext2D
+      | CanvasRenderingContext2D
+      | null;
+    if (!ctx) return null;
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(decoded.source, 0, 0, targetSize, targetSize);
+    const imgData = ctx.getImageData(0, 0, targetSize, targetSize);
+    applyUnsharpMaskRgba(imgData.data, targetSize, targetSize, sharpenAmount);
+    ctx.putImageData(imgData, 0, 0);
+    return await encodeCanvasToJpegBuffer(workCanvas);
+  } catch {
+    return null;
+  } finally {
+    decoded?.cleanup();
+  }
+}
+
 export async function resolveEsriHdTile(
   url: string,
   abortController?: AbortController
@@ -312,14 +348,35 @@ export async function resolveEsriHdTile(
       return { data: new ArrayBuffer(0) };
     }
     if (primaryBuf) {
-      // Return native Esri imagery directly with zero CPU re-encoding lag
+      // Apply lightweight HiDPI 3x3 unsharp-mask luminance sharpening on high-zoom native imagery (z >= 16)
+      // when a browser canvas is available so rooftops/roads stay crisp instead of soft at max zoom.
+      const hasCanvas = typeof OffscreenCanvas !== "undefined" || typeof document !== "undefined";
+      if (z >= 16 && hasCanvas) {
+        const sharpened = await sharpenNativeTile(primaryBuf, 0.28, outSize);
+        if (sharpened) {
+          return { data: sharpened };
+        }
+      }
       return { data: primaryBuf };
     }
   }
 
+  // Automatic 2025 cloudless Sentinel-2 fallback for missing/placeholder mid-zoom tiles (z <= 14)
+  if (z <= 14 && !signal?.aborted) {
+    try {
+      const eoxRes = await fetchWithAbortTimeout(EOX_S2_2025_URL(z, y, x), 5_000);
+      if (eoxRes.ok) {
+        const eoxBuf = await eoxRes.arrayBuffer();
+        if (eoxBuf.byteLength > 2048) {
+          return { data: eoxBuf };
+        }
+      }
+    } catch {}
+  }
+
   // Esri returned the 2521-byte placeholder (or known placeholder / missing high-zoom tile):
   // climb up to the sharpest real parent zoom tile using shared in-flight requests,
-  // crop exact sub-quadrant onto HiDPI canvas, and apply reusable 3x3 unsharp mask.
+  // crop exact sub-quadrant onto HiDPI 512px canvas, and apply reusable 3x3 unsharp mask.
   // Cap parent climb to 4 zoom levels to avoid serial storms on slow phones.
   const minParentZoom = Math.max(8, z - 4);
   for (let pz = z - 1; pz >= minParentZoom; pz--) {
@@ -344,7 +401,7 @@ export async function resolveEsriHdTile(
         // Non-DOM headless unit-test runtime: no canvas exists to crop sub-quadrant
         return { data: parentBuf };
       }
-      const synthesized = await cropAndSharpenTile(parentBuf, sx, sy, subSize, subSize, 0.42, outSize);
+      const synthesized = await cropAndSharpenTile(parentBuf, sx, sy, subSize, subSize, 0.52, outSize);
       if (synthesized) {
         return { data: synthesized };
       }
