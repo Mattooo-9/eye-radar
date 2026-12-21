@@ -363,9 +363,14 @@ pub extern "C" fn aerodynamic_smooth_step(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex;
+
+    // Serialize access to the single-threaded WASM SCRATCH slab across parallel cargo test threads
+    static SCRATCH_TEST_LOCK: Mutex<()> = Mutex::new(());
 
     #[test]
     fn test_geodesy_and_angles() {
+        let _guard = SCRATCH_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let d = haversine_meters(50.4501, 30.5234, 46.4825, 30.7233);
         assert!(d > 441_000.0 && d < 442_500.0, "d={}", d);
 
@@ -385,6 +390,7 @@ mod tests {
 
     #[test]
     fn test_polygon_and_imm_step() {
+        let _guard = SCRATCH_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let poly = [(49.0, 29.0), (51.0, 29.0), (51.0, 32.0), (49.0, 32.0)];
         unsafe {
             for (i, (la, lo)) in poly.iter().enumerate() {
