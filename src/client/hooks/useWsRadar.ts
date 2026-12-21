@@ -310,7 +310,7 @@ export const useWsRadar = (
         nowPoll - lastTrackSyncAtRef.current < 10_000;
       const dueForPeriodicReconcile = nowPoll - lastHttpReconcileAtRef.current >= (failoverActiveRef.current ? 2_000 : 15_000);
       const shouldFetchTargets = forceTargets || !wsHealthyAndFresh || dueForPeriodicReconcile;
-      const shouldFetchAux = forceTargets || !wsHealthyAndFresh || nowPoll - lastAuxFetchAt >= 15_000;
+      const shouldFetchAux = forceTargets || nowPoll - lastAuxFetchAt >= (failoverActiveRef.current ? 20_000 : 15_000);
       if (shouldFetchAux) lastAuxFetchAt = nowPoll;
       let syncedTargets = false;
 
@@ -378,6 +378,8 @@ export const useWsRadar = (
                 lastHttpReconcileAtRef.current = lastTrackSyncAtRef.current;
                 trackStore.replaceSnapshot(cleanConverted);
                 for (const t of data.tracks) {
+                  // Zero trailing history lines stored or rendered behind drones
+                  if (t.type === "uav" || t.type === "fpv") continue;
                   if (Array.isArray(t.measuredHistory) && t.measuredHistory.length >= 2) {
                     trackStore.seedTrail(
                       t.id,
@@ -743,9 +745,9 @@ export const useWsRadar = (
       });
     }, 2_000);
 
-    // Periodic telemetry reporting to server (skip while backgrounded to save mobile battery/data)
+    // Periodic telemetry reporting to server (skip while backgrounded or in HTTP failover mode to save free invocations & battery)
     const telemetryInterval = setInterval(() => {
-      if (unmounted || (typeof document !== "undefined" && document.hidden)) return;
+      if (unmounted || failoverActiveRef.current || (typeof document !== "undefined" && document.hidden)) return;
       try {
         const metrics = trackStore.getClientMetrics();
         fetch("/api/diagnostics/client", {

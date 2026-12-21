@@ -3003,7 +3003,7 @@ export const MapView = memo(({
 
       if (map && canvas && ctx && container) {
         const tierCfg = getTierConfig(performanceTierRef.current || "NORMAL");
-        const ratio = computeAdaptiveMapConfig(performanceTierRef.current || "NORMAL").pixelRatio;
+        const ratio = Math.min(2, computeAdaptiveMapConfig(performanceTierRef.current || "NORMAL").pixelRatio);
         const mapCanvas = map.getCanvas();
         const width = mapCanvas.clientWidth || container.clientWidth;
         const height = mapCanvas.clientHeight || container.clientHeight;
@@ -3012,14 +3012,19 @@ export const MapView = memo(({
           return;
         }
 
-        const targetW = Math.round(width * ratio);
-        const targetH = Math.round(height * ratio);
+        const targetW = Math.max(1, Math.round(width * ratio));
+        const targetH = Math.max(1, Math.round(height * ratio));
         if (canvas.width !== targetW || canvas.height !== targetH) {
           canvas.width = targetW;
           canvas.height = targetH;
+          canvas.style.width = `${width}px`;
+          canvas.style.height = `${height}px`;
         }
 
         ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+        const isLowTierFast = performanceTierRef.current === "LOW";
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = isLowTierFast ? "medium" : "high";
 
         const now = Date.now();
         // Native 60/120 FPS synchronous camera-locked rendering while panning/zooming (0px lag);
@@ -3039,7 +3044,6 @@ export const MapView = memo(({
         lastFrameTimeRef.current = now;
         ctx.clearRect(0, 0, width, height);
         const zoom = map.getZoom();
-        const isLowTierFast = performanceTierRef.current === "LOW";
         const currentPackets =
           (timelineOffsetRef.current || 0) === 0 && trackStore.hasSyncedOnce()
             ? trackStore.getAllTracks()
@@ -3353,7 +3357,7 @@ export const MapView = memo(({
             continue;
           }
 
-          const scale = Math.max(16, Math.min(28, 12 + zoom * 1.2));
+          const scale = Math.max(15, Math.min(34, 9.5 + zoom * 1.35));
           const renderX = groundPoint.x;
           const renderY = groundPoint.y;
           const renderHeading = (curHeading - mapBearing + 360) % 360;
@@ -3466,9 +3470,10 @@ export const MapView = memo(({
           perimeterItems.length > 0 ? "offscreen_viewport" : "none"
         );
 
-        // Pass 2: Smooth tapered contrail / wake ribbon strictly behind directed moving targets
+        // Pass 2: Smooth tapered contrail / wake ribbon strictly behind manned jets & missiles (zero lines behind drones)
         for (const item of renderItems) {
           if (!item.hasKnownHeading) continue;
+          if (item.type === "uav" || item.type === "fpv") continue;
           if (isLowTier && item.type === "aircraft" && !item.isSelected) continue;
           const trailPts = trackStore.getTrailPoints(item.id);
           if (trailPts.length >= 2) {

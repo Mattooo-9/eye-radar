@@ -85,10 +85,17 @@ export function sendJson(res: any, status: number, body: unknown, cacheControl =
   }
 }
 
+let renderBackoffUntil = 0;
+let lastRenderSuspended = false;
+
 export async function tryRenderJson<T = any>(
   path: string,
-  timeoutMs = 2000
+  timeoutMs = 1_500
 ): Promise<{ ok: true; data: T } | { ok: false; status: number; suspended: boolean }> {
+  const now = Date.now();
+  if (now < renderBackoffUntil) {
+    return { ok: false, status: lastRenderSuspended ? 503 : 0, suspended: lastRenderSuspended };
+  }
   try {
     const r = await fetch(`${RENDER_ORIGIN}${path}`, {
       headers: { Accept: "application/json", "User-Agent": USER_AGENT },
@@ -97,6 +104,13 @@ export async function tryRenderJson<T = any>(
     if (!r.ok) {
       const text = await r.text().catch(() => "");
       const suspended = r.status === 503 && /suspended/i.test(text);
+      if (suspended) {
+        lastRenderSuspended = true;
+        renderBackoffUntil = now + 30_000; // Skip suspended origin for 30s (auto-probes recovery after!)
+      } else if (r.status >= 500) {
+        lastRenderSuspended = false;
+        renderBackoffUntil = now + 10_000;
+      }
       return { ok: false, status: r.status, suspended };
     }
     const ct = r.headers.get("content-type") || "";
@@ -107,41 +121,55 @@ export async function tryRenderJson<T = any>(
     if (!data || typeof data !== "object") {
       return { ok: false, status: 502, suspended: false };
     }
+    renderBackoffUntil = 0;
+    lastRenderSuspended = false;
     return { ok: true, data };
   } catch {
+    lastRenderSuspended = false;
+    renderBackoffUntil = now + 10_000;
     return { ok: false, status: 0, suspended: false };
   }
 }
 
-// Per-isolate micro-caches maximize freshness while shielding upstreams from burst traffic
+// Per-isolate micro-caches + singleflight coalescing maximize free-tier freshness while shielding upstreams
 const sitrepCache: { ts: number; md: string } = { ts: 0, md: "" };
 const alertsCache: { ts: number; payload: any } = { ts: 0, payload: null };
 const targetsCache: { ts: number; payload: any } = { ts: 0, payload: null };
 const rssCache: { ts: number; items: FailoverRssItem[]; okSources: string[] } = { ts: 0, items: [], okSources: [] };
 const windCache: { ts: number; wind: { speedKmh: number; directionDeg: number } | null } = { ts: 0, wind: null };
+let sitrepInFlight: Promise<string> | null = null;
+let rssInFlight: Promise<{ items: FailoverRssItem[]; okSources: string[] }> | null = null;
+let windInFlight: Promise<{ speedKmh: number; directionDeg: number } | null> | null = null;
+let targetsInFlight: Promise<any> | null = null;
 
 async function fetchSitrepCached(maxAgeMs = 2_000): Promise<string> {
   const now = Date.now();
   if (sitrepCache.md && now - sitrepCache.ts < maxAgeMs) {
     return sitrepCache.md;
   }
-  try {
-    const r = await fetch(ALERTS_SITREP_URL, {
-      headers: { "User-Agent": USER_AGENT, Accept: "text/markdown,text/plain,*/*" },
-      signal: AbortSignal.timeout(3_800)
-    });
-    if (!r.ok) throw new Error(`alerts.in.ua/llm HTTP ${r.status}`);
-    const md = await r.text();
-    if (md.length < 150) throw new Error("alerts.in.ua/llm empty body");
-    sitrepCache.ts = now;
-    sitrepCache.md = md;
-    return md;
-  } catch (err) {
-    if (sitrepCache.md && now - sitrepCache.ts < 5 * 60_000) {
-      return sitrepCache.md;
+  if (sitrepInFlight) return sitrepInFlight;
+  sitrepInFlight = (async () => {
+    try {
+      const r = await fetch(ALERTS_SITREP_URL, {
+        headers: { "User-Agent": USER_AGENT, Accept: "text/markdown,text/plain,*/*" },
+        signal: AbortSignal.timeout(3_500)
+      });
+      if (!r.ok) throw new Error(`alerts.in.ua/llm HTTP ${r.status}`);
+      const md = await r.text();
+      if (md.length < 150) throw new Error("alerts.in.ua/llm empty body");
+      sitrepCache.ts = Date.now();
+      sitrepCache.md = md;
+      return md;
+    } catch (err) {
+      if (sitrepCache.md && Date.now() - sitrepCache.ts < 5 * 60_000) {
+        return sitrepCache.md;
+      }
+      throw err;
+    } finally {
+      sitrepInFlight = null;
     }
-    throw err;
-  }
+  })();
+  return sitrepInFlight;
 }
 
 async function fetchLiveWindCached(): Promise<{ speedKmh: number; directionDeg: number } | null> {
@@ -149,24 +177,33 @@ async function fetchLiveWindCached(): Promise<{ speedKmh: number; directionDeg: 
   if (windCache.wind && now - windCache.ts < 5 * 60_000) {
     return windCache.wind;
   }
-  try {
-    const r = await fetch(
-      "https://api.open-meteo.com/v1/forecast?latitude=49.0&longitude=32.0&current=wind_speed_100m,wind_direction_100m",
-      {
-        headers: { "User-Agent": USER_AGENT },
-        signal: AbortSignal.timeout(2_500)
+  if (windInFlight) return windCache.wind ?? windInFlight;
+  windInFlight = (async () => {
+    try {
+      const r = await fetch(
+        "https://api.open-meteo.com/v1/forecast?latitude=49.0&longitude=32.0&current=wind_speed_100m,wind_direction_100m",
+        {
+          headers: { "User-Agent": USER_AGENT },
+          signal: AbortSignal.timeout(2_000)
+        }
+      );
+      if (!r.ok) return windCache.wind;
+      const data = (await r.json()) as { current?: { wind_speed_100m?: number; wind_direction_100m?: number } };
+      const spd = data.current?.wind_speed_100m;
+      const dir = data.current?.wind_direction_100m;
+      if (typeof spd === "number" && Number.isFinite(spd) && typeof dir === "number" && Number.isFinite(dir)) {
+        windCache.wind = { speedKmh: spd, directionDeg: dir };
+        windCache.ts = Date.now();
       }
-    );
-    if (!r.ok) return windCache.wind;
-    const data = (await r.json()) as { current?: { wind_speed_100m?: number; wind_direction_100m?: number } };
-    const spd = data.current?.wind_speed_100m;
-    const dir = data.current?.wind_direction_100m;
-    if (typeof spd === "number" && Number.isFinite(spd) && typeof dir === "number" && Number.isFinite(dir)) {
-      windCache.wind = { speedKmh: spd, directionDeg: dir };
-      windCache.ts = now;
+    } catch {}
+    finally {
+      windInFlight = null;
     }
-  } catch {}
-  return windCache.wind;
+    return windCache.wind;
+  })();
+  // Non-blocking SWR once warm so wind never stalls /api/targets
+  if (windCache.wind) return windCache.wind;
+  return windInFlight;
 }
 
 function stripPublicSourceText(text: string): string {
@@ -190,63 +227,85 @@ const AIR_THREAT_RSS_RE =
   /(?:шахед|геран[ьі]?|бпла|дрон|ракет|баліст|кинджал|калібр|х-101|х-59|х-69|каб|повітрян[аої]?\s+тривог|вибух|повітряні\s+сили)/iu;
 
 async function fetchRssCorroborationCached(
-  now = Date.now()
+  now = Date.now(),
+  nonBlockingIfWarm = false
 ): Promise<{ items: FailoverRssItem[]; okSources: string[] }> {
   if (rssCache.ts > 0 && now - rssCache.ts < 18_000) {
     return { items: rssCache.items, okSources: rssCache.okSources };
   }
+  const hasWarmCache = rssCache.okSources.length > 0;
+  if (!rssInFlight) {
+    rssInFlight = (async () => {
+      try {
+        const settled = await Promise.allSettled(
+          FAILOVER_RSS_FEEDS.map(async (feed) => {
+            const r = await fetch(feed.url, {
+              headers: { "User-Agent": USER_AGENT, Accept: "application/rss+xml,application/xml,text/xml,*/*" },
+              signal: AbortSignal.timeout(3_000)
+            });
+            if (!r.ok) throw new Error(`${feed.label} HTTP ${r.status}`);
+            const xml = await r.text();
+            const matched: FailoverRssItem[] = [];
+            const itemBlocks = xml.match(/<item[\s\S]*?<\/item>/gi) ?? [];
+            for (const block of itemBlocks.slice(0, 14)) {
+              const titleRaw = block.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1] || "";
+              const pubRaw = block.match(/<pubDate[^>]*>([\s\S]*?)<\/pubDate>/i)?.[1] || "";
+              const title = stripPublicSourceText(titleRaw);
+              if (!title || title.length < 12) continue;
+              if (!AIR_THREAT_RSS_RE.test(title)) continue;
+              if (isProtectedDefenseInfrastructureText(title)) continue;
+              const pubTs = pubRaw ? Date.parse(pubRaw) : NaN;
+              if (!Number.isFinite(pubTs) || now - pubTs > 45 * 60_000 || pubTs > now + 120_000) continue;
+              const place = findCityInText(title);
+              const validPlace = place && !place.isRegion && isControlledUkraineLocation(place.lat, place.lon) ? place : null;
+              matched.push({
+                id: `rss-${feed.id}-${Math.floor(pubTs / 1000)}-${matched.length}`,
+                source: feed.label,
+                title: title.slice(0, 200),
+                publishedAt: pubTs,
+                ...(validPlace ? { lat: validPlace.lat, lon: validPlace.lon, city: validPlace.nameUk } : {})
+              });
+            }
+            return { source: feed.id, matched };
+          })
+        );
 
-  const settled = await Promise.allSettled(
-    FAILOVER_RSS_FEEDS.map(async (feed) => {
-      const r = await fetch(feed.url, {
-        headers: { "User-Agent": USER_AGENT, Accept: "application/rss+xml,application/xml,text/xml,*/*" },
-        signal: AbortSignal.timeout(3_000)
-      });
-      if (!r.ok) throw new Error(`${feed.label} HTTP ${r.status}`);
-      const xml = await r.text();
-      const matched: FailoverRssItem[] = [];
-      const itemBlocks = xml.match(/<item[\s\S]*?<\/item>/gi) ?? [];
-      for (const block of itemBlocks.slice(0, 14)) {
-        const titleRaw = block.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1] || "";
-        const pubRaw = block.match(/<pubDate[^>]*>([\s\S]*?)<\/pubDate>/i)?.[1] || "";
-        const title = stripPublicSourceText(titleRaw);
-        if (!title || title.length < 12) continue;
-        if (!AIR_THREAT_RSS_RE.test(title)) continue;
-        if (isProtectedDefenseInfrastructureText(title)) continue;
-        const pubTs = pubRaw ? Date.parse(pubRaw) : NaN;
-        if (!Number.isFinite(pubTs) || now - pubTs > 45 * 60_000 || pubTs > now + 120_000) continue;
-        const place = findCityInText(title);
-        const validPlace = place && !place.isRegion && isControlledUkraineLocation(place.lat, place.lon) ? place : null;
-        matched.push({
-          id: `rss-${feed.id}-${Math.floor(pubTs / 1000)}-${matched.length}`,
-          source: feed.label,
-          title: title.slice(0, 200),
-          publishedAt: pubTs,
-          ...(validPlace ? { lat: validPlace.lat, lon: validPlace.lon, city: validPlace.nameUk } : {})
-        });
+        const okSources: string[] = [];
+        const items: FailoverRssItem[] = [];
+        for (const res of settled) {
+          if (res.status === "fulfilled") {
+            okSources.push(res.value.source);
+            items.push(...res.value.matched);
+          }
+        }
+        if (okSources.length > 0) {
+          rssCache.ts = Date.now();
+          rssCache.items = items.sort((a, b) => b.publishedAt - a.publishedAt).slice(0, 40);
+          rssCache.okSources = okSources;
+        }
+        return { items: rssCache.items, okSources: rssCache.okSources };
+      } finally {
+        rssInFlight = null;
       }
-      return { source: feed.id, matched };
-    })
-  );
-
-  const okSources: string[] = [];
-  const items: FailoverRssItem[] = [];
-  for (const res of settled) {
-    if (res.status === "fulfilled") {
-      okSources.push(res.value.source);
-      items.push(...res.value.matched);
+    })();
+  }
+  if (nonBlockingIfWarm) {
+    if (hasWarmCache) {
+      return { items: rssCache.items, okSources: rssCache.okSources };
     }
+    // Cold start: wait at most 900ms so /api/targets returns fast even while 21 RSS feeds warm up
+    return Promise.race([
+      rssInFlight,
+      new Promise<{ items: FailoverRssItem[]; okSources: string[] }>((resolve) =>
+        setTimeout(() => resolve({ items: rssCache.items, okSources: rssCache.okSources }), 900)
+      )
+    ]);
   }
-  if (okSources.length > 0) {
-    rssCache.ts = now;
-    rssCache.items = items.sort((a, b) => b.publishedAt - a.publishedAt).slice(0, 40);
-    rssCache.okSources = okSources;
-  }
-  return { items: rssCache.items, okSources: rssCache.okSources };
+  return rssInFlight;
 }
 
 export async function computeFailoverAlerts(now = Date.now(), renderSuspended = false): Promise<any> {
-  if (alertsCache.payload && now - alertsCache.ts < 2_500) {
+  if (alertsCache.payload && now - alertsCache.ts < 2_000) {
     return alertsCache.payload;
   }
 
@@ -666,13 +725,17 @@ export async function computeFailoverTargets(now = Date.now(), renderSuspended =
   if (targetsCache.payload && now - targetsCache.ts < 1_500) {
     return targetsCache.payload;
   }
+  if (targetsInFlight) {
+    return targetsInFlight;
+  }
 
+  targetsInFlight = (async () => {
   const [sitrepOutcome, relaysOutcome, adsbOutcome, alertsOutcome, rssOutcome, windOutcome] = await Promise.allSettled([
     fetchSitrepCached(2_000),
     fetchAllPublicThreatRelays(now),
     fetchAdsbMilUkraine(now),
     computeFailoverAlerts(now, renderSuspended),
-    fetchRssCorroborationCached(now),
+    fetchRssCorroborationCached(now, true),
     fetchLiveWindCached()
   ]);
 
@@ -865,6 +928,12 @@ export async function computeFailoverTargets(now = Date.now(), renderSuspended =
     targetsCache.payload = payload;
   }
   return payload;
+  })();
+  try {
+    return await targetsInFlight;
+  } finally {
+    targetsInFlight = null;
+  }
 }
 
 export async function computeFailoverOsintFeed(limit = 25, now = Date.now()): Promise<any> {

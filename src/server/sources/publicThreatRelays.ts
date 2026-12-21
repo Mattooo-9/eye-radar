@@ -13,7 +13,7 @@ import { isControlledUkraineLocation, isInsideUkraineGeo } from "./ukraineGeo.js
 
 const USER_AGENT = "EyeRadar/2.0 (Civil Airspace Awareness; Public Relay Consensus)";
 const MAX_RELAY_AGE_MS = 25 * 60_000;
-const CACHE_TTL_MS = 8_000;
+const CACHE_TTL_MS = 5_000;
 
 interface RelayCacheEntry {
   ts: number;
