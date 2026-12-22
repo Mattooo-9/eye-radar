@@ -1512,7 +1512,7 @@ export function renderTacticalGlyph(
   ctx.save();
 
   const isDetailed = zoom >= 7.5 && !isLowTier;
-  const s = Math.max(16, Math.min(34, size * 1.06));
+  const s = Math.max(7, Math.min(34, size));
   const variant = resolveGlyphVariant(type, model);
 
   if (isSelected) {
@@ -1605,14 +1605,6 @@ export function renderTacticalGlyph(
     const drawHalf = s * 1.18;
     ctx.drawImage(photoImg, -drawHalf, -drawHalf, drawHalf * 2, drawHalf * 2);
     ctx.imageSmoothingEnabled = prevSmooth;
-
-    if (isSelected) {
-      ctx.strokeStyle = "rgba(255, 255, 255, 0.78)";
-      ctx.lineWidth = Math.max(0.9, s * 0.055);
-      ctx.beginPath();
-      ctx.arc(0, 0, s * 1.24, 0, Math.PI * 2);
-      ctx.stroke();
-    }
     ctx.restore();
     return;
   }
