@@ -7,6 +7,7 @@ export type TacticalIconKey =
   | "missile_ballistic"
   | "missile_cruise"
   | "uav_jet"
+  | "uav_geran5"
   | "shahed_prop"
   | "uav_recon"
   | "kab_bomb"
@@ -112,6 +113,43 @@ export const TACTICAL_SVG_ICONS: Record<TacticalIconKey, TacticalIconSpec> = {
         stroke: "#fff7ed",
         strokeWidth: 1.2,
         opacity: 0.9
+      }
+    ]
+  },
+  uav_geran5: {
+    key: "uav_geran5",
+    labelUk: "Герань-5 (реактивний БпЛА)",
+    shortBadgeUk: "ГЕРАНЬ-5",
+    color: "#f43f5e",
+    paths: [
+      // Horizontal stabilizer with twin endplate fins + straight high wings + cylindrical fuselage
+      {
+        d: "M15 36.5 H33 V39.5 H15 Z M14.2 35.5 H15.8 V40.8 H14.2 Z M32.2 35.5 H33.8 V40.8 H32.2 Z",
+        fill: "#f43f5e",
+        stroke: "#ffe4e6",
+        strokeWidth: 0.9
+      },
+      {
+        d: "M5 22.5 H43 V26.8 L27.5 28.4 H20.5 L5 26.8 Z",
+        fill: "#f43f5e",
+        stroke: "#ffe4e6",
+        strokeWidth: 1.2
+      },
+      {
+        d: "M24 4.5 C26.6 5.2 27.6 8.8 27.6 13.5 V38.5 L26.3 40.5 H21.7 L20.4 38.5 V13.5 C20.4 8.8 21.4 5.2 24 4.5 Z",
+        fill: "#f43f5e",
+        stroke: "#ffe4e6",
+        strokeWidth: 1.3
+      },
+      {
+        d: "M22.2 25.5 H25.8 V40.5 H22.2 Z",
+        fill: "#4c0519",
+        stroke: "#ffe4e6",
+        strokeWidth: 0.8
+      },
+      {
+        d: "M22 40.8 L24 46.5 L26 40.8 Z",
+        fill: "#fde047"
       }
     ]
   },
@@ -396,7 +434,8 @@ export function resolveTargetIconKey(type: string, model = ""): TacticalIconKey 
   if (type === "helicopter") return "helicopter";
   if (type === "unknown") return "unknown_contact";
   if (/розвід|recon|orlan|zala|supercam|орлан|суперкам|гербер|пароді|імітат/i.test(m)) return "uav_recon";
-  if (/реактив|jet|238|герань-?3|geran-?3|герань-?5|geran-?5/i.test(m)) return "uav_jet";
+  if (/геран[ьі]?\s*-?\s*5|geran\s*-?\s*5/i.test(m)) return "uav_geran5";
+  if (/реактив|jet|238|герань-?3|geran-?3/i.test(m)) return "uav_jet";
   if (type === "uav") return "shahed_prop";
   return "unknown_contact";
 }

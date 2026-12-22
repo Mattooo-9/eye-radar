@@ -2471,7 +2471,9 @@ export const MapView = memo(({
           : packetsRef.current;
       const activeFilters = filtersRef.current;
       let closestTarget: TrackPacket | null = null;
-      let minTargetDist = 42; // comfortable touch target radius for smartphones
+      const curZoomForHit = map.getZoom();
+      const approxScale = Math.max(8, Math.min(32, 7.2 + Math.pow(Math.max(0, curZoomForHit - 3.0), 1.28) * 1.05));
+      let minTargetDist = Math.max(20, Math.min(38, approxScale * 1.9)); // accurate tap on compact zoomed-out targets
       for (const p of hitCandidates) {
         if (!isConfirmedAirTargetPacket(p)) continue;
         const [id, type, lat, lon] = p;
@@ -3357,7 +3359,12 @@ export const MapView = memo(({
             continue;
           }
 
-          const scale = Math.max(15, Math.min(34, 9.5 + zoom * 1.35));
+          // Proportional zoom-bound glyph sizing: compact on wide overview (zero giant overlapping icons),
+          // crisp & detailed up close (always downscaled from 40px @ 3x / LOW 28px @ 2x sprite cache — zero blur).
+          const scale = Math.max(
+            8,
+            Math.min(isLowTier ? 28 : 32, 7.2 + Math.pow(Math.max(0, zoom - 3.0), 1.28) * 1.05)
+          );
           const renderX = groundPoint.x;
           const renderY = groundPoint.y;
           const renderHeading = (curHeading - mapBearing + 360) % 360;

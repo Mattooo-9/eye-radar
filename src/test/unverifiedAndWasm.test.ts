@@ -179,7 +179,7 @@ describe("Compiled rustc wasm32 geo/IMM engine & unverified OSINT signals", () =
     expect(metaG4.referenceProfileUk?.title).toContain("Герань-4");
     expect(metaG5.referenceProfileUk?.title).toContain("Герань-5");
     expect(metaG4.referenceProfileUk?.typicalSpeedUk).not.toBe(metaG5.referenceProfileUk?.typicalSpeedUk);
-    expect(metaG5.iconKey).toBe("uav_jet");
+    expect(metaG5.iconKey).toBe("uav_geran5");
     expect(metaG4.iconKey).toBe("shahed_prop");
 
     // Verify targets maintain active smooth real-time motion rather than stalling prematurely

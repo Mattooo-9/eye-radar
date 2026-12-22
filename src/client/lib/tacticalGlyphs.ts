@@ -48,6 +48,51 @@ interface CachedSprite {
 const SPRITE_CACHE = new Map<string, CachedSprite>();
 const MAX_SPRITE_CACHE = 48;
 
+// Photorealistic studio-lit orthographic top-down transparent WebP sprites (256x256, ~46 KB total).
+// Centered strictly at (128, 128) nose-up (12 o'clock) with zero cartoon outlines or cast shadows.
+const PHOTO_SPRITE_VARIANTS = new Set<GlyphVariant>([
+  "uav_geran5",
+  "shahed_prop",
+  "uav_jet",
+  "uav_geran4",
+  "uav_recon",
+  "uav_decoy",
+  "missile_aeroballistic"
+]);
+const PHOTO_SPRITE_CACHE = new Map<GlyphVariant, HTMLImageElement | "failed">();
+let photoPreloadStarted = false;
+
+function loadPhotoSprite(variant: GlyphVariant): HTMLImageElement | null {
+  if (!PHOTO_SPRITE_VARIANTS.has(variant)) return null;
+  if (typeof window === "undefined" || typeof Image === "undefined") return null;
+  const existing = PHOTO_SPRITE_CACHE.get(variant);
+  if (existing === "failed") return null;
+  if (existing) {
+    return existing.complete && existing.naturalWidth > 0 ? existing : null;
+  }
+  const img = new Image();
+  img.decoding = "async";
+  img.onload = () => {
+    try {
+      (window as any).__eyeRadarWakeCanvas?.();
+    } catch {}
+  };
+  img.onerror = () => {
+    PHOTO_SPRITE_CACHE.set(variant, "failed");
+  };
+  img.src = `/sprites/${variant}.webp`;
+  PHOTO_SPRITE_CACHE.set(variant, img);
+  return null;
+}
+
+function ensurePhotoSpritesPreloaded(): void {
+  if (photoPreloadStarted || typeof window === "undefined" || typeof Image === "undefined") return;
+  photoPreloadStarted = true;
+  for (const v of PHOTO_SPRITE_VARIANTS) {
+    loadPhotoSprite(v);
+  }
+}
+
 function resolveGlyphVariant(type: string, model: string): GlyphVariant {
   if (type === "aircraft") {
     return /E-3|E-7|SENTRY|AWACS|ДРЛВ/i.test(model) ? "aircraft_awacs" : "aircraft_fighter";
@@ -106,7 +151,7 @@ function drawStaticAirframe(
       bodyGrad.addColorStop(1, "#2a3542");
     }
     ctx.fillStyle = isLowTier ? (isAwacs ? "#7c8996" : "#56687c") : bodyGrad;
-    ctx.strokeStyle = isSelected ? "#ffffff" : "rgba(226, 232, 240, 0.34)";
+    ctx.strokeStyle = isSelected ? "rgba(255,255,255,0.72)" : "rgba(0,0,0,0)";
     ctx.lineWidth = isSelected ? 1.35 : 0.65;
 
     ctx.beginPath();
@@ -297,7 +342,7 @@ function drawStaticAirframe(
     bodyGrad.addColorStop(0.82, "#353c46");
     bodyGrad.addColorStop(1, "#1e232a");
     ctx.fillStyle = isLowTier ? "#56606d" : bodyGrad;
-    ctx.strokeStyle = isSelected ? "#ffffff" : "rgba(203, 213, 225, 0.36)";
+    ctx.strokeStyle = isSelected ? "rgba(255,255,255,0.72)" : "rgba(0,0,0,0)";
     ctx.lineWidth = isSelected ? 1.35 : 0.65;
 
     ctx.beginPath();
@@ -378,7 +423,7 @@ function drawStaticAirframe(
     cylGrad.addColorStop(0.82, "#39422e");
     cylGrad.addColorStop(1, "#22271b");
     ctx.fillStyle = isLowTier ? "#566246" : cylGrad;
-    ctx.strokeStyle = isSelected ? "#ffffff" : "rgba(203, 213, 225, 0.32)";
+    ctx.strokeStyle = isSelected ? "rgba(255,255,255,0.72)" : "rgba(0,0,0,0)";
     ctx.lineWidth = isSelected ? 1.35 : 0.65;
 
     ctx.beginPath();
@@ -453,7 +498,7 @@ function drawStaticAirframe(
     cylGrad.addColorStop(0.62, "#5b646e");
     cylGrad.addColorStop(1, "#2a3036");
     ctx.fillStyle = isLowTier ? "#626b75" : cylGrad;
-    ctx.strokeStyle = isSelected ? "#ffffff" : "rgba(203, 213, 225, 0.34)";
+    ctx.strokeStyle = isSelected ? "rgba(255,255,255,0.72)" : "rgba(0,0,0,0)";
     ctx.lineWidth = isSelected ? 1.35 : 0.65;
 
     ctx.beginPath();
@@ -542,7 +587,7 @@ function drawStaticAirframe(
     wingGrad.addColorStop(0.72, "#636c77");
     wingGrad.addColorStop(1, "#3f464e");
     ctx.fillStyle = isLowTier ? "#7b8590" : wingGrad;
-    ctx.strokeStyle = isSelected ? "#ffffff" : "rgba(203, 213, 225, 0.28)";
+    ctx.strokeStyle = isSelected ? "rgba(255,255,255,0.72)" : "rgba(0,0,0,0)";
     ctx.lineWidth = 0.65;
     ctx.beginPath();
     ctx.moveTo(-s * 0.16, -s * 0.14);
@@ -575,7 +620,7 @@ function drawStaticAirframe(
     bodyGrad.addColorStop(0.68, "#4c573c");
     bodyGrad.addColorStop(1, "#252c1e");
     ctx.fillStyle = isLowTier ? "#4d593e" : bodyGrad;
-    ctx.strokeStyle = isSelected ? "#ffffff" : "rgba(203, 213, 225, 0.26)";
+    ctx.strokeStyle = isSelected ? "rgba(255,255,255,0.72)" : "rgba(0,0,0,0)";
     ctx.lineWidth = isSelected ? 1.35 : 0.62;
 
     ctx.beginPath();
@@ -643,7 +688,7 @@ function drawStaticAirframe(
     ctx.stroke();
 
     ctx.fillStyle = "#181b21";
-    ctx.strokeStyle = isSelected ? "#ffffff" : "rgba(203, 213, 225, 0.36)";
+    ctx.strokeStyle = isSelected ? "rgba(255,255,255,0.72)" : "rgba(0,0,0,0)";
     ctx.lineWidth = 0.68;
     ctx.beginPath();
     ctx.roundRect(-s * 0.19, -s * 0.28, s * 0.38, s * 0.56, s * 0.08);
@@ -699,7 +744,7 @@ function drawStaticAirframe(
     heliGrad.addColorStop(0.72, "#353d2e");
     heliGrad.addColorStop(1, "#22271e");
     ctx.fillStyle = isLowTier ? "#434e3a" : heliGrad;
-    ctx.strokeStyle = isSelected ? "#ffffff" : "rgba(203, 213, 225, 0.30)";
+    ctx.strokeStyle = isSelected ? "rgba(255,255,255,0.72)" : "rgba(148, 163, 184, 0.14)";
     ctx.lineWidth = isSelected ? 1.35 : 0.65;
 
     ctx.beginPath();
@@ -857,85 +902,166 @@ function drawStaticAirframe(
   }
 
   if (variant === "uav_geran5") {
-    // Geran-5: authentic matte dark gunmetal-graphite tactical jet paint with satin bevel & crimson nose stripe
-    const g5Grad = ctx.createLinearGradient(-s * 0.75, -s * 1.0, s * 0.75, s * 0.8);
-    g5Grad.addColorStop(0, "#4f5866");
-    g5Grad.addColorStop(0.32, "#353c47");
-    g5Grad.addColorStop(0.68, "#22272f");
-    g5Grad.addColorStop(1, "#14171c");
-    ctx.fillStyle = isLowTier ? "#323842" : g5Grad;
-    ctx.strokeStyle = isSelected ? "#ffffff" : "rgba(203, 213, 225, 0.42)";
-    ctx.lineWidth = isSelected ? 1.5 : 0.72;
+    // Geran-5: real-world normal cruise-missile layout (~6.0 m long, ~5.5 m straight wing span,
+    // span/length ratio ~0.92), cylindrical matte carbon-fiber fuselage, blunt ogive nose,
+    // straight high-mounted rectangular-trapezoidal wings, horizontal tail with twin endplate fins,
+    // and top-mounted dorsal cylindrical turbojet nacelle (Telefly TF-TJ2000A).
+    const carbonFuselage = ctx.createLinearGradient(-s * 0.17, 0, s * 0.17, 0);
+    carbonFuselage.addColorStop(0, "#1c2026");
+    carbonFuselage.addColorStop(0.28, "#3e4652");
+    carbonFuselage.addColorStop(0.50, "#505a68");
+    carbonFuselage.addColorStop(0.75, "#2b313a");
+    carbonFuselage.addColorStop(1, "#14181e");
 
+    const carbonWing = ctx.createLinearGradient(0, -s * 0.16, 0, s * 0.20);
+    carbonWing.addColorStop(0, "#464f5d");
+    carbonWing.addColorStop(0.45, "#2f3640");
+    carbonWing.addColorStop(1, "#1a1f26");
+
+    const outlineStroke = isSelected ? "#ffffff" : "rgba(203, 213, 225, 0.42)";
+    const outlineWidth = isSelected ? 1.45 : 0.68;
+
+    // 1. Straight horizontal tail stabilizer + twin vertical endplate fins (drawn beneath dorsal nacelle)
+    ctx.fillStyle = isLowTier ? "#2f3640" : carbonWing;
+    ctx.strokeStyle = outlineStroke;
+    ctx.lineWidth = outlineWidth;
     ctx.beginPath();
-    ctx.moveTo(0, -s * 1.13);
-    ctx.bezierCurveTo(s * 0.085, -s * 0.82, s * 0.115, -s * 0.42, s * 0.145, -s * 0.08);
-    ctx.lineTo(s * 0.92, s * 0.34);
-    ctx.lineTo(s * 0.89, s * 0.50);
-    ctx.lineTo(s * 0.145, s * 0.32);
-    ctx.lineTo(s * 0.145, s * 0.60);
-    ctx.lineTo(s * 0.42, s * 0.82);
-    ctx.lineTo(s * 0.37, s * 0.93);
-    ctx.lineTo(s * 0.10, s * 0.76);
-    ctx.lineTo(-s * 0.10, s * 0.76);
-    ctx.lineTo(-s * 0.37, s * 0.93);
-    ctx.lineTo(-s * 0.42, s * 0.82);
-    ctx.lineTo(-s * 0.145, s * 0.60);
-    ctx.lineTo(-s * 0.145, s * 0.32);
-    ctx.lineTo(-s * 0.89, s * 0.50);
-    ctx.lineTo(-s * 0.92, s * 0.34);
-    ctx.lineTo(-s * 0.145, -s * 0.08);
-    ctx.bezierCurveTo(-s * 0.115, -s * 0.42, -s * 0.085, -s * 0.82, 0, -s * 1.13);
+    ctx.moveTo(-s * 0.44, s * 0.62);
+    ctx.lineTo(s * 0.44, s * 0.62);
+    ctx.lineTo(s * 0.42, s * 0.77);
+    ctx.lineTo(-s * 0.42, s * 0.77);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Twin vertical endplate fins on stabilizer tips (top-down carbon fin plates)
+    ctx.fillStyle = "#181c23";
+    ctx.strokeStyle = isSelected ? "#ffffff" : "rgba(203, 213, 225, 0.38)";
+    ctx.lineWidth = 0.55;
+    ctx.fillRect(-s * 0.455, s * 0.59, s * 0.055, s * 0.23);
+    ctx.strokeRect(-s * 0.455, s * 0.59, s * 0.055, s * 0.23);
+    ctx.fillRect(s * 0.40, s * 0.59, s * 0.055, s * 0.23);
+    ctx.strokeRect(s * 0.40, s * 0.59, s * 0.055, s * 0.23);
+
+    // 2. Straight high-mounted wings (~5.5 m span vs ~6.0 m fuselage length)
+    ctx.fillStyle = isLowTier ? "#323a46" : carbonWing;
+    ctx.strokeStyle = outlineStroke;
+    ctx.lineWidth = outlineWidth;
+    ctx.beginPath();
+    ctx.moveTo(-s * 0.90, -s * 0.10);
+    ctx.lineTo(s * 0.90, -s * 0.10);
+    ctx.lineTo(s * 0.90, s * 0.11);
+    ctx.lineTo(s * 0.16, s * 0.19);
+    ctx.lineTo(-s * 0.16, s * 0.19);
+    ctx.lineTo(-s * 0.90, s * 0.11);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // 3. Cylindrical cruise-missile fuselage with blunt ogive warhead nose
+    ctx.fillStyle = isLowTier ? "#374151" : carbonFuselage;
+    ctx.strokeStyle = outlineStroke;
+    ctx.lineWidth = outlineWidth;
+    ctx.beginPath();
+    ctx.moveTo(0, -s * 1.02);
+    ctx.bezierCurveTo(s * 0.105, -s * 0.98, s * 0.16, -s * 0.78, s * 0.165, -s * 0.56);
+    ctx.lineTo(s * 0.165, s * 0.58);
+    ctx.quadraticCurveTo(s * 0.155, s * 0.74, s * 0.11, s * 0.81);
+    ctx.lineTo(-s * 0.11, s * 0.81);
+    ctx.quadraticCurveTo(-s * 0.155, s * 0.74, -s * 0.165, s * 0.58);
+    ctx.lineTo(-s * 0.165, -s * 0.56);
+    ctx.bezierCurveTo(-s * 0.16, -s * 0.78, -s * 0.105, -s * 0.98, 0, -s * 1.02);
     ctx.closePath();
     ctx.fill();
     ctx.stroke();
 
     if (!isLowTier) {
-      const scoopGrad = ctx.createLinearGradient(0, s * 0.0, 0, s * 0.28);
-      scoopGrad.addColorStop(0, "#020407");
-      scoopGrad.addColorStop(0.55, "#151a22");
-      scoopGrad.addColorStop(1, "#4b5563");
-      ctx.fillStyle = scoopGrad;
-      ctx.strokeStyle = "rgba(203, 213, 225, 0.42)";
+      // Subtle wing leading-edge highlight & aileron panel seams
+      ctx.strokeStyle = "rgba(226, 232, 240, 0.28)";
+      ctx.lineWidth = 0.65;
+      ctx.beginPath();
+      ctx.moveTo(-s * 0.88, -s * 0.085);
+      ctx.lineTo(s * 0.88, -s * 0.085);
+      ctx.stroke();
+
+      ctx.strokeStyle = "rgba(0, 0, 0, 0.50)";
       ctx.lineWidth = 0.55;
       ctx.beginPath();
-      ctx.ellipse(0, s * 0.14, s * 0.072, s * 0.14, 0, 0, Math.PI * 2);
+      ctx.moveTo(-s * 0.22, s * 0.13);
+      ctx.lineTo(-s * 0.86, s * 0.07);
+      ctx.moveTo(s * 0.22, s * 0.13);
+      ctx.lineTo(s * 0.86, s * 0.07);
+      ctx.moveTo(-s * 0.18, s * 0.72);
+      ctx.lineTo(-s * 0.39, s * 0.72);
+      ctx.moveTo(s * 0.18, s * 0.72);
+      ctx.lineTo(s * 0.39, s * 0.72);
+      ctx.stroke();
+
+      // Crimson warhead collar band forward of wing root
+      ctx.strokeStyle = "rgba(244, 63, 94, 0.86)";
+      ctx.lineWidth = 1.05;
+      ctx.beginPath();
+      ctx.moveTo(-s * 0.155, -s * 0.44);
+      ctx.lineTo(s * 0.155, -s * 0.44);
+      ctx.stroke();
+
+      // High-wing center fairing seam across fuselage spine
+      ctx.fillStyle = "rgba(63, 72, 86, 0.75)";
+      ctx.fillRect(-s * 0.16, -s * 0.10, s * 0.32, s * 0.28);
+      ctx.strokeStyle = "rgba(15, 23, 42, 0.60)";
+      ctx.lineWidth = 0.55;
+      ctx.strokeRect(-s * 0.16, -s * 0.10, s * 0.32, s * 0.28);
+
+      // 4. External dorsal cylindrical turbojet nacelle (Telefly TF-TJ2000A) mounted above aft fuselage
+      const podGrad = ctx.createLinearGradient(-s * 0.105, 0, s * 0.105, 0);
+      podGrad.addColorStop(0, "#11151a");
+      podGrad.addColorStop(0.32, "#475569");
+      podGrad.addColorStop(0.55, "#64748b");
+      podGrad.addColorStop(0.80, "#27303f");
+      podGrad.addColorStop(1, "#0f1318");
+      ctx.fillStyle = podGrad;
+      ctx.strokeStyle = "rgba(203, 213, 225, 0.45)";
+      ctx.lineWidth = 0.62;
+      ctx.beginPath();
+      ctx.moveTo(-s * 0.095, s * 0.08);
+      ctx.quadraticCurveTo(0, s * 0.02, s * 0.095, s * 0.08);
+      ctx.lineTo(s * 0.105, s * 0.74);
+      ctx.lineTo(s * 0.085, s * 0.84);
+      ctx.lineTo(-s * 0.085, s * 0.84);
+      ctx.lineTo(-s * 0.105, s * 0.74);
+      ctx.closePath();
       ctx.fill();
       ctx.stroke();
-      ctx.fillStyle = "rgba(100, 116, 139, 0.42)";
-      ctx.beginPath();
-      ctx.ellipse(0, s * 0.34, s * 0.068, s * 0.16, 0, 0, Math.PI * 2);
-      ctx.fill();
 
-      ctx.strokeStyle = "rgba(244, 63, 94, 0.88)";
-      ctx.lineWidth = 0.9;
-      ctx.beginPath();
-      ctx.moveTo(-s * 0.12, -s * 0.30);
-      ctx.lineTo(s * 0.12, -s * 0.30);
-      ctx.stroke();
-
-      ctx.strokeStyle = "rgba(226, 232, 240, 0.34)";
-      ctx.lineWidth = 0.72;
-      ctx.beginPath();
-      ctx.moveTo(-s * 0.025, -s * 0.98);
-      ctx.lineTo(-s * 0.025, -s * 0.06);
-      ctx.stroke();
-
-      ctx.strokeStyle = "rgba(0, 0, 0, 0.45)";
+      // Dark circular forward turbojet intake lip
+      ctx.fillStyle = "#05070b";
+      ctx.strokeStyle = "rgba(226, 232, 240, 0.48)";
       ctx.lineWidth = 0.55;
       ctx.beginPath();
-      ctx.moveTo(-s * 0.18, s * 0.25);
-      ctx.lineTo(-s * 0.84, s * 0.44);
-      ctx.moveTo(s * 0.18, s * 0.25);
-      ctx.lineTo(s * 0.84, s * 0.44);
-      ctx.moveTo(-s * 0.14, s * 0.68);
-      ctx.lineTo(-s * 0.36, s * 0.88);
-      ctx.moveTo(s * 0.14, s * 0.68);
-      ctx.lineTo(s * 0.36, s * 0.88);
+      ctx.ellipse(0, s * 0.085, s * 0.072, s * 0.048, 0, 0, Math.PI * 2);
+      ctx.fill();
       ctx.stroke();
 
-      ctx.fillStyle = "#4b5563";
-      ctx.fillRect(-s * 0.095, s * 0.71, s * 0.19, s * 0.075);
+      // Nacelle clamp rings + metallic exhaust nozzle rim
+      ctx.strokeStyle = "rgba(15, 23, 42, 0.68)";
+      ctx.lineWidth = 0.65;
+      ctx.beginPath();
+      ctx.moveTo(-s * 0.098, s * 0.30);
+      ctx.lineTo(s * 0.098, s * 0.30);
+      ctx.moveTo(-s * 0.102, s * 0.56);
+      ctx.lineTo(s * 0.102, s * 0.56);
+      ctx.stroke();
+
+      ctx.fillStyle = "#64748b";
+      ctx.fillRect(-s * 0.082, s * 0.78, s * 0.164, s * 0.06);
+
+      // Subtle dorsal specular line along nose cone
+      ctx.strokeStyle = "rgba(226, 232, 240, 0.32)";
+      ctx.lineWidth = 0.7;
+      ctx.beginPath();
+      ctx.moveTo(-s * 0.035, -s * 0.90);
+      ctx.lineTo(-s * 0.035, -s * 0.16);
+      ctx.stroke();
     }
     return;
   }
@@ -1438,9 +1564,63 @@ export function renderTacticalGlyph(
     return;
   }
 
-  // 1. Dynamic volumetric propulsion plumes behind tail nozzle
+  // 1. Prefer photorealistic orthographic top-down transparent WebP photo sprite (zero outlines!)
+  ensurePhotoSpritesPreloaded();
+  const photoImg = loadPhotoSprite(variant);
+  if (photoImg) {
+    // Realistic subtle exhaust glow strictly behind jet/rocket nozzles (never over piston drones)
+    if (variant === "uav_jet" || variant === "uav_geran5") {
+      const nozzleY = variant === "uav_geran5" ? s * 0.90 : s * 0.72;
+      const flicker = 1 + 0.14 * Math.sin(timeMs / 82);
+      drawMachPlume(
+        ctx,
+        nozzleY,
+        s * 0.085,
+        s * 0.36 * flicker,
+        "rgba(244, 63, 94, 0.32)",
+        "rgba(251, 146, 60, 0.72)",
+        "rgba(254, 249, 195, 0.92)",
+        !isLowTier
+      );
+    } else if (variant === "missile_aeroballistic") {
+      const flare = 1 + 0.15 * Math.sin(timeMs / 68);
+      drawMachPlume(
+        ctx,
+        s * 1.02,
+        s * 0.085,
+        s * 0.42 * flare,
+        "rgba(244, 63, 94, 0.32)",
+        "rgba(251, 113, 133, 0.70)",
+        "rgba(254, 249, 195, 0.92)",
+        !isLowTier
+      );
+    }
+
+    // Crisp supersampled photo blit strictly centered on (0, 0) -> glued to exact (lat, lon) coordinate
+    const prevSmooth = ctx.imageSmoothingEnabled;
+    ctx.imageSmoothingEnabled = true;
+    if ("imageSmoothingQuality" in ctx) {
+      ctx.imageSmoothingQuality = isLowTier ? "medium" : "high";
+    }
+    const drawHalf = s * 1.18;
+    ctx.drawImage(photoImg, -drawHalf, -drawHalf, drawHalf * 2, drawHalf * 2);
+    ctx.imageSmoothingEnabled = prevSmooth;
+
+    if (isSelected) {
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.78)";
+      ctx.lineWidth = Math.max(0.9, s * 0.055);
+      ctx.beginPath();
+      ctx.arc(0, 0, s * 1.24, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    ctx.restore();
+    return;
+  }
+
+  // 2. Fallback Canvas2D studio-shaded airframe (used while WebP loads or for classes pending quota reset)
+  // Dynamic volumetric propulsion plumes behind tail nozzle
   if (variant === "uav_jet" || variant === "uav_geran5") {
-    const baseTailY = variant === "uav_geran5" ? s * 0.78 : s * 0.67;
+    const baseTailY = variant === "uav_geran5" ? s * 0.84 : s * 0.67;
     const flicker = 1 + 0.16 * Math.sin(timeMs / 82);
     drawMachPlume(
       ctx,

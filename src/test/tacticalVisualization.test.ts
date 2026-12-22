@@ -20,6 +20,7 @@ describe("Unified Tactical SVG Pictograms & Regional Alert Classification", () =
       ["munition", "Х-47М2 Кинджал", "missile_aeroballistic"],
       ["munition", "Іскандер-М балістика", "missile_ballistic"],
       ["munition", "Крилата ракета Х-101", "missile_cruise"],
+      ["uav", "Герань-5 (реактивний БпЛА)", "uav_geran5"],
       ["uav", "Shahed-238 реактивний (Jet)", "uav_jet"],
       ["uav", "Shahed-136 / Герань-2", "shahed_prop"],
       ["uav", "Орлан-10 розвідувальний", "uav_recon"],
