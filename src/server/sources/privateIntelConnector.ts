@@ -58,6 +58,41 @@ export interface PrivateFeedStatus {
   lastError: string | null;
 }
 
+export function isSafeExternalUrl(rawUrl: string): boolean {
+  if (!rawUrl || /t\.me|telegram\.(org|me)/i.test(rawUrl)) return false;
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return false;
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  if (
+    !host ||
+    host === "localhost" ||
+    host === "0.0.0.0" ||
+    host === "::1" ||
+    host.endsWith(".local") ||
+    host.endsWith(".internal") ||
+    host.startsWith("127.") ||
+    host.startsWith("10.") ||
+    host.startsWith("192.168.") ||
+    host.startsWith("169.254.") ||
+    host.startsWith("fc") ||
+    host.startsWith("fd") ||
+    host.startsWith("fe80:")
+  ) {
+    return false;
+  }
+  const m172 = /^172\.(\d{1,3})\./.exec(host);
+  if (m172) {
+    const oct = Number(m172[1]);
+    if (oct >= 16 && oct <= 31) return false;
+  }
+  return true;
+}
+
 function parseConfiguredFeeds(raw?: string): PrivateIntelFeedConfig[] {
   const src = (raw ?? process.env.PRIVATE_INTEL_FEEDS ?? "").trim();
   if (!src) return [];
@@ -71,8 +106,7 @@ function parseConfiguredFeeds(raw?: string): PrivateIntelFeedConfig[] {
         typeof item === "object" &&
         typeof item.id === "string" &&
         typeof item.url === "string" &&
-        /^https?:\/\//i.test(item.url) &&
-        !/t\.me|telegram\.(org|me)/i.test(item.url)
+        isSafeExternalUrl(item.url)
       ) {
         valid.push({
           id: item.id.slice(0, 48),

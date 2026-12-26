@@ -123,7 +123,7 @@
       "destination": "/index.html"
     },
     {
-      "source": "/((?!api/|health|ws|avatar\\.jpg|assets/|tiles/|.*\\.(?:geojson|json|js|css|svg|png|jpg|jpeg|ico|webmanifest|pmtiles)).*)",
+      "source": "/((?!api/|health|ws|avatar\\.jpg|assets/|tiles/|sprites/|.*\\.(?:geojson|json|js|css|svg|png|jpg|jpeg|webp|ico|webmanifest|pmtiles)).*)",
       "destination": "/index.html"
     }
   ],
@@ -226,7 +226,7 @@
         },
         {
           "key": "Access-Control-Allow-Headers",
-          "value": "Content-Type, Authorization"
+          "value": "Content-Type, Authorization, X-Telegram-Init-Data, X-Api-Key"
         },
         {
           "key": "Content-Security-Policy",

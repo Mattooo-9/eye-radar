@@ -817,6 +817,8 @@ const serveClient = async (req: IncomingMessage, res: ServerResponse): Promise<v
         "Accept-Ranges": "bytes",
         "Content-Length": end - start + 1,
         "Cache-Control": cacheControl,
+        "X-Content-Type-Options": "nosniff",
+        "Referrer-Policy": "strict-origin-when-cross-origin",
         "Access-Control-Allow-Origin": "*",
         "Access-Control-Expose-Headers": "Accept-Ranges, Content-Range, Content-Length"
       });
@@ -836,9 +838,11 @@ const serveClient = async (req: IncomingMessage, res: ServerResponse): Promise<v
     "Content-Length": stat.size,
     "Accept-Ranges": "bytes",
     "Cache-Control": cacheControl,
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "strict-origin-when-cross-origin",
     "Access-Control-Allow-Origin": "*",
     "Access-Control-Expose-Headers": "Accept-Ranges, Content-Range, Content-Length",
-    ...(finalPath.endsWith("index.html") ? { Pragma: "no-cache", Expires: "0" } : {})
+    ...(finalPath.endsWith("index.html") ? { Pragma: "no-cache", Expires: "0", "X-Frame-Options": "SAMEORIGIN" } : {})
   });
   if (req.method === "HEAD") {
     res.end();
@@ -850,7 +854,13 @@ const serveClient = async (req: IncomingMessage, res: ServerResponse): Promise<v
 };
 
 const server = createServer(async (req, res) => {
-  const url = new URL(req.url ?? "/", env.publicBaseUrl);
+  let url: URL;
+  try {
+    url = new URL(req.url ?? "/", env.publicBaseUrl);
+  } catch {
+    json(res, 400, { ok: false, error: "Malformed request URL" });
+    return;
+  }
 
   // Strict Anti-RF/RB Geo-IP Gate: block requests originating from Russia (RU) or Belarus (BY)
   const ipCountry = String(req.headers["x-vercel-ip-country"] || req.headers["cf-ipcountry"] || "")
@@ -1153,8 +1163,8 @@ const server = createServer(async (req, res) => {
         procRes
       });
       return;
-    } catch (err: any) {
-      json(res, 500, { ok: false, error: err.message });
+    } catch {
+      json(res, 500, { ok: false, error: "Internal diagnostic error" });
       return;
     }
   }
@@ -1325,12 +1335,12 @@ const server = createServer(async (req, res) => {
     try {
       const wind = await windSource.fetchWind();
       json(res, 200, { ok: true, wind, count: wind.length });
-    } catch (err) {
+    } catch {
       json(res, 503, {
         ok: false,
         wind: [],
         count: 0,
-        error: err instanceof Error ? err.message : String(err)
+        error: "Wind data source temporarily unavailable"
       });
     }
     return;
@@ -1340,12 +1350,12 @@ const server = createServer(async (req, res) => {
     try {
       const thermals = await firmsSource.fetchThermalObservations();
       json(res, 200, { ok: true, thermals, count: thermals.length });
-    } catch (err) {
+    } catch {
       json(res, 503, {
         ok: false,
         thermals: [],
         count: 0,
-        error: err instanceof Error ? err.message : String(err)
+        error: "Thermal data source temporarily unavailable"
       });
     }
     return;
@@ -1355,14 +1365,14 @@ const server = createServer(async (req, res) => {
     try {
       const snap = await frontlineSource.fetchFrontline();
       json(res, 200, { ok: true, ...snap });
-    } catch (err) {
+    } catch {
       const cached = frontlineSource.getCached();
       if (cached) {
         json(res, 200, { ok: true, stale: true, ...cached });
       } else {
         json(res, 503, {
           ok: false,
-          error: err instanceof Error ? err.message : String(err)
+          error: "Frontline data source temporarily unavailable"
         });
       }
     }
@@ -1398,7 +1408,10 @@ const server = createServer(async (req, res) => {
 
   if (req.method === "GET" && (url.pathname === "/api/briefing" || url.pathname === "/api/ai/briefing")) {
     const ai = new AiBriefingService();
-    const city = url.searchParams.get("city") || undefined;
+    const rawCity = url.searchParams.get("city");
+    const city = rawCity
+      ? rawCity.replace(/[\u0000-\u001F\u007F`*_[\]<>]/g, "").trim().slice(0, 80) || undefined
+      : undefined;
     const latParam = Number(url.searchParams.get("lat"));
     const lonParam = Number(url.searchParams.get("lon"));
     const userCoords =
@@ -1709,7 +1722,11 @@ const server = createServer(async (req, res) => {
       }
       void botManager.broadcastThreatAlerts(trackManager.snapshot(false));
       json(res, 200, { ok: true, subscribed: true, chatId, lat: minLat, lon: minLon, radiusKm });
-    } catch {
+    } catch (err: any) {
+      if (err?.message === "Body too large") {
+        json(res, 413, { ok: false, error: "Payload too large" });
+        return;
+      }
       json(res, 400, { error: "Invalid payload" });
     }
     return;
@@ -1732,7 +1749,11 @@ const server = createServer(async (req, res) => {
         : ((result.data.observations ?? []) as Observation[]);
       ingestBatch(observations, hub);
       json(res, 200, { accepted: observations.length });
-    } catch {
+    } catch (err: any) {
+      if (err?.message === "Body too large") {
+        json(res, 413, { ok: false, error: "Payload too large" });
+        return;
+      }
       json(res, 400, { error: "Invalid JSON or payload" });
     }
     return;
@@ -1768,7 +1789,11 @@ const server = createServer(async (req, res) => {
         accepted: observations.length,
         rejected: result.data.records.length - observations.length
       });
-    } catch {
+    } catch (err: any) {
+      if (err?.message === "Body too large") {
+        json(res, 413, { ok: false, error: "Payload too large" });
+        return;
+      }
       json(res, 400, { error: "Invalid private intelligence JSON payload" });
     }
     return;
@@ -1789,7 +1814,11 @@ const server = createServer(async (req, res) => {
       const observations = result.data.observations.map((item) => normalizeSdrPayload(item as SdrPayload));
       ingestBatch(observations, hub);
       json(res, 200, { accepted: observations.length });
-    } catch {
+    } catch (err: any) {
+      if (err?.message === "Body too large") {
+        json(res, 413, { ok: false, error: "Payload too large" });
+        return;
+      }
       json(res, 400, { error: "Invalid SDR payload" });
     }
     return;
@@ -1958,7 +1987,13 @@ botManager.setAlertsSource(alertsSource);
 botManager.setOnReportHandler((obs) => ingestBatch([obs], hub));
 
 server.on("upgrade", (req, socket, head) => {
-  const url = new URL(req.url ?? "/", env.publicBaseUrl);
+  let url: URL;
+  try {
+    url = new URL(req.url ?? "/", env.publicBaseUrl);
+  } catch {
+    socket.destroy();
+    return;
+  }
   if (url.pathname !== env.wsPath) {
     socket.destroy();
     return;
@@ -2335,8 +2370,16 @@ setInterval(() => {
 }, 1_000).unref();
 
 const main = async (): Promise<void> => {
-  // 1. Initialize Postgres schema migrations
-  await initSchema();
+  // 1. Initialize Postgres schema migrations with bounded timeout so HTTP/WS listen never hangs on DB hiccups
+  await Promise.race([
+    initSchema().catch((err) => {
+      failureMonitor.recordRuntimeError("init_schema", err);
+    }),
+    new Promise<void>((resolve) => {
+      const t = setTimeout(resolve, 6_000);
+      t.unref();
+    })
+  ]);
 
   // 2. Restore latest track checkpoint from Neon Postgres / local backup so server listens with hot state
   try {

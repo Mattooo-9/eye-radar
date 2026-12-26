@@ -28,6 +28,7 @@ import {
 } from "../../src/server/bot/botAccessGuard.js";
 
 const processedUpdates = new Set<number>();
+const inFlightUpdates = new Set<number>();
 const verifiedUkraineChats = new Set<number>();
 const blockedOutsideUkraineChats = new Map<number, number>();
 const MAX_PROCESSED_CACHE = 5000;
@@ -245,14 +246,23 @@ async function sendFullAccessLaunchMessage(chatId: number, token: string, webApp
   await setChatMenuButtonAccess(token, chatId, `${webAppUrl}?v=4.2.0`);
 }
 
-function rememberUpdate(id: number): boolean {
-  if (processedUpdates.has(id)) return false;
+function claimUpdate(id: number): boolean {
+  if (processedUpdates.has(id) || inFlightUpdates.has(id)) return false;
+  inFlightUpdates.add(id);
+  return true;
+}
+
+function finalizeUpdate(id: number): void {
+  inFlightUpdates.delete(id);
   if (processedUpdates.size > MAX_PROCESSED_CACHE) {
     const first = processedUpdates.values().next().value;
     if (first !== undefined) processedUpdates.delete(first);
   }
   processedUpdates.add(id);
-  return true;
+}
+
+function releaseFailedUpdate(id: number): void {
+  inFlightUpdates.delete(id);
 }
 
 function formatLiveAlertsMessage(data: any): string {
@@ -381,17 +391,33 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
         return;
       }
 
-      const update = JSON.parse(body);
+      let update: any;
+      try {
+        update = JSON.parse(body);
+      } catch {
+        res.writeHead(400, { "Content-Type": "application/json", "X-Content-Type-Options": "nosniff" });
+        res.end(JSON.stringify({ ok: false, error: "Malformed JSON body" }));
+        return;
+      }
+      if (!update || typeof update !== "object") {
+        res.writeHead(400, { "Content-Type": "application/json", "X-Content-Type-Options": "nosniff" });
+        res.end(JSON.stringify({ ok: false, error: "Invalid update payload" }));
+        return;
+      }
       const updateId = update.update_id;
+      let claimedUpdateId: number | null = null;
 
       if (typeof updateId === "number") {
-        if (!rememberUpdate(updateId)) {
+        if (!claimUpdate(updateId)) {
           console.log(`[Telegram Webhook] Duplicate update ${updateId} ignored.`);
           res.writeHead(200, { "Content-Type": "application/json" });
           res.end(JSON.stringify({ ok: true, duplicate: true }));
           return;
         }
+        claimedUpdateId = updateId;
       }
+
+      try {
 
       // Per-chat inbound anti-flood guard (exempt payment lifecycle events so Telegram <10s checkout SLA never fails)
       const isPaymentLifecycle = Boolean(update.pre_checkout_query || update.message?.successful_payment);
@@ -784,9 +810,14 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
 
       const elapsedMs = Math.round(performance.now() - t0);
       console.log(`[Telegram Webhook] Update ${updateId} completed in ${elapsedMs}ms`);
+      if (claimedUpdateId !== null) finalizeUpdate(claimedUpdateId);
 
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(JSON.stringify({ ok: true, processedInMs: elapsedMs }));
+      } catch (innerErr) {
+        if (claimedUpdateId !== null) releaseFailedUpdate(claimedUpdateId);
+        throw innerErr;
+      }
     } catch (err: any) {
       console.error("[Telegram Webhook] Error processing update:", err);
       // Return HTTP 500 on unexpected/transient errors so Telegram retries delivery (never leak raw err.message!)

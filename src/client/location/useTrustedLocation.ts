@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { detectLocationAnomaly, type RawLocationSample } from "./anomaly";
+import { safeStorageGet, safeStorageRemove, safeStorageSet } from "../lib/safeStorage";
 
 export interface TrustedLocation {
   lat: number;
@@ -22,7 +23,7 @@ export const useTrustedLocation = () => {
     region?: string;
   } | null>(() => {
     try {
-      const raw = localStorage.getItem("eye-radar-user-location");
+      const raw = safeStorageGet("eye-radar-user-location");
       return raw ? (JSON.parse(raw) as { lat: number; lon: number; name: string; region?: string }) : null;
     } catch {
       return null;
@@ -30,7 +31,7 @@ export const useTrustedLocation = () => {
   });
 
   const [isConfirmed, setIsConfirmed] = useState<boolean>(() => {
-    return Boolean(localStorage.getItem("eye-radar-user-location-confirmed"));
+    return Boolean(safeStorageGet("eye-radar-user-location-confirmed"));
   });
 
   const CANONICAL_DEFAULT_LOCATION: TrustedLocation = {
@@ -66,7 +67,7 @@ export const useTrustedLocation = () => {
   // Sync saved location from Neon PostgreSQL
   useEffect(() => {
     const tgUserId = window.Telegram?.WebApp?.initDataUnsafe?.user?.id;
-    const userId = tgUserId || localStorage.getItem("eye-radar-user-id");
+    const userId = tgUserId || safeStorageGet("eye-radar-user-id");
     const locUrl = userId ? `/api/location?userId=${userId}` : "/api/location";
     const initData = window.Telegram?.WebApp?.initData;
 
@@ -81,8 +82,8 @@ export const useTrustedLocation = () => {
             lon: data.location.lon,
             name: data.location.name || "Збережена локація"
           };
-          localStorage.setItem("eye-radar-user-location", JSON.stringify(loc));
-          localStorage.setItem("eye-radar-user-location-confirmed", "true");
+          safeStorageSet("eye-radar-user-location", JSON.stringify(loc));
+          safeStorageSet("eye-radar-user-location-confirmed", "true");
           setConfirmedLocation(loc);
           setIsConfirmed(true);
           setLocation({
@@ -221,10 +222,8 @@ export const useTrustedLocation = () => {
     setIsManual(false);
     setConfirmedLocation(null);
     setIsConfirmed(false);
-    try {
-      localStorage.removeItem("eye-radar-user-location");
-      localStorage.removeItem("eye-radar-user-location-confirmed");
-    } catch {}
+    safeStorageRemove("eye-radar-user-location");
+    safeStorageRemove("eye-radar-user-location-confirmed");
     if (lastGpsRef.current) {
       setLocation(lastGpsRef.current);
       setTrustScore(95);
@@ -235,10 +234,8 @@ export const useTrustedLocation = () => {
 
   const saveUserLocation = useCallback(
     (loc: { lat: number; lon: number; name: string; region?: string }) => {
-      try {
-        localStorage.setItem("eye-radar-user-location", JSON.stringify(loc));
-        localStorage.setItem("eye-radar-user-location-confirmed", "true");
-      } catch {}
+      safeStorageSet("eye-radar-user-location", JSON.stringify(loc));
+      safeStorageSet("eye-radar-user-location-confirmed", "true");
       setConfirmedLocation(loc);
       setIsConfirmed(true);
       setManualLocation({ lat: loc.lat, lon: loc.lon });
@@ -246,7 +243,7 @@ export const useTrustedLocation = () => {
 
       // Sync to Neon Postgres user_preferences / alerts subscription
       const tgUserId = window.Telegram?.WebApp?.initDataUnsafe?.user?.id;
-      const userId = tgUserId || localStorage.getItem("eye-radar-user-id");
+      const userId = tgUserId || safeStorageGet("eye-radar-user-id");
       const initData = window.Telegram?.WebApp?.initData;
       if (userId) {
         void fetch("/api/location", {

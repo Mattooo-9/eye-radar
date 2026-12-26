@@ -1717,7 +1717,7 @@ body {
 
 .picking-prompt-pill {
   position: absolute;
-  top: max(56px, calc(var(--app-top-inset) + 50px));
+  top: max(82px, calc(var(--app-top-inset) + 76px));
   left: 50%;
   transform: translateX(-50%);
   background: rgba(15, 23, 42, 0.94);
@@ -1843,7 +1843,7 @@ body {
 /* Camera Target Following HUD Pill */
 .following-prompt-pill {
   position: absolute;
-  top: max(56px, calc(var(--app-top-inset) + 50px));
+  top: max(82px, calc(var(--app-top-inset) + 76px));
   left: 50%;
   transform: translateX(-50%);
   background: rgba(15, 23, 42, 0.94);
@@ -3779,6 +3779,9 @@ body {
 }
 
 @media (max-width: 480px) {
+  .alert-pill-unit {
+    display: none;
+  }
   .sensors-status-grid {
     grid-template-columns: 1fr;
   }
@@ -3790,10 +3793,19 @@ body {
   }
 }
 
+@media (min-width: 769px) and (max-width: 1024px) {
+  .live-timeline-container {
+    bottom: calc(64px + var(--app-bottom-inset));
+    max-width: calc(100vw - 340px);
+  }
+}
+
 .gps-control-card {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
   padding: 12px;
   background: rgba(15, 23, 42, 0.8);
   border: 1px solid rgba(56, 189, 248, 0.25);
@@ -5230,6 +5242,7 @@ body {
 
 .live-prov-header {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
   margin-bottom: 5px;
@@ -5744,6 +5757,7 @@ button.top-bar-calm-pill {
 
 .support-dev-bar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
@@ -5827,19 +5841,6 @@ button.top-bar-calm-pill {
   color: #cbd5e1;
 }
 
-.support-stars-grid {
-  display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: 6px;
-  margin-bottom: 10px;
-}
-
-@media (max-width: 420px) {
-  .support-stars-grid {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
-}
-
 .support-transparency-pill {
   padding: 7px 10px;
   border-radius: 8px;
@@ -5881,23 +5882,6 @@ button.top-bar-calm-pill {
 .support-custom-input:focus {
   outline: none;
   border-color: #fbbf24;
-}
-
-.support-star-chip {
-  padding: 9px 6px;
-  border-radius: 10px;
-  background: rgba(30, 41, 59, 0.85);
-  border: 1px solid rgba(148, 163, 184, 0.3);
-  color: #f8fafc;
-  font-size: 12.5px;
-  font-weight: 700;
-  cursor: pointer;
-}
-
-.support-star-chip.selected {
-  background: rgba(251, 191, 36, 0.22);
-  border-color: #fbbf24;
-  color: #fde68a;
 }
 
 .support-status-box {

@@ -536,7 +536,7 @@ export class MessageDeletionService {
         }
       }
 
-      if (jobsToProcess.length === 0) {
+      if (jobsToProcess.length === 0 && (!pgReady || !getPool())) {
         for (const job of this.localQueue.values()) {
           if (job.status !== "pending") continue;
           const isHeld = Boolean(job.holdUntilClear) && job.createdAt > safetyCutoff;
@@ -547,7 +547,8 @@ export class MessageDeletionService {
         }
       }
 
-      for (const job of jobsToProcess) {
+      for (let i = 0; i < jobsToProcess.length; i++) {
+        const job = jobsToProcess[i];
         const key = `${job.chatId}:${job.messageId}`;
         let success = false;
         let retryAfterMs: number | null = null;
@@ -650,8 +651,23 @@ export class MessageDeletionService {
           } catch {}
         }
 
-        // Stop hitting Telegram immediately on HTTP 429 rate-limit until retryAfterMs elapses
+        // Stop hitting Telegram immediately on HTTP 429 rate-limit until retryAfterMs elapses,
+        // and immediately release leases on remaining claimed jobs in this batch so they retry promptly.
         if (retryAfterMs !== null) {
+          if (pgReady && getPool() && i + 1 < jobsToProcess.length) {
+            const remaining = jobsToProcess.slice(i + 1);
+            const remainingChatIds = remaining.map((j) => j.chatId);
+            const remainingMsgIds = remaining.map((j) => j.messageId);
+            try {
+              await query(
+                `UPDATE bot_message_deletion_queue AS q
+                 SET locked_until = NULL
+                 FROM unnest($1::bigint[], $2::bigint[]) AS r(chat_id, message_id)
+                 WHERE q.chat_id = r.chat_id AND q.message_id = r.message_id`,
+                [remainingChatIds, remainingMsgIds]
+              );
+            } catch {}
+          }
           break;
         }
         await new Promise((resolveDelay) => setTimeout(resolveDelay, 40));
@@ -732,7 +748,17 @@ export class MessageDeletionService {
             body: JSON.stringify({ chat_id: chatId, message_id: msgId }),
             signal: AbortSignal.timeout(4000)
           });
-          const result = await response.json() as { ok?: boolean; result?: boolean; description?: string };
+          const result = await response.json().catch(() => ({})) as {
+            ok?: boolean;
+            result?: boolean;
+            description?: string;
+            parameters?: { retry_after?: number };
+          };
+          if (response.status === 429) {
+            const retrySec = Math.max(1, Math.min(60, Number(result.parameters?.retry_after || 5)));
+            this.nextSweepNotBefore = Date.now() + retrySec * 1000;
+            break;
+          }
           if (!response.ok || result.ok !== true || result.result !== true) {
             throw new Error(result.description || "Telegram deletion not confirmed");
           }
@@ -741,10 +767,14 @@ export class MessageDeletionService {
         }
         await this.markCompleted(chatId, msgId);
         purged++;
+        await new Promise((resolveDelay) => setTimeout(resolveDelay, 40));
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         if (isAlreadyAbsentTelegramError(message)) {
           await this.markCompleted(chatId, msgId);
+        } else if (/too many requests|429/i.test(message)) {
+          this.nextSweepNotBefore = Date.now() + 5_000;
+          break;
         } else {
           // Preserve the pending record for the regular deletion worker. Do not log personal identifiers or raw API errors.
           log.warn("Chat message deletion not confirmed");
@@ -943,8 +973,13 @@ export async function sendBotMessage(
             await messageDeletionService.deactivateBlockedChat(numericChatId);
             return { ok: false, blocked: true, error: editErr || `HTTP ${editRes.status}` };
           }
-          // If message was deleted by user, mark old record completed and send a new message below
-          await messageDeletionService.markCompleted(numericChatId, existingMsgId);
+          // Only retire the tracked message and send a replacement if Telegram confirms it no longer exists;
+          // on transient errors (429/5xx/timeout) abort without duplicating messages into the user's chat.
+          if (isAlreadyAbsentTelegramError(editErr)) {
+            await messageDeletionService.markCompleted(numericChatId, existingMsgId);
+          } else {
+            return { ok: false, error: editErr || `HTTP ${editRes.status}` };
+          }
         }
       }
     }

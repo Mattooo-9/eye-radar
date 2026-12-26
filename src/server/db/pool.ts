@@ -7,6 +7,8 @@ const { Pool } = pg;
 
 let pool: pg.Pool | null = null;
 let resetPromise: Promise<void> | null = null;
+let lastResetAt = 0;
+const RESET_COOLDOWN_MS = 5_000;
 let isConnected = false;
 let lastError: string | null = null;
 let selfHealCount = 0;
@@ -59,9 +61,14 @@ export function isTransientDbError(err: unknown): boolean {
 
 export async function resetPool(): Promise<void> {
   if (resetPromise) return resetPromise;
+  const now = Date.now();
+  if (pool && now - lastResetAt < RESET_COOLDOWN_MS) {
+    return;
+  }
   const current = pool;
   pool = null;
   isConnected = false;
+  lastResetAt = now;
   if (!current) return;
   resetPromise = (async () => {
     try {

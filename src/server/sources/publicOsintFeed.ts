@@ -31,6 +31,7 @@ import {
   isProtectedDefenseInfrastructureText
 } from "../domain/opsecGuard.js";
 import { interpolateWindVectorIDW } from "./openMeteoWind.js";
+import { isSafeExternalUrl } from "./privateIntelConnector.js";
 import {
   computeCorridorKinematics,
   correlateCorridorSequence,
@@ -932,7 +933,7 @@ export class PublicOsintFeedSource {
         if (sitrepOutcome.status === "fulfilled" && sitrepOutcome.value) {
           const sitrepRes = sitrepOutcome.value;
           if (sitrepRes.ok) {
-            const md = await sitrepRes.text();
+            const md = await readResponseTextCapped(sitrepRes, 1_048_576);
             // Reject HTTP 200 Cloudflare challenges, HTML errors, or truncated payloads so they never wipe live tracks!
             const looksValidSitrep =
               md.length >= 200 &&
@@ -1976,19 +1977,22 @@ export class PublicOsintFeedSource {
 
     // 3. Optional External Non-Telegram Departmental JSON Endpoint (PUBLIC_OSINT_URL)
     const osintUrl = (process.env.PUBLIC_OSINT_URL || "").trim();
-    if (osintUrl && !/t\.me|telegram\.(org|me)/i.test(osintUrl)) {
+    if (osintUrl && isSafeExternalUrl(osintUrl)) {
       try {
         const res = await fetch(osintUrl, {
           headers: { "User-Agent": "EyeRadar/2.0 (Civil Airspace Awareness; Non-Telegram)" },
           signal: AbortSignal.timeout(4500)
         });
         if (res.ok) {
-          const items = (await res.json()) as Array<{
-            id: string;
-            source: string;
-            text: string;
-            timestamp: number;
-          }>;
+          const parsedJson = (await res.json()) as unknown;
+          const items = Array.isArray(parsedJson)
+            ? (parsedJson as Array<{
+                id: string;
+                source: string;
+                text: string;
+                timestamp: number;
+              }>)
+            : [];
             for (const item of items) {
               if (!item?.text || /t\.me|telegram|@/i.test(item.source || "")) continue;
               if (isProtectedDefenseInfrastructureText(item.text)) continue;
@@ -2000,6 +2004,10 @@ export class PublicOsintFeedSource {
                 const impact = parseOsintImpact(item.text, ts);
                 // OPSEC: record ONLY strike impacts (`type === "impact"`), NEVER air-defense interception coordinates
                 if (impact && impact.type === "impact") {
+                  if (this.seenImpactRefs.size > 2000) {
+                    const first = this.seenImpactRefs.values().next().value;
+                    if (first !== undefined) this.seenImpactRefs.delete(first);
+                  }
                   this.seenImpactRefs.add(item.id);
                   this.pendingImpactEvents.push({
                     ...impact,
@@ -2216,6 +2224,10 @@ export class PublicOsintFeedSource {
             if (!this.seenImpactRefs.has(cleanRef) && now - effectiveTs <= 90 * 60 * 1000) {
               const impact = parseOsintImpact(combinedText, effectiveTs);
               if (impact && impact.type === "impact") {
+                if (this.seenImpactRefs.size > 2000) {
+                  const first = this.seenImpactRefs.values().next().value;
+                  if (first !== undefined) this.seenImpactRefs.delete(first);
+                }
                 this.seenImpactRefs.add(cleanRef);
                 this.pendingImpactEvents.push({
                   ...impact,

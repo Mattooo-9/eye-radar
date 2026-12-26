@@ -707,7 +707,7 @@ export class EyeRadarBotManager {
 
       await replyAndSchedule(
         ctx,
-        `✅ *Реальну локацію в Україні підтверджено!*\n📍 Сектор: *${nearest.nameUk}* (\`${check.lat.toFixed(4)}, ${check.lon.toFixed(4)}\`)\n📏 Радіус контролю: *${pref.radiusKm} км*\n🔓 Повний доступ до бота та Mini App відкрито!`,
+        `✅ *Реальну локацію в Україні підтверджено!*\n📍 Сектор: *${nearest.nameUk}* (\`${check.lat.toFixed(3)}, ${check.lon.toFixed(3)}\`)\n📏 Радіус контролю: *${pref.radiusKm} км*\n🔓 Повний доступ до бота та Mini App відкрито!`,
         { parse_mode: "Markdown" }
       );
       await sendLaunchMessage(chatId);
@@ -961,7 +961,9 @@ export class EyeRadarBotManager {
         return;
       }
 
-      const parsedObs = parseOsintText(text, Date.now());
+      const parsedObs = parseOsintText(text, Date.now()).filter((obs) =>
+        isControlledUkraineLocation(obs.lat, obs.lon)
+      );
       if (parsedObs.length > 0 && this.onReportHandler) {
         for (const obs of parsedObs) {
           obs.id = `citizen-tg-${Date.now().toString(36)}`;

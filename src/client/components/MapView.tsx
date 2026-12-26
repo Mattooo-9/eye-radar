@@ -587,34 +587,37 @@ export function mapAlertToIso(alertName: string): string | null {
   return null;
 }
 
-const OBLAST_ISO_CENTERS: Record<string, [number, number]> = {
-  "UA-30": [30.5234, 50.4501],
-  "UA-32": [30.65, 50.05],
-  "UA-12": [34.85, 48.46],
-  "UA-14": [37.45, 48.35],
-  "UA-23": [35.45, 47.45],
-  "UA-09": [38.95, 48.92],
-  "UA-48": [31.98, 47.32],
-  "UA-51": [30.25, 46.85],
-  "UA-63": [36.45, 49.75],
-  "UA-74": [31.65, 51.45],
-  "UA-59": [34.25, 51.15],
-  "UA-53": [34.15, 49.55],
-  "UA-71": [31.85, 49.30],
-  "UA-35": [32.25, 48.45],
-  "UA-65": [33.55, 46.75],
-  "UA-05": [28.48, 49.05],
-  "UA-18": [28.65, 50.65],
-  "UA-68": [26.98, 49.42],
-  "UA-56": [26.45, 50.90],
-  "UA-07": [25.05, 51.15],
-  "UA-61": [25.60, 49.45],
-  "UA-26": [24.71, 48.75],
-  "UA-77": [25.93, 48.28],
-  "UA-46": [24.03, 49.84],
-  "UA-21": [22.95, 48.42],
-  "UA-43": [34.10, 45.25],
-  "UA-40": [33.52, 44.61]
+const cleanModelCache = new globalThis.Map<string, string>();
+const getCleanModelLabel = (raw: string | undefined): string => {
+  if (!raw) return "";
+  const cached = cleanModelCache.get(raw);
+  if (cached !== undefined) return cached;
+  const cleaned = raw
+    .replace(/^Повітряна загроза\s*·\s*/i, "Загроза · ")
+    .replace(/^Загроза артобстрілу\s*·\s*/i, "Обстріл · ")
+    .replace(/^Бойові дії в районі\s*·\s*/i, "Бої · ")
+    .replace(/ Cruise Missile/gi, "")
+    .replace(/ Fighting Falcon/gi, "")
+    .replace(/ Flanker/gi, "")
+    .replace(/ Fulcrum/gi, "")
+    .replace(/ Gunship/gi, "")
+    .replace(/ Fighter/gi, "")
+    .replace(/ Helicopter/gi, "")
+    .replace(/ Scout UAV/gi, "")
+    .replace(/ Recon/gi, "")
+    .replace(/ \(CAP\)/gi, "")
+    .replace(/ \(CSAR\)/gi, "")
+    .replace(/ \(Jet\)/gi, "")
+    .replace(/ \(Maritime\)/gi, "")
+    .replace(/ \(УМПК\)/gi, "")
+    .replace(/ \(Ударний\)/gi, "")
+    .trim();
+  if (cleanModelCache.size > 512) {
+    const first = cleanModelCache.keys().next().value;
+    if (first !== undefined) cleanModelCache.delete(first);
+  }
+  cleanModelCache.set(raw, cleaned);
+  return cleaned;
 };
 
 export const syncUkraineAlerts = (
@@ -1141,48 +1144,6 @@ interface PerimeterItem {
   speedKmh: number;
 }
 
-const drawTacticalPerimeterIndicator = (
-  ctx: CanvasRenderingContext2D,
-  x: number,
-  y: number,
-  angleRad: number,
-  color: string,
-  distKm: number,
-  shortName: string
-) => {
-  ctx.save();
-  ctx.translate(x, y);
-
-  // 1. Directional tactical pointer
-  ctx.rotate(angleRad);
-  ctx.beginPath();
-  ctx.moveTo(8, 0);
-  ctx.lineTo(-6, -5);
-  ctx.lineTo(-3, 0);
-  ctx.lineTo(-6, 5);
-  ctx.closePath();
-  ctx.fillStyle = color;
-  ctx.fill();
-  ctx.strokeStyle = "rgba(0, 0, 0, 0.9)";
-  ctx.lineWidth = 1.5;
-  ctx.stroke();
-
-  // 2. Compact distance badge (upright)
-  ctx.rotate(-angleRad);
-  ctx.font = "bold 9px Inter, system-ui, sans-serif";
-  const label = `${distKm}км`;
-  const tw = ctx.measureText(label).width;
-  ctx.fillStyle = "rgba(11, 18, 32, 0.85)";
-  ctx.fillRect(-tw / 2 - 3, 7, tw + 6, 12);
-  ctx.strokeStyle = color;
-  ctx.lineWidth = 1;
-  ctx.strokeRect(-tw / 2 - 3, 7, tw + 6, 12);
-  ctx.fillStyle = "#f8fafc";
-  ctx.fillText(label, -tw / 2, 16);
-
-  ctx.restore();
-};
-
 const drawSingleFirmsDot = (
   ctx: CanvasRenderingContext2D,
   x: number,
@@ -1511,7 +1472,7 @@ export const MapView = memo(({
   const lastSatCalcRef = useRef<number>(0);
   const renderRef = useRef<(() => void) | null>(null);
   const syncRenderRef = useRef<(() => void) | null>(null);
-  const targetInterpRef = useRef<Record<string, { lat: number; lon: number; heading: number; speed: number; lastTime: number }>>({});
+  const targetInterpRef = useRef<globalThis.Map<string, { lat: number; lon: number; heading: number; speed: number; lastTime: number }>>(new globalThis.Map());
   const lastInterpPruneRef = useRef<number>(0);
 
   // Safe canvas resizer: ONLY updates dimensions if they have changed, matched 1:1 to MapLibre WebGL DPR
@@ -1638,7 +1599,7 @@ export const MapView = memo(({
           if (type === "fpv" && activeFilters.fpv === false) continue;
           if (type === "helicopter" && activeFilters.helicopter === false) continue;
         }
-        const interp = targetInterpRef.current[id];
+        const interp = targetInterpRef.current.get(id);
         const checkLat = interp ? interp.lat : lat;
         const checkLon = interp ? interp.lon : lon;
         const pt = map.project([checkLon, checkLat]);
@@ -1733,7 +1694,7 @@ export const MapView = memo(({
           : packetsRef.current;
       for (const p of hoverCandidates) {
         const [id, , lat, lon] = p;
-        const interp = targetInterpRef.current[id];
+        const interp = targetInterpRef.current.get(id);
         const pt = map.project([interp ? interp.lon : lon, interp ? interp.lat : lat]);
         if (Math.hypot(pt.x - clickX, pt.y - clickY) < 24) {
           isHover = true;
@@ -2340,9 +2301,9 @@ export const MapView = memo(({
         // Periodic pruning of interpolation cache for expired targets
         if (now - lastInterpPruneRef.current > 6000) {
           lastInterpPruneRef.current = now;
-          for (const [tId, state] of Object.entries(targetInterpRef.current)) {
+          for (const [tId, state] of targetInterpRef.current.entries()) {
             if (now - state.lastTime > 12000) {
-              delete targetInterpRef.current[tId];
+              targetInterpRef.current.delete(tId);
             }
           }
         }
@@ -2402,7 +2363,7 @@ export const MapView = memo(({
           } else {
             // Live 60/120 FPS Aerodynamic Kinematic Propagation in Geographic Coordinates
             // Uses local client receive time (receivedAt) so phone clock skew NEVER shifts targets off-position!
-            const prev = targetInterpRef.current[id];
+            const prev = targetInterpRef.current.get(id);
             const latCos = Math.cos((lat * Math.PI) / 180) || 1;
             const localReceivedAt = trackStore.getReceivedAt(id) ?? now;
             const packetAgeSec = Math.max(0, Math.min(12.0, (now - localReceivedAt) / 1000));
@@ -2439,13 +2400,13 @@ export const MapView = memo(({
               curHeading = smooth.heading;
             }
 
-            targetInterpRef.current[id] = {
+            targetInterpRef.current.set(id, {
               lat: curLat,
               lon: curLon,
               heading: curHeading,
               speed,
               lastTime: now
-            };
+            });
           }
 
           const groundPoint = map.project([curLon, curLat]);
@@ -2559,28 +2520,7 @@ export const MapView = memo(({
               ? `±${Math.round(uncertaintyRadius / 1000)} км`
               : "";
 
-          const cleanModel = packetModel
-            ? packetModel
-                .replace(/^Повітряна загроза\s*·\s*/i, "Загроза · ")
-                .replace(/^Загроза артобстрілу\s*·\s*/i, "Обстріл · ")
-                .replace(/^Бойові дії в районі\s*·\s*/i, "Бої · ")
-                .replace(/ Cruise Missile/gi, "")
-                .replace(/ Fighting Falcon/gi, "")
-                .replace(/ Flanker/gi, "")
-                .replace(/ Fulcrum/gi, "")
-                .replace(/ Gunship/gi, "")
-                .replace(/ Fighter/gi, "")
-                .replace(/ Helicopter/gi, "")
-                .replace(/ Scout UAV/gi, "")
-                .replace(/ Recon/gi, "")
-                .replace(/ \(CAP\)/gi, "")
-                .replace(/ \(CSAR\)/gi, "")
-                .replace(/ \(Jet\)/gi, "")
-                .replace(/ \(Maritime\)/gi, "")
-                .replace(/ \(УМПК\)/gi, "")
-                .replace(/ \(Ударний\)/gi, "")
-                .trim()
-            : "";
+          const cleanModel = getCleanModelLabel(packetModel);
 
           const isUnverified = type === "unknown";
           const shortName = isUnverified

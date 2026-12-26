@@ -292,7 +292,11 @@ export class RadarHub {
 
   private onMessage(socket: WebSocket, rawData: RawData): void {
     try {
-      const parsed = JSON.parse(rawData.toString()) as IncomingClientMessage;
+      const parsed = JSON.parse(rawData.toString()) as unknown;
+      if (!Array.isArray(parsed) || parsed.length === 0) {
+        socket.send(JSON.stringify([9, "bad_message"]));
+        return;
+      }
       const kind = parsed[0];
       const session = this.sessions.get(socket);
       if (!session) return;
@@ -308,13 +312,19 @@ export class RadarHub {
         }
         const clientSent = Number(parsed[1]) || Date.now();
         const rtt = Math.max(0, Date.now() - clientSent);
-        socket.send(JSON.stringify([9, Date.now(), rtt, "pong"]));
+        if (socket.readyState === socket.OPEN && socket.bufferedAmount <= 128 * 1024) {
+          socket.send(JSON.stringify([9, Date.now(), rtt, "pong"]));
+        }
         return;
       }
 
       // Kind 8: Client Reconnect Resume / Resync request
       if (kind === 8) {
         const clientLastSeq = Number(parsed[1] || 0);
+        if (!Number.isFinite(clientLastSeq) || clientLastSeq < 0) {
+          socket.send(JSON.stringify([9, "bad_message"]));
+          return;
+        }
         session.lastSeenSeq = clientLastSeq;
         session.pendingCongestedTracks?.clear();
         session.pendingCongestedRemoved?.clear();
@@ -330,17 +340,22 @@ export class RadarHub {
           ) {
             // Replay missed contiguous deltas in exact chronological order
             for (const d of missedDeltas) {
-              if (session.binaryMode && d.binaryBuffer) {
-                socket.send(d.binaryBuffer, { binary: true });
-              } else {
-                socket.send(
-                  JSON.stringify([
-                    0,
-                    d.timestamp,
-                    applyDynamicJitter(d.tracks, session.location),
-                    d.seq
-                  ])
-                );
+              if (socket.readyState !== socket.OPEN || socket.bufferedAmount > 128 * 1024) break;
+              try {
+                if (session.binaryMode && d.binaryBuffer) {
+                  socket.send(d.binaryBuffer, { binary: true });
+                } else {
+                  socket.send(
+                    JSON.stringify([
+                      0,
+                      d.timestamp,
+                      applyDynamicJitter(d.tracks, session.location),
+                      d.seq
+                    ])
+                  );
+                }
+              } catch {
+                break;
               }
             }
             return;
@@ -348,6 +363,7 @@ export class RadarHub {
         }
 
         // 2. Fallback: Full snapshot if gap is too wide (> 120 packets) or fresh connect
+        if (socket.readyState !== socket.OPEN || socket.bufferedAmount > 128 * 1024) return;
         if (this.binarySnapshotProvider && session.binaryMode) {
           try {
             const bin = this.binarySnapshotProvider();
@@ -365,16 +381,43 @@ export class RadarHub {
       // Kind 0/1: User location update
       if (kind === 0 || kind === 1) {
         const [, userId, lat, lon, accuracy, timestamp, trustScore, flags] = parsed;
-        const location: UserLocation = { lat, lon, accuracy, timestamp };
-        session.userId = userId || session.userId;
+        if (
+          typeof lat !== "number" ||
+          !Number.isFinite(lat) ||
+          lat < -90 ||
+          lat > 90 ||
+          typeof lon !== "number" ||
+          !Number.isFinite(lon) ||
+          lon < -180 ||
+          lon > 180
+        ) {
+          socket.send(JSON.stringify([9, "bad_message"]));
+          return;
+        }
+        const safeAccuracy = typeof accuracy === "number" && Number.isFinite(accuracy) ? Math.max(0, Math.min(100_000, accuracy)) : 50;
+        const safeTimestamp = typeof timestamp === "number" && Number.isFinite(timestamp) && timestamp > 0 ? timestamp : Date.now();
+        const location: UserLocation = { lat, lon, accuracy: safeAccuracy, timestamp: safeTimestamp };
+        if (typeof userId === "string" && userId.trim().length > 0) {
+          session.userId = userId.trim().slice(0, 64);
+        }
         session.location = location;
-        session.trustScore = typeof trustScore === "number" ? trustScore : session.trustScore;
-        session.anomalyFlags = flags ? flags.split("|").filter(Boolean) : [];
+        if (typeof trustScore === "number" && Number.isFinite(trustScore)) {
+          session.trustScore = Math.max(0, Math.min(100, trustScore));
+        }
+        session.anomalyFlags = typeof flags === "string"
+          ? flags.slice(0, 256).split("|").filter(Boolean).slice(0, 12)
+          : [];
 
-        socket.send(JSON.stringify([1, session.trustScore, session.anomalyFlags.join("|")]));
+        if (socket.readyState === socket.OPEN && socket.bufferedAmount <= 128 * 1024) {
+          socket.send(JSON.stringify([1, session.trustScore, session.anomalyFlags.join("|")]));
+        }
       }
     } catch {
-      socket.send(JSON.stringify([9, "bad_message"]));
+      try {
+        if (socket.readyState === socket.OPEN) {
+          socket.send(JSON.stringify([9, "bad_message"]));
+        }
+      } catch {}
     }
   }
 }

@@ -124,7 +124,6 @@ const SOURCE_LABELS_UK: Record<string, string> = {
   "opensky.live": "OpenSky Network (ADS-B)",
   "nasa-firms": "NASA FIRMS (Супутник VIIRS)",
   "open-meteo": "Open-Meteo (Вітер / Метео)",
-  "private.intel": "Закриті розвідджерела (Авторизований канал)",
   "sdr.receiver": "Локальний SDR-приймач",
   "ground.sensor": "Акустичні сенсори",
   "satellite.eo_coords": "Супутникова оптика EO",
@@ -138,8 +137,7 @@ const PRIMARY_MONITORED_SOURCES = [
   "airplanes.live",
   "deepstate.frontline",
   "nasa-firms",
-  "open-meteo",
-  "private.intel"
+  "open-meteo"
 ];
 
 export const TacticalMenuModal: React.FC<TacticalMenuModalProps> = ({
@@ -867,7 +865,10 @@ export const TacticalMenuModal: React.FC<TacticalMenuModalProps> = ({
                     marginBottom: 10
                   }}
                 >
-                  🟡 Активний резервний режим Vercel (основний Render зараз {(liveHealth as any).renderStatus === "suspended" ? "призупинено" : "недоступний"}). Живі дані збираються з 18 незалежних джерел (4 ADS-B/MLAT + 4 дзеркала тривог + 8 держ./новинних RSS + alerts.in.ua + Open-Meteo).
+                  🟡 Активний резервний контур збору даних (основний вузол тимчасово {(liveHealth as any).renderStatus === "suspended" ? "призупинено" : "недоступний"}). Опитування напряму з публічних каналів моніторингу, дзеркал тривог, ADS-B та Open-Meteo
+                  {typeof (liveHealth as any).activeSourcesCount === "number"
+                    ? ` (${(liveHealth as any).activeSourcesCount}${typeof (liveHealth as any).totalConfiguredSources === "number" ? `/${(liveHealth as any).totalConfiguredSources}` : ""} активних джерел)`
+                    : ""}.
                 </div>
               )}
 
@@ -948,7 +949,7 @@ export const TacticalMenuModal: React.FC<TacticalMenuModalProps> = ({
                     })}
 
                     <div className="sensor-card">
-                      <div className="sensor-name">Neon PostgreSQL (БД та історія)</div>
+                      <div className="sensor-name">База даних та історія</div>
                       <div className={`sensor-status ${liveHealth.database?.ok ? "online" : "offline"}`}>
                         {liveHealth.database?.ok
                           ? `🟢 ОНЛАЙН (${liveHealth.database.latencyMs ?? 0} мс)`

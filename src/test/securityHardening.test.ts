@@ -18,6 +18,7 @@ import {
   sendBotMessage
 } from "../server/bot/messageDeletionService.js";
 import { getDbPoolDiagnostics, isTransientDbError } from "../server/db/pool.js";
+import { isSafeExternalUrl } from "../server/sources/privateIntelConnector.js";
 
 function buildSignedInitData(params: {
   botToken: string;
@@ -244,5 +245,29 @@ describe("Security, Anti-Ban, Privacy & Self-Healing Hardening", () => {
     const diag = getDbPoolDiagnostics();
     expect(typeof diag.selfHealCount).toBe("number");
     expect(typeof diag.configured).toBe("boolean");
+  });
+
+  it("blocks SSRF hosts and Telegram URLs via isSafeExternalUrl and returns 400 on malformed webhook JSON", async () => {
+    expect(isSafeExternalUrl("https://alerts.in.ua/llm")).toBe(true);
+    expect(isSafeExternalUrl("http://localhost:8080/feed")).toBe(false);
+    expect(isSafeExternalUrl("http://127.0.0.1/admin")).toBe(false);
+    expect(isSafeExternalUrl("http://169.254.169.254/latest/meta-data")).toBe(false);
+    expect(isSafeExternalUrl("http://10.0.0.5/internal")).toBe(false);
+    expect(isSafeExternalUrl("http://172.16.0.10/feed")).toBe(false);
+    expect(isSafeExternalUrl("http://192.168.1.1/feed")).toBe(false);
+    expect(isSafeExternalUrl("http://[::1]/feed")).toBe(false);
+    expect(isSafeExternalUrl("https://service.internal/feed")).toBe(false);
+    expect(isSafeExternalUrl("https://t.me/s/somechannel")).toBe(false);
+    expect(isSafeExternalUrl("ftp://example.com/feed")).toBe(false);
+
+    process.env.BOT_TOKEN = testToken;
+    delete process.env.TELEGRAM_WEBHOOK_SECRET;
+    const validSecret = getTelegramWebhookSecretToken(testToken);
+    const badJson = await invokeWebhookHandler({
+      headers: { "x-telegram-bot-api-secret-token": validSecret },
+      bodyChunks: ["{not-valid-json"]
+    });
+    expect(badJson.statusCode).toBe(400);
+    expect(badJson.body.ok).toBe(false);
   });
 });

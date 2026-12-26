@@ -101,8 +101,8 @@ export const TacticalTopBar: React.FC<TacticalTopBarProps> = ({
             <TacticalIcon iconKey={missileThreatCount > 0 ? "warning_missile_unconfirmed" : "warning_air_raid"} size={13} />
             <span className="alert-pill-text">
               {missileThreatCount > 0
-                ? `РАКЕТА · ${activeAlertsCount} ОБЛ.`
-                : `ТРИВОГА · ${activeAlertsCount} ОБЛ.`}
+                ? <>РАКЕТА · {activeAlertsCount}<span className="alert-pill-unit"> ОБЛ.</span></>
+                : <>ТРИВОГА · {activeAlertsCount}<span className="alert-pill-unit"> ОБЛ.</span></>}
             </span>
             <span className="alert-pill-chevron">▼</span>
           </button>
