@@ -907,7 +907,7 @@ export class PublicOsintFeedSource {
 
     // 0 + 1 Parallel Fetch: alerts.in.ua/llm SITREP + UkraineAlarm v3 district threat API
     // Run concurrently (~250-500ms total) so cold-boot & poll cadence stay fast without sequential stalls.
-    const shouldPollSitrep = now - this.lastSitrepPollAt >= 6_000;
+    const shouldPollSitrep = now - this.lastSitrepPollAt >= 5_500;
     if (shouldPollSitrep) {
       this.lastSitrepPollAt = now;
     }
@@ -1007,11 +1007,12 @@ export class PublicOsintFeedSource {
               .filter((b) => now - b.publishedAt <= 35 * 60 * 1000)
               .slice(0, 64);
 
-            // Persist official Air Force / SITREP dispatches into Neon DB so /api/osint/feed shows genuine live Air Force updates
+            // Persist official Air Force / SITREP dispatches into Neon DB (skip OPSEC-protected & split unofficial monitors!)
             for (const st of [...this.cachedSitrepActiveThreats, ...this.cachedSitrepAirForceMessages.slice(0, 12)]) {
+              if (isProtectedDefenseInfrastructureText(st.rawText)) continue;
               toPersist.push({
                 postRef: st.id,
-                channel: "gov:Повітряні сили ЗСУ",
+                channel: st.isUnofficialMonitor ? "osint:Неофіційний моніторинг" : "gov:Повітряні сили ЗСУ",
                 text: st.rawText.slice(0, 400),
                 publishedAt: st.publishedAt,
                 targetType: st.trackType,
@@ -2028,7 +2029,7 @@ export class PublicOsintFeedSource {
                 event_id: `gov-${item.id}`,
                 object_id: p.id,
                 observed_at: now,
-                published_at: now,
+                published_at: ts,
                 received_at: now,
                 lat: p.lat,
                 lon: p.lon,

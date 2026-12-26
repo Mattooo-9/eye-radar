@@ -159,8 +159,8 @@ export const LiveThreatDrawer: React.FC<LiveThreatDrawerProps> = ({
             {item.isSensor && item.speedKmh !== null
               ? `${item.hasVector ? `${compassArrow(item.heading)} ` : ""}${item.speedKmh} км/год${item.altM ? ` · ${item.altM} м` : ""}`
               : item.hasVector
-              ? `${compassArrow(item.heading)} ${item.heading}° · ${item.uncertaintyStr || "±4 км"}`
-              : item.uncertaintyStr || "Район"}
+              ? `${compassArrow(item.heading)} ${item.heading}°${item.uncertaintyStr ? ` · ${item.uncertaintyStr}` : ""}`
+              : item.uncertaintyStr || "Невідомо"}
           </span>
         </div>
         <div className="threat-row-bottom">

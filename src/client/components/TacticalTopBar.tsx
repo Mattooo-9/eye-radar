@@ -50,7 +50,13 @@ export const TacticalTopBar: React.FC<TacticalTopBarProps> = ({
 
   return (
     <header className="tactical-top-bar">
-      <div className="top-bar-left" onClick={onOpenMenu} title="Натисніть для відкриття тактичного меню">
+      <button
+        type="button"
+        className="top-bar-left"
+        onClick={onOpenMenu}
+        aria-label="Відкрити тактичне меню EYE RADAR"
+        title="Натисніть для відкриття тактичного меню"
+      >
         <img src="/avatar.jpg" alt="Eye Radar" className="top-bar-avatar" />
         <div className="top-bar-brand">
           <span className="brand-text">EYE RADAR</span>
@@ -59,7 +65,7 @@ export const TacticalTopBar: React.FC<TacticalTopBarProps> = ({
             <span className="live-text">{isLiveWs ? "ОНЛАЙН" : isFailoverLive ? "РЕЗЕРВ" : "ЗВ'ЯЗОК"}</span>
           </span>
         </div>
-      </div>
+      </button>
 
       <div className="top-bar-center">
         {alertStatus === "unavailable" ? (
@@ -92,13 +98,13 @@ export const TacticalTopBar: React.FC<TacticalTopBarProps> = ({
             onClick={onOpenAlerts}
             title={`${missileThreatCount > 0 ? "Ракетна небезпека та офіційні тривоги" : "Офіційні повітряні тривоги"} (${activeAlertsCount} обл.)${timeLabel ? ` · підтверджено ${timeLabel}` : ""}`}
           >
-            <span className="alert-pill-text" style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
-              <TacticalIcon iconKey={missileThreatCount > 0 ? "warning_missile_unconfirmed" : "warning_air_raid"} size={13} />
+            <TacticalIcon iconKey={missileThreatCount > 0 ? "warning_missile_unconfirmed" : "warning_air_raid"} size={13} />
+            <span className="alert-pill-text">
               {missileThreatCount > 0
                 ? `РАКЕТА · ${activeAlertsCount} ОБЛ.`
-                : `ТРИВОГА: ${activeAlertsCount} ОБЛ.`}{" "}
-              <span className="alert-pill-chevron">▼</span>
+                : `ТРИВОГА · ${activeAlertsCount} ОБЛ.`}
             </span>
+            <span className="alert-pill-chevron">▼</span>
           </button>
         ) : (
           <button
@@ -118,6 +124,7 @@ export const TacticalTopBar: React.FC<TacticalTopBarProps> = ({
             type="button"
             className="top-bar-support-btn"
             onClick={onOpenSupport}
+            aria-label="Підтримати розробників EYE RADAR"
             title="Підтримати розробників EYE RADAR (Telegram Stars)"
           >
             <span aria-hidden="true">⭐</span>
@@ -138,6 +145,7 @@ export const TacticalTopBar: React.FC<TacticalTopBarProps> = ({
           type="button"
           className="top-bar-menu-btn"
           onClick={onOpenMenu}
+          aria-label="Відкрити тактичні опції"
           title="Відкрити тактичні опції, фільтри та налаштування"
         >
           <span className="menu-icon">☰</span>

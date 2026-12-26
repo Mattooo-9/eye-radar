@@ -145,6 +145,7 @@ export class MutableTrackStore {
   private lastNotifyTime = 0;
   private notifyTimer: any = null;
   private tier: PerformanceTier = "NORMAL";
+  private sensorUncertaintyCount = 0;
 
   constructor() {
     // Automatic TTL cleanup every 10 seconds
@@ -196,15 +197,30 @@ export class MutableTrackStore {
       this.tracks.set(id, packet);
       this.receivedAtById.set(id, localNow);
 
-      // Maintain fixed-size ring buffer for target trails (deduplicate stationary repeats so multi-town wakes persist)
+      // Maintain fixed-size ring buffer for target trails (preserve recent points across tier changes)
       let trail = this.trails.get(id);
       if (!trail || trail.capacity !== trailCapacity) {
-        trail = {
+        const nextTrail: RingBufferTrail = {
           buffer: new Float32Array(trailCapacity * 2),
           capacity: trailCapacity,
           count: 0,
           head: 0
         };
+        if (trail && trail.count > 0) {
+          const oldCap = trail.capacity;
+          const oldStart = trail.count < oldCap ? 0 : trail.head;
+          const copyCount = Math.min(trail.count, trailCapacity);
+          const skip = trail.count - copyCount;
+          for (let i = 0; i < copyCount; i++) {
+            const oldIdx = ((oldStart + skip + i) % oldCap) * 2;
+            const newIdx = i * 2;
+            nextTrail.buffer[newIdx] = trail.buffer[oldIdx];
+            nextTrail.buffer[newIdx + 1] = trail.buffer[oldIdx + 1];
+          }
+          nextTrail.count = copyCount;
+          nextTrail.head = copyCount % trailCapacity;
+        }
+        trail = nextTrail;
         this.trails.set(id, trail);
       }
 
@@ -367,6 +383,12 @@ export class MutableTrackStore {
 
   setUncertaintyEvents(events: ClientUncertaintyEvent[]): void {
     this.uncertaintyEvents = events;
+    let count = 0;
+    for (let i = 0; i < events.length; i++) {
+      const e = events[i];
+      if (e.sourceFamily !== "thermal" && !e.source.includes("firms")) count++;
+    }
+    this.sensorUncertaintyCount = count;
     this.scheduleNotify();
   }
 
@@ -398,11 +420,9 @@ export class MutableTrackStore {
     );
   }
 
-  /** O(1) check: are there any sensor uncertainty events (non-thermal, non-FIRMS)? */
+  /** O(1) check: cached count of sensor uncertainty events (non-thermal, non-FIRMS) */
   getSensorUncertaintyCount(): number {
-    return this.uncertaintyEvents.filter(
-      (e) => e.sourceFamily !== "thermal" && !e.source.includes("firms")
-    ).length;
+    return this.sensorUncertaintyCount;
   }
 
   /**

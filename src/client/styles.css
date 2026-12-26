@@ -3155,9 +3155,42 @@ body {
 }
 
 .alert-pill-text {
+  display: block;
+  min-width: 0;
+  max-width: 100%;
   letter-spacing: 0.03em;
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.live-status-pill.ws-sync {
+  background: rgba(245, 158, 11, 0.14);
+  border-color: rgba(245, 158, 11, 0.45);
+  color: #fde68a;
+}
+
+.live-status-pill.ws-sync .live-dot {
+  background: #f59e0b;
+  box-shadow: 0 0 8px #f59e0b;
+}
+
+.menu-count-badge.has-threats {
+  background: #dc2626;
+}
+
+.top-bar-left {
+  background: transparent;
+  border: none;
+  padding: 0;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+
+:focus-visible {
+  outline: 2px solid #38bdf8;
+  outline-offset: 2px;
 }
 
 .top-bar-calm-pill {
@@ -3165,6 +3198,9 @@ body {
   align-items: center;
   gap: 4px;
   padding: 3px 8px;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
   background: rgba(15, 23, 42, 0.65);
   border: 1px solid rgba(56, 189, 248, 0.2);
   border-radius: 12px;
@@ -3313,28 +3349,42 @@ body {
     gap: 3px;
     font-size: 9.5px;
   }
-  .top-bar-menu-btn .menu-chevron {
+  .top-bar-menu-btn .menu-chevron,
+  .top-bar-menu-btn .menu-text {
     display: none;
+  }
+  .top-bar-alert-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    padding: 3px 7px;
+    font-size: 9.5px;
+    white-space: nowrap;
+    min-width: 0;
+    max-width: 100%;
+    flex-shrink: 1;
+    overflow: hidden;
+  }
+  .top-bar-calm-pill {
+    padding: 3px 6px;
+    font-size: 9px;
   }
 }
 
 @media (max-width: 380px) {
   .brand-text {
-    font-size: 11px;
+    font-size: 10.5px;
   }
   .top-bar-report-btn .report-text {
     display: inline;
-    font-size: 9.5px;
-    letter-spacing: 0.03em;
+    font-size: 9px;
+    letter-spacing: 0.02em;
   }
   .top-bar-report-btn {
-    padding: 4px 8px;
-  }
-  .top-bar-menu-btn .menu-text {
-    display: none;
+    padding: 3px 6px;
   }
   .top-bar-menu-btn {
-    padding: 4px 7px;
+    padding: 3px 6px;
   }
 }
 
@@ -3726,6 +3776,18 @@ body {
   font-size: 10px;
   color: #94a3b8;
   line-height: 1.35;
+}
+
+@media (max-width: 480px) {
+  .sensors-status-grid {
+    grid-template-columns: 1fr;
+  }
+  .live-timeline-container .timeline-bar {
+    flex-wrap: wrap;
+    justify-content: center;
+    row-gap: 4px;
+    padding: 4px 6px;
+  }
 }
 
 .gps-control-card {

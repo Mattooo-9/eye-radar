@@ -156,7 +156,10 @@ async function fetchSitrepCached(maxAgeMs = 2_000): Promise<string> {
       });
       if (!r.ok) throw new Error(`alerts.in.ua/llm HTTP ${r.status}`);
       const md = await r.text();
-      if (md.length < 150) throw new Error("alerts.in.ua/llm empty body");
+      const looksValidSitrep =
+        md.length >= 200 &&
+        (md.includes("## 4. THREAT ACTIVITY") || md.includes("CURRENT WARNING STATUS"));
+      if (!looksValidSitrep) throw new Error("alerts.in.ua/llm invalid or challenge HTML payload");
       sitrepCache.ts = Date.now();
       sitrepCache.md = md;
       return md;
@@ -592,22 +595,6 @@ export async function computeFailoverAlerts(now = Date.now(), renderSuspended = 
   return payload;
 }
 
-function inwardApproachHeading(lat: number, lon: number): number {
-  const nearestFront = getNearestFrontlinePoint(lat, lon);
-  let heading: number;
-  if (nearestFront.distKm < 145) {
-    heading = calculateBearing(nearestFront.lat, nearestFront.lon, lat, lon);
-  } else if (lat >= 49.25) {
-    heading = calculateBearing(51.65, 36.45, lat, lon);
-  } else {
-    heading = calculateBearing(45.65, 35.25, lat, lon);
-  }
-  if (lat > 49.0 && lon > 33.0 && nearestFront.distKm < 80 && heading >= 20 && heading <= 135) {
-    heading = (heading + 180) % 360;
-  }
-  return Math.round(heading) % 360;
-}
-
 async function fetchAdsbMilUkraine(now: number): Promise<{ tracks: any[]; okSources: string[] }> {
   const v2Endpoints = [
     { url: "https://api.adsb.lol/v2/mil", source: "adsb.lol" },
@@ -669,15 +656,21 @@ async function fetchAdsbMilUkraine(now: number): Promise<{ tracks: any[]; okSour
       const lat = a?.lat;
       const lon = a?.lon;
       if (typeof lat !== "number" || typeof lon !== "number" || !Number.isFinite(lat) || !Number.isFinite(lon)) continue;
-      if (typeof a.seen_pos === "number" && a.seen_pos > 25) continue;
-      if (typeof a.gs !== "number" || a.gs <= 20) continue;
+      const seenPos = typeof a.seen_pos === "number" && Number.isFinite(a.seen_pos) ? Math.max(0, a.seen_pos) : null;
+      const seenAny = typeof a.seen === "number" && Number.isFinite(a.seen) ? Math.max(0, a.seen) : null;
+      const posAgeSec = seenPos ?? seenAny;
+      if (posAgeSec === null || posAgeSec > 25) continue;
+      if (typeof a.gs !== "number" || !Number.isFinite(a.gs) || a.gs <= 20) continue;
       const callsign = typeof a.flight === "string" ? a.flight.trim() : "";
       const desc = typeof a.desc === "string" ? a.desc : "";
       const model = typeof a.t === "string" ? a.t : "";
       const gate = shouldIngestAdsbContact(lat, lon, callsign, desc, model);
       if (!gate.allowed) continue;
       const hex = String(a.hex || "").toLowerCase();
-      if (!hex || byHex.has(hex)) continue;
+      if (!hex) continue;
+      const contactTs = now - Math.round(posAgeSec * 1000);
+      const existing = byHex.get(hex);
+      if (existing && existing.timestamp >= contactTs) continue;
       const speedMs = Math.round(a.gs * 0.514444 * 10) / 10;
       const altM = typeof a.alt_baro === "number" ? Math.round(a.alt_baro * 0.3048) : undefined;
       const heading = typeof a.track === "number" && Number.isFinite(a.track) ? Math.round(a.track) % 360 : -1;
@@ -694,7 +687,7 @@ async function fetchAdsbMilUkraine(now: number): Promise<{ tracks: any[]; okSour
         measuredSpeed: speedMs,
         altitude: altM,
         measuredAltitude: altM,
-        timestamp: now - Math.round((typeof a.seen_pos === "number" ? a.seen_pos : 1) * 1000),
+        timestamp: contactTs,
         confidence: 0.94,
         uncertaintyRadius: 1200,
         threatLevel: gate.isMil ? "high" : "medium",
@@ -905,7 +898,8 @@ export async function computeFailoverTargets(now = Date.now(), renderSuspended =
     renderStatus: renderSuspended ? "suspended" : "unreachable",
     activeSourcesCount: activeSources.length,
     activeSources,
-    totalConfiguredSources: 40,
+    totalConfiguredSources: 1 + 3 + 4 + FAILOVER_RSS_FEEDS.length + 1,
+    alertSourcesConfigured: 6,
     consensusEngine: "inverse-variance+circular-mean+noisy-or",
     syncState: {
       mode: "failover_http",
@@ -972,18 +966,20 @@ export async function computeFailoverOsintFeed(limit = 25, now = Date.now()): Pr
   if (relaysRes.status === "fulfilled" && relaysRes.value.okSources.length > 0) {
     const relayFeedItems = relaysRes.value.candidates
       .filter((c) => !isProtectedDefenseInfrastructureText(c.quote || ""))
-      .map((c) => ({
-        id: `relay-feed-${c.id}`,
-        source: c.source,
-        timestamp: c.publishedAt,
-        publishedAt: c.publishedAt,
-        text: stripPublicSourceText(c.quote || `${c.modelUk}${c.placeLabel ? ` · ${c.placeLabel}` : ""}`).slice(0, 220),
-        lat: c.lat,
-        lon: c.lon,
-        ...(c.placeLabel ? { city: c.placeLabel } : {}),
-        type: c.trackType,
-        isUnofficial: true
-      }));
+      .map((c) => {
+        const redactCoords = isCitizenAirDefenseOrMilitaryReport("", c.quote || "");
+        return {
+          id: `relay-feed-${c.id}`,
+          source: c.source,
+          timestamp: c.publishedAt,
+          publishedAt: c.publishedAt,
+          text: stripPublicSourceText(c.quote || `${c.modelUk}${c.placeLabel ? ` · ${c.placeLabel}` : ""}`).slice(0, 220),
+          ...(redactCoords ? {} : { lat: c.lat, lon: c.lon }),
+          ...(c.placeLabel ? { city: c.placeLabel } : {}),
+          type: c.trackType,
+          isUnofficial: true
+        };
+      });
     channels.push({
       name: `Структуровані реле (${relaysRes.value.okSources.join(", ")})`,
       status: "online",
@@ -995,6 +991,7 @@ export async function computeFailoverOsintFeed(limit = 25, now = Date.now()): Pr
   if (rssRes.status === "fulfilled" && rssRes.value.okSources.length > 0) {
     const rssFeedItems = rssRes.value.items.map((r) => {
       const lower = r.title.toLowerCase();
+      const redactCoords = isCitizenAirDefenseOrMilitaryReport("", r.title);
       const rssType: TrackType = /ракет|баліст|іскандер|кинджал|калібр|х-101|х-59|х-22/.test(lower)
         ? "munition"
         : /каб|авіабомб/.test(lower)
@@ -1008,7 +1005,7 @@ export async function computeFailoverOsintFeed(limit = 25, now = Date.now()): Pr
         timestamp: r.publishedAt,
         publishedAt: r.publishedAt,
         text: r.title,
-        ...(typeof r.lat === "number" && typeof r.lon === "number" ? { lat: r.lat, lon: r.lon, city: r.city } : {}),
+        ...(!redactCoords && typeof r.lat === "number" && typeof r.lon === "number" ? { lat: r.lat, lon: r.lon, city: r.city } : {}),
         type: rssType,
         isUnofficial: false
       };
@@ -1037,6 +1034,7 @@ export async function computeFailoverImpacts(now = Date.now()): Promise<any> {
     const events = parsed.incidents
       .filter((inc) => now - inc.publishedAt <= IMPACT_TTL_MS)
       .filter((inc) => !isProtectedDefenseInfrastructureText(inc.rawText))
+      .filter((inc) => !isCitizenAirDefenseOrMilitaryReport("", inc.rawText))
       .filter((inc) => !/перехоп|збит|ппо|air\s*defense|intercept/i.test(inc.rawText))
       .map((inc) => ({
         id: inc.id,
@@ -1060,11 +1058,13 @@ export async function computeFailoverTrackDiagnostic(trackId: string, now = Date
   const data = await computeFailoverTargets(now, false);
   const track = Array.isArray(data?.tracks) ? data.tracks.find((t: any) => t?.id === trackId) : null;
   if (!track) return null;
+  const isSensor = track.dataCategory === "sensor_observation";
   return {
     id: track.id,
-    lifecycle: "CONFIRMED",
+    lifecycle: isSensor ? "CONFIRMED" : "UNVERIFIED_OSINT_CONSENSUS",
     isSynthetic: false,
     failoverActive: true,
+    renderStatus: lastRenderSuspended ? "suspended" : "unreachable",
     confidence: track.confidence,
     uncertaintyRadius: track.uncertaintyRadius,
     measuredSpeed: typeof track.measuredSpeed === "number" ? track.measuredSpeed : undefined,

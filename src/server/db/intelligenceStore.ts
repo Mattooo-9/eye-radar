@@ -71,12 +71,12 @@ export class IntelligenceStore {
             item.channel,
             item.text.slice(0, 1000),
             item.publishedAt,
-            item.targetType ?? null,
-            item.oblast ?? null,
-            item.cityName ?? null,
+            item.targetType ? String(item.targetType).slice(0, 32) : null,
+            item.oblast ? String(item.oblast).slice(0, 64) : null,
+            item.cityName ? String(item.cityName).slice(0, 128) : null,
             item.lat ?? null,
             item.lon ?? null,
-            item.model ?? null,
+            item.model ? String(item.model).slice(0, 128) : null,
             now
           );
           return `($${b + 1}, $${b + 2}, $${b + 3}, $${b + 4}, $${b + 5}, $${b + 6}, $${b + 7}, $${b + 8}, $${b + 9}, $${b + 10}, $${b + 11})`;

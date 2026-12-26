@@ -1,7 +1,6 @@
 import {
   decodeBinaryTracks,
-  decodeBinaryImpacts,
-  BINARY_MAGIC
+  decodeBinaryImpacts
 } from "../../common/binaryCodec.js";
 import type { CompactTrackPacket } from "../../server/domain/types.js";
 
@@ -12,70 +11,81 @@ interface WorkerScope {
 const ctx: WorkerScope = self as unknown as WorkerScope;
 
 const tracksMap = new Map<string, CompactTrackPacket>();
+const trackSeenAt = new Map<string, number>();
 let lastSequence = 0;
 
+function pruneStaleWorkerTracks(now: number): void {
+  for (const [id, lastSeen] of trackSeenAt.entries()) {
+    const ttl = id.startsWith("citizen-") ? 5 * 60_000 : 75_000;
+    if (now - lastSeen > ttl) {
+      tracksMap.delete(id);
+      trackSeenAt.delete(id);
+    }
+  }
+}
+
 ctx.onmessage = (event: MessageEvent) => {
-  const { type, buffer, payload } = event.data;
+  if (!event?.data || typeof event.data !== "object") return;
+  const { type, buffer } = event.data as { type?: string; buffer?: unknown };
 
   if (type === "RESET") {
     tracksMap.clear();
+    trackSeenAt.clear();
     lastSequence = 0;
     return;
   }
 
   if (type === "PROCESS_BINARY" && buffer instanceof ArrayBuffer) {
     try {
+      const now = Date.now();
       const decoded = decodeBinaryTracks(buffer, tracksMap);
 
-      // Check sequence gap (resync on ANY dropped packet >= 1 or server restart seq rewind)
-      const isOutOfSequence =
-        decoded.kind !== 0x00 &&
-        lastSequence > 0 &&
-        (decoded.seq > lastSequence + 1 || decoded.seq < lastSequence);
-      if (isOutOfSequence) {
-        ctx.postMessage({
-          type: "RESYNC_NEEDED",
-          expectedSeq: decoded.seq < lastSequence ? 0 : lastSequence + 1,
-          receivedSeq: decoded.seq
-        });
-        return;
-      }
-      if (decoded.kind === 0x00 || decoded.seq >= lastSequence) {
-        lastSequence = decoded.seq;
-      }
-
-      // Update internal track map with delta/snapshot
-      if (decoded.kind === 0x00) {
-        // Snapshot: replace map
-        tracksMap.clear();
-        for (const t of decoded.tracks) {
-          tracksMap.set(t[0], t);
-        }
-      } else {
-        // Delta: merge changes; if an unseen partial delta arrives before snapshot (lat=0,lon=0 or unknown), request resync
-        let needsSnapshot = false;
-        for (const t of decoded.tracks) {
-          if (!tracksMap.has(t[0]) && ((t[2] === 0 && t[3] === 0) || (t[1] === "unknown" && !t[11]))) {
-            needsSnapshot = true;
-            continue;
-          }
-          tracksMap.set(t[0], t);
-        }
-        for (const rid of decoded.removedIds) {
-          tracksMap.delete(rid);
-        }
-        if (needsSnapshot) {
-          ctx.postMessage({ type: "RESYNC_NEEDED", expectedSeq: 0, receivedSeq: decoded.seq });
+      // Check sequence gap AND reject duplicate deltas (resync on ANY dropped packet >= 1 or rewind)
+      if (decoded.kind !== 0x00 && lastSequence > 0) {
+        if (decoded.seq === lastSequence) return;
+        if (decoded.seq > lastSequence + 1 || decoded.seq < lastSequence) {
+          ctx.postMessage({
+            type: "RESYNC_NEEDED",
+            expectedSeq: decoded.seq < lastSequence ? 0 : lastSequence + 1,
+            receivedSeq: decoded.seq
+          });
           return;
         }
       }
 
-      // Convert active tracks map to flat array
-      const allTracks = Array.from(tracksMap.values());
+      if (decoded.kind === 0x00) {
+        // Snapshot: replace map cleanly
+        tracksMap.clear();
+        trackSeenAt.clear();
+        for (const t of decoded.tracks) {
+          tracksMap.set(t[0], t);
+          trackSeenAt.set(t[0], now);
+        }
+        lastSequence = decoded.seq;
+      } else {
+        // Validate BEFORE mutating so an incomplete delta never silently diverges worker state
+        for (const t of decoded.tracks) {
+          if (!tracksMap.has(t[0]) && ((t[2] === 0 && t[3] === 0) || (t[1] === "unknown" && !t[11]))) {
+            ctx.postMessage({ type: "RESYNC_NEEDED", expectedSeq: 0, receivedSeq: decoded.seq });
+            return;
+          }
+        }
+        for (const t of decoded.tracks) {
+          tracksMap.set(t[0], t);
+          trackSeenAt.set(t[0], now);
+        }
+        for (const rid of decoded.removedIds) {
+          tracksMap.delete(rid);
+          trackSeenAt.delete(rid);
+        }
+        lastSequence = decoded.seq;
+      }
+
+      pruneStaleWorkerTracks(now);
 
       ctx.postMessage({
         type: "TRACKS_UPDATED",
-        tracks: allTracks,
+        tracks: Array.from(tracksMap.values()),
         seq: decoded.seq,
         timestamp: decoded.timestamp,
         removedIds: decoded.removedIds

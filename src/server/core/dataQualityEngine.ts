@@ -1076,7 +1076,7 @@ export function fuseConsensusThreats(
     } else if (hSamples.length >= 2) {
       if (!conflictDetected) {
         fusedHeading = Math.round((((Math.atan2(sinSum, cosSum) * 180) / Math.PI) + 360) % 360) % 360;
-        hasExplicitHeading = hSamples.some((s) => s.explicit);
+        hasExplicitHeading = hSamples.every((s) => s.explicit);
       } else {
         // Select winning directional mode within ±55° angular support; break ties by freshest explicit weight
         const angularDiff = (a: number, b: number) => {

@@ -90,7 +90,7 @@ function extractSanitizedDispatchQuote(track: TrackState): string | null {
     .replace(/\s+/g, " ")
     .trim();
   if (!cleaned || cleaned.length < 6) return null;
-  if (isProtectedDefenseInfrastructureText(cleaned)) return null;
+  if (isProtectedDefenseInfrastructureText(cleaned) || isCitizenAirDefenseOrMilitaryReport("", cleaned)) return null;
   if (cleaned.length > 180) {
     cleaned = `${cleaned.slice(0, 177).trimEnd()}…`;
   }
@@ -145,8 +145,6 @@ export function formatBotRegionalAlertNotification(params: {
     const knownHeading =
       Number.isFinite(track.measuredHeading) && (track.measuredHeading ?? -1) >= 0
         ? track.measuredHeading!
-        : Number.isFinite(track.heading) && track.heading >= 0
-        ? track.heading
         : null;
     const modelName = escapeTelegramMd(
       track.model || (track.type === "munition" ? "Ракета" : track.type === "aircraft" ? "Авіація" : "БПЛА")
@@ -219,8 +217,6 @@ export function formatBotTrackNotification(params: {
   const knownCourse =
     Number.isFinite(track.measuredHeading) && (track.measuredHeading ?? -1) >= 0
       ? track.measuredHeading!
-      : Number.isFinite(track.heading) && track.heading >= 0
-      ? track.heading
       : null;
   const measuredSpeedKmh =
     !isOsint && typeof track.measuredSpeed === "number" && track.measuredSpeed > 0
@@ -1402,7 +1398,7 @@ export class EyeRadarBotManager {
       }
       if (env.adminId) {
         try {
-          await sendBotMessage(Number(env.adminId), "🟢 Eye Radar cloud worker онлайн (webhook active).", {
+          await sendBotMessage(Number(env.adminId), "🟢 Eye Radar cloud worker онлайн.", {
             ttlMs: EPHEMERAL_TTL_MS,
             category: "ephemeral",
             dedupKey: "sys:worker_online"

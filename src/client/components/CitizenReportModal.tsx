@@ -19,7 +19,7 @@ type DirectionType = "N" | "NE" | "E" | "SE" | "S" | "SW" | "W" | "NW";
 export const CitizenReportModal = ({
   isOpen,
   location,
-  trustScore = 95,
+  trustScore,
   onClose
 }: CitizenReportModalProps) => {
   const [category, setCategory] = useState<ReportCategory>("uav_sound");
@@ -36,12 +36,16 @@ export const CitizenReportModal = ({
   };
 
   const handleSubmit = async () => {
+    if (!location) {
+      setErrorMsg("Спочатку вкажіть свою локацію (щоб не передавати хибні координати).");
+      return;
+    }
     triggerHaptic("heavy");
     setSubmitting(true);
     setErrorMsg(null);
 
-    const lat = location?.lat ?? 50.4501;
-    const lon = location?.lon ?? 30.5234;
+    const lat = location.lat;
+    const lon = location.lon;
 
     try {
       const res = await fetch("/api/report", {
@@ -84,7 +88,7 @@ export const CitizenReportModal = ({
             <div>
               <h2 className="report-title">РАПОРТ СИТУАЦІЙНОЇ ОБІЗНАНОСТІ</h2>
               <span className="report-subtitle">
-                Акустична та візуальна мережа виявлення загроз
+                Добровільне повідомлення очевидця про повітряну ціль
               </span>
             </div>
           </div>
@@ -92,6 +96,7 @@ export const CitizenReportModal = ({
             type="button"
             className="report-close-btn"
             onClick={onClose}
+            aria-label="Закрити вікно рапорту"
             title="Закрити"
           >
             ✕
@@ -104,7 +109,7 @@ export const CitizenReportModal = ({
             <div className="success-icon-pulsar">✓</div>
             <h3 className="success-title">РАПОРТ ПРИЙНЯТО!</h3>
             <p className="success-desc">
-              Дані миттєво передано в ситуаційну сітку та зіставлено з радарними сенсорами.
+              Повідомлення додано як неперевірене спостереження очевидця (після фільтру безпеки).
             </p>
           </div>
         ) : (
@@ -181,13 +186,13 @@ export const CitizenReportModal = ({
               <div className="direction-pills-grid">
                 {(
                   [
-                    ["N", "⬆️ Північ (N)"],
+                    ["N", "⬆️ Північ"],
                     ["NE", "↗️ Пн-Сх"],
-                    ["E", "➡️ Схід (E)"],
+                    ["E", "➡️ Схід"],
                     ["SE", "↘️ Пд-Сх"],
-                    ["S", "⬇️ Південь (S)"],
+                    ["S", "⬇️ Південь"],
                     ["SW", "↙️ Пд-Зх"],
-                    ["W", "⬅️ Захід (W)"],
+                    ["W", "⬅️ Захід"],
                     ["NW", "↖️ Пн-Зх"]
                   ] as const
                 ).map(([dirKey, label]) => (
@@ -213,10 +218,12 @@ export const CitizenReportModal = ({
                 <strong>
                   {location
                     ? `${location.lat.toFixed(4)}°N, ${location.lon.toFixed(4)}°E`
-                    : "Автоматичні координати спостерігача"}
+                    : "Локацію ще не вибрано"}
                 </strong>
                 <span className="loc-trust">
-                  Захищений супутниковий GPS • Довіра {trustScore}%
+                  {location && typeof trustScore === "number"
+                    ? `Вибрана точка спостерігача • Довіра ${trustScore}%`
+                    : "Оберіть локацію в налаштуваннях перед відправкою"}
                 </span>
               </div>
             </div>
@@ -244,7 +251,7 @@ export const CitizenReportModal = ({
                 disabled={submitting}
                 onClick={handleSubmit}
               >
-                {submitting ? "⏳ Передача в ситуаційну сітку..." : "📢 ПЕРЕДАТИ РАПОРТ ДО РАДАРУ"}
+                {submitting ? "⏳ Надсилання..." : "📢 НАДІСЛАТИ ПОВІДОМЛЕННЯ"}
               </button>
             </div>
           </div>

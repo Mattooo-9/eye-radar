@@ -92,7 +92,8 @@ const MIME_TYPES: Record<string, string> = {
   ".pmtiles": "application/octet-stream",
   ".svg": "image/svg+xml",
   ".png": "image/png",
-  ".jpg": "image/jpeg"
+  ".jpg": "image/jpeg",
+  ".webp": "image/webp"
 };
 
 const trackManager = new TrackManager(sourceRegistry);
@@ -479,7 +480,9 @@ const isAuthorizedCron = (req: IncomingMessage): boolean => {
   const configured = [process.env.CRON_SECRET, process.env.ADMIN_API_KEY]
     .map((s) => (s || "").trim())
     .filter(Boolean);
-  if (configured.length === 0) return true; // Keep working until CRON_SECRET/ADMIN_API_KEY is configured
+  if (configured.length === 0) {
+    return process.env.NODE_ENV !== "production";
+  }
   const headerKey = extractHeaderToken(req);
   return headerKey.length > 0 && configured.some((secret) => timingSafeEqualStr(headerKey, secret));
 };
@@ -1592,7 +1595,7 @@ const server = createServer(async (req, res) => {
       ok: true,
       enabled: Boolean(env.botToken && env.botToken !== "YOUR_TELEGRAM_BOT_TOKEN"),
       currency: "XTR",
-      presets: STARS_PRESET_AMOUNTS,
+      presets: [],
       botUsername: "AppEye_bot",
       directToBotOwner: true,
       totalTransactions: summary.totalTransactions,

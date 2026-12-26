@@ -6,7 +6,7 @@
 // Every item passes strict freshness (<= 25 min), controlled-Ukraine bounds, OPSEC defense filtering,
 // text sanitization (strips t.me/ & @handles), and explicit-vs-presumptive truthfulness tagging.
 
-import { isProtectedDefenseInfrastructureText } from "../domain/opsecGuard.js";
+import { isCitizenAirDefenseOrMilitaryReport, isProtectedDefenseInfrastructureText } from "../domain/opsecGuard.js";
 import type { TrackType } from "../domain/types.js";
 import type { ConsensusCandidate } from "../core/dataQualityEngine.js";
 import { isControlledUkraineLocation, isInsideUkraineGeo } from "./ukraineGeo.js";
@@ -87,21 +87,31 @@ function mapRelayType(rawType?: string | null, rawSub?: string | null, text = ""
   return { trackType: "unknown", modelUk: "Невідома повітряна ціль", explicit: false };
 }
 
+const inFlightRelays = new Map<string, Promise<{ items: ConsensusCandidate[]; ok: boolean }>>();
+
 async function fetchWithCache(key: string, fetcher: () => Promise<ConsensusCandidate[]>, now: number): Promise<{ items: ConsensusCandidate[]; ok: boolean }> {
   const hit = cache[key];
   if (hit && now - hit.ts < CACHE_TTL_MS) {
-    return { items: hit.items, ok: hit.ok };
+    return { items: hit.items.filter((i) => now - i.publishedAt <= MAX_RELAY_AGE_MS), ok: hit.ok };
   }
-  try {
-    const items = await fetcher();
-    cache[key] = { ts: now, items, ok: true };
-    return { items, ok: true };
-  } catch {
-    if (hit && now - hit.ts < 90_000) {
-      return { items: hit.items, ok: false };
+  const existingFlight = inFlightRelays.get(key);
+  if (existingFlight) return existingFlight;
+  const p = (async () => {
+    try {
+      const items = await fetcher();
+      cache[key] = { ts: Date.now(), items, ok: true };
+      return { items, ok: true };
+    } catch {
+      if (hit && Date.now() - hit.ts < 90_000) {
+        return { items: hit.items.filter((i) => Date.now() - i.publishedAt <= MAX_RELAY_AGE_MS), ok: false };
+      }
+      return { items: [], ok: false };
+    } finally {
+      inFlightRelays.delete(key);
     }
-    return { items: [], ok: false };
-  }
+  })();
+  inFlightRelays.set(key, p);
+  return p;
 }
 
 export async function fetchNeptunRelays(now = Date.now()): Promise<{ items: ConsensusCandidate[]; ok: boolean }> {
@@ -141,7 +151,7 @@ export async function fetchNeptunRelays(now = Date.now()): Promise<{ items: Cons
       const ts = t.updatedAt ? Date.parse(t.updatedAt) : NaN;
       if (!Number.isFinite(ts) || now - ts > MAX_RELAY_AGE_MS || ts > now + 120_000) continue;
       const rawText = sanitizeSnippet(`${t.title ?? ""} ${t.explanationShort ?? ""}`);
-      if (isProtectedDefenseInfrastructureText(rawText)) continue;
+      if (isProtectedDefenseInfrastructureText(rawText) || isCitizenAirDefenseOrMilitaryReport("", rawText)) continue;
       const mapped = mapRelayType(t.type, "", t.title ?? "");
       const hasHeading = typeof t.heading === "number" && Number.isFinite(t.heading) && t.heading >= 0 && t.heading <= 360;
       const uncM =
@@ -204,14 +214,14 @@ export async function fetchMapaUaRelays(now = Date.now()): Promise<{ items: Cons
         : NaN;
       if (!Number.isFinite(lastSeenMs) || now - lastSeenMs > MAX_RELAY_AGE_MS || lastSeenMs > now + 120_000) continue;
       const cleanTitle = sanitizeSnippet(o.title);
-      if (isProtectedDefenseInfrastructureText(cleanTitle)) continue;
+      if (isProtectedDefenseInfrastructureText(cleanTitle) || isCitizenAirDefenseOrMilitaryReport("", cleanTitle)) continue;
       const mapped = mapRelayType(o.kind, o.subkind, cleanTitle);
       const hasHeading = typeof o.heading === "number" && Number.isFinite(o.heading) && o.heading >= 0 && o.heading <= 360;
       const trail: Array<[number, number, number]> = [];
       if (Array.isArray(o.trail)) {
         for (const pt of o.trail.slice(-8)) {
-          if (Array.isArray(pt) && pt.length >= 2 && typeof pt[0] === "number" && typeof pt[1] === "number" && isInsideUkraineGeo(pt[0], pt[1])) {
-            const ptTs = typeof pt[2] === "number" ? (pt[2] > 1e12 ? pt[2] : pt[2] * 1000) : lastSeenMs;
+          if (Array.isArray(pt) && pt.length >= 2 && typeof pt[0] === "number" && typeof pt[1] === "number" && Number.isFinite(pt[0]) && Number.isFinite(pt[1]) && isInsideUkraineGeo(pt[0], pt[1])) {
+            const ptTs = typeof pt[2] === "number" && Number.isFinite(pt[2]) ? (pt[2] > 1e12 ? pt[2] : pt[2] * 1000) : lastSeenMs;
             trail.push([pt[0], pt[1], ptTs]);
           }
         }
@@ -277,7 +287,7 @@ export async function fetchUaAlertRelays(now = Date.now()): Promise<{ items: Con
       const ts = tsStr ? Date.parse(tsStr) : NaN;
       if (!Number.isFinite(ts) || now - ts > MAX_RELAY_AGE_MS || ts > now + 120_000) continue;
       const cleanText = sanitizeSnippet(t.source?.text);
-      if (isProtectedDefenseInfrastructureText(cleanText)) continue;
+      if (isProtectedDefenseInfrastructureText(cleanText) || isCitizenAirDefenseOrMilitaryReport("", cleanText)) continue;
 
       // Never upgrade generic drone to Shahed-136/238 unless upstream marks type_explicit === true
       const mapped = t.type_explicit
@@ -295,8 +305,8 @@ export async function fetchUaAlertRelays(now = Date.now()): Promise<{ items: Con
       const trail: Array<[number, number, number]> = [];
       if (Array.isArray(t.history_path)) {
         for (const pt of t.history_path.slice(-8)) {
-          if (Array.isArray(pt) && pt.length >= 2 && typeof pt[0] === "number" && typeof pt[1] === "number" && isInsideUkraineGeo(pt[0], pt[1])) {
-            const ptTs = typeof pt[2] === "number" ? (pt[2] > 1e12 ? pt[2] : pt[2] * 1000) : ts;
+          if (Array.isArray(pt) && pt.length >= 2 && typeof pt[0] === "number" && typeof pt[1] === "number" && Number.isFinite(pt[0]) && Number.isFinite(pt[1]) && isInsideUkraineGeo(pt[0], pt[1])) {
+            const ptTs = typeof pt[2] === "number" && Number.isFinite(pt[2]) ? (pt[2] > 1e12 ? pt[2] : pt[2] * 1000) : ts;
             trail.push([pt[0], pt[1], ptTs]);
           }
         }

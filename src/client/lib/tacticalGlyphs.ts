@@ -57,7 +57,14 @@ const PHOTO_SPRITE_VARIANTS = new Set<GlyphVariant>([
   "uav_geran4",
   "uav_recon",
   "uav_decoy",
-  "missile_aeroballistic"
+  "fpv_quad",
+  "missile_aeroballistic",
+  "missile_ballistic",
+  "missile_cruise",
+  "kab_bomb",
+  "aircraft_fighter",
+  "aircraft_awacs",
+  "helicopter"
 ]);
 const PHOTO_SPRITE_CACHE = new Map<GlyphVariant, HTMLImageElement | "failed">();
 let photoPreloadStarted = false;
@@ -1582,18 +1589,47 @@ export function renderTacticalGlyph(
         "rgba(254, 249, 195, 0.92)",
         !isLowTier
       );
-    } else if (variant === "missile_aeroballistic") {
+    } else if (variant === "missile_aeroballistic" || variant === "missile_ballistic") {
       const flare = 1 + 0.15 * Math.sin(timeMs / 68);
       drawMachPlume(
         ctx,
         s * 1.02,
         s * 0.085,
         s * 0.42 * flare,
-        "rgba(244, 63, 94, 0.32)",
-        "rgba(251, 113, 133, 0.70)",
+        variant === "missile_aeroballistic" ? "rgba(244, 63, 94, 0.32)" : "rgba(249, 115, 22, 0.34)",
+        variant === "missile_aeroballistic" ? "rgba(251, 113, 133, 0.70)" : "rgba(251, 191, 36, 0.76)",
         "rgba(254, 249, 195, 0.92)",
         !isLowTier
       );
+    } else if (variant === "missile_cruise") {
+      const cFlicker = 1 + 0.12 * Math.sin(timeMs / 95);
+      drawMachPlume(
+        ctx,
+        s * 0.98,
+        s * 0.058,
+        s * 0.28 * cFlicker,
+        "rgba(234, 88, 12, 0.28)",
+        "rgba(251, 146, 60, 0.68)",
+        "rgba(255, 247, 237, 0.90)",
+        false
+      );
+    } else if (variant === "aircraft_fighter" && !isLowTier && speedKmh >= 650) {
+      const abFlicker = 1 + 0.14 * Math.sin(timeMs / 72);
+      for (const nx of [-s * 0.075, s * 0.075]) {
+        ctx.save();
+        ctx.translate(nx, 0);
+        drawMachPlume(
+          ctx,
+          s * 0.94,
+          s * 0.036,
+          s * 0.26 * abFlicker,
+          "rgba(59, 130, 246, 0.30)",
+          "rgba(125, 211, 252, 0.68)",
+          "rgba(240, 249, 255, 0.92)",
+          false
+        );
+        ctx.restore();
+      }
     }
 
     // Crisp supersampled photo blit strictly centered on (0, 0) -> glued to exact (lat, lon) coordinate

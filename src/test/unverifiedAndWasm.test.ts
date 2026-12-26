@@ -226,6 +226,7 @@ describe("Compiled rustc wasm32 geo/IMM engine & unverified OSINT signals", () =
       lat: 50.25,
       lon: 31.15,
       heading: 295,
+      measuredHeading: 295,
       speed: 0,
       timestamp: now - 45_000,
       confidence: 0.84,
@@ -273,6 +274,14 @@ describe("Compiled rustc wasm32 geo/IMM engine & unverified OSINT signals", () =
     expect(osintMsg).not.toContain("t.me/");
     expect(osintMsg).not.toContain("@channel_opsec");
     expect(osintMsg.split("\n").length).toBeLessThanOrEqual(6);
+
+    const unverifiedHeadingMsg = formatBotTrackNotification({
+      track: { ...osintTrack, id: "osint-unverified-heading", measuredHeading: undefined },
+      evalResult: osintEval,
+      pref,
+      now
+    });
+    expect(unverifiedHeadingMsg).not.toMatch(/курс\s+.*\d+°/i);
 
     const sensorTrack: TrackState = {
       id: "adsb-1",

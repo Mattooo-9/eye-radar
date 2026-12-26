@@ -81,7 +81,7 @@ export default async function handler(req: any, res: any) {
   if (route === "config") {
     const render = await tryRenderJson("/api/config", 1_800);
     if (render.ok && typeof render.data?.wsUrl === "string") {
-      return sendJson(res, 200, render.data, "public, s-maxage=120, stale-while-revalidate=300");
+      return sendJson(res, 200, render.data, "public, s-maxage=30, stale-while-revalidate=60");
     }
     return sendJson(
       res,
@@ -92,7 +92,7 @@ export default async function handler(req: any, res: any) {
         renderStatus: !render.ok && render.suspended ? "suspended" : "unreachable",
         mapStyleUrl: "https://tiles.openfreemap.org/styles/dark"
       },
-      "public, s-maxage=60, stale-while-revalidate=180"
+      "public, s-maxage=10, stale-while-revalidate=20"
     );
   }
 
@@ -113,20 +113,45 @@ export default async function handler(req: any, res: any) {
         res,
         200,
         { ok: false, failoverActive: true, source: "builtin_fallback", features: [] },
-        "public, s-maxage=120, stale-while-revalidate=300"
+        "public, s-maxage=15, stale-while-revalidate=30"
       );
     }
   }
 
   if (route === "location") {
     const method = String(req?.method || "GET").toUpperCase();
+    const initData = typeof req?.headers?.["x-telegram-init-data"] === "string" ? req.headers["x-telegram-init-data"] : "";
+    const forwardHeaders: Record<string, string> = { Accept: "application/json" };
+    if (initData) forwardHeaders["x-telegram-init-data"] = initData;
     if (method === "GET") {
-      const userId = typeof req?.query?.userId === "string" ? encodeURIComponent(req.query.userId) : "";
-      const render = await tryRenderJson(`/api/location${userId ? `?userId=${userId}` : ""}`, 1_800);
-      if (render.ok && render.data) {
-        return sendJson(res, 200, render.data, "no-store");
-      }
+      const params = new URLSearchParams();
+      if (typeof req?.query?.userId === "string" && req.query.userId.trim()) params.set("userId", req.query.userId.trim());
+      if (typeof req?.query?.chatId === "string" && req.query.chatId.trim()) params.set("chatId", req.query.chatId.trim());
+      const qs = params.toString();
+      try {
+        const r = await fetch(`https://eye-radar.onrender.com/api/location${qs ? `?${qs}` : ""}`, {
+          headers: forwardHeaders,
+          signal: AbortSignal.timeout(2_000)
+        });
+        if (r.ok && (r.headers.get("content-type") || "").includes("application/json")) {
+          return sendJson(res, r.status, await r.json(), "no-store");
+        }
+      } catch {}
       return sendJson(res, 200, { ok: false, failoverActive: true, message: "No saved location in failover mode" }, "no-store");
+    }
+    if (method === "POST") {
+      try {
+        const bodyStr = typeof req.body === "string" ? req.body : JSON.stringify(req.body ?? {});
+        const r = await fetch("https://eye-radar.onrender.com/api/location", {
+          method: "POST",
+          headers: { ...forwardHeaders, "Content-Type": "application/json" },
+          body: bodyStr,
+          signal: AbortSignal.timeout(2_500)
+        });
+        if ((r.headers.get("content-type") || "").includes("application/json") && r.status < 500) {
+          return sendJson(res, r.status, await r.json(), "no-store");
+        }
+      } catch {}
     }
     return sendJson(res, 200, { ok: false, failoverActive: true, message: "Saved locally on device while backend is suspended" }, "no-store");
   }

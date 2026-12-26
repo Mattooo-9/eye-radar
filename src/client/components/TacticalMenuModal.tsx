@@ -397,7 +397,7 @@ export const TacticalMenuModal: React.FC<TacticalMenuModalProps> = ({
                   onClick={() => onToggleFilter("helicopter")}
                 >
                   <span className="filter-sym"><TacticalIcon iconKey="helicopter" size={18} /></span>
-                  <span className="filter-name">Вертольоти</span>
+                  <span className="filter-name">Гелікоптери</span>
                   <span className="filter-count">{heloCount}</span>
                 </button>
               </div>
@@ -451,7 +451,7 @@ export const TacticalMenuModal: React.FC<TacticalMenuModalProps> = ({
                     <span className="legend-source-badge badge-sensor">Сенсор (ADS-B / VIIRS)</span>
                     <span className="legend-source-badge badge-official">Офіційне зведення (ПС ЗСУ / ДСНС)</span>
                     <span className="legend-source-badge badge-witness">Повідомлення очевидця</span>
-                    <span className="legend-source-badge badge-training">Навчальні (вимкнено у production)</span>
+                    <span className="legend-source-badge badge-training">Навчальні (вимкнено в робочому режимі)</span>
                   </div>
                 </div>
               </details>
@@ -461,7 +461,7 @@ export const TacticalMenuModal: React.FC<TacticalMenuModalProps> = ({
           {/* TAB 2: VISION */}
           {activeTab === "vision" && (
             <div className="tactical-tab-pane">
-              <div className="tactical-section-title">РЕЖИМИ КАРТОГРАФІЧНОЇ ПІДЛОЖКИ</div>
+              <div className="tactical-section-title">РЕЖИМИ КАРТОГРАФІЧНОЇ ПІДГРУНТУ</div>
 
               <div className="vision-cards-grid">
                 <div
@@ -572,10 +572,13 @@ export const TacticalMenuModal: React.FC<TacticalMenuModalProps> = ({
               <div className="tactical-toggle-row">
                 <div>
                   <div className="toggle-label-main">📡 Сектори орієнтовного виявлення</div>
-                  <div className="toggle-label-sub">Зони спостережень сенсорної мережі з радіусом просторової похибки</div>
+                  <div className="toggle-label-sub">Зони орієнтовної локалізації повідомлень з радіусом похибки</div>
                 </div>
                 <button
                   type="button"
+                  role="switch"
+                  aria-checked={showUncertainty}
+                  aria-label="Сектори орієнтовного виявлення"
                   className={`toggle-switch ${showUncertainty ? "on" : "off"}`}
                   onClick={onToggleUncertainty}
                 >
@@ -590,6 +593,9 @@ export const TacticalMenuModal: React.FC<TacticalMenuModalProps> = ({
                 </div>
                 <button
                   type="button"
+                  role="switch"
+                  aria-checked={showFirms}
+                  aria-label="Теплові аномалії NASA FIRMS"
                   className={`toggle-switch ${showFirms ? "on" : "off"}`}
                   onClick={onToggleFirms}
                 >
@@ -604,6 +610,9 @@ export const TacticalMenuModal: React.FC<TacticalMenuModalProps> = ({
                 </div>
                 <button
                   type="button"
+                  role="switch"
+                  aria-checked={showWeather}
+                  aria-label="Метеорадар опадів"
                   className={`toggle-switch ${showWeather ? "on" : "off"}`}
                   onClick={onToggleWeather}
                 >
@@ -618,6 +627,9 @@ export const TacticalMenuModal: React.FC<TacticalMenuModalProps> = ({
                 </div>
                 <button
                   type="button"
+                  role="switch"
+                  aria-checked={showFrontline}
+                  aria-label="Лінія бойового зіткнення"
                   className={`toggle-switch ${showFrontline ? "on" : "off"}`}
                   onClick={onToggleFrontline}
                 >
@@ -1001,9 +1013,9 @@ export const TacticalMenuModal: React.FC<TacticalMenuModalProps> = ({
                                 </span>
                                 <span className={`sensor-status ${cls}`} style={{ marginTop: 0 }}>
                                   {isLive
-                                    ? `${pf.recordsCount} зап. · HTTP ${pf.httpStatus ?? 200}`
+                                    ? `${pf.recordsCount} зап.${pf.httpStatus !== null ? ` · код ${pf.httpStatus}` : ""}`
                                     : pf.status === "empty"
-                                    ? `0 зап. · HTTP ${pf.httpStatus ?? 200}`
+                                    ? `0 зап.${pf.httpStatus !== null ? ` · код ${pf.httpStatus}` : ""}`
                                     : pf.status === "error"
                                     ? `ПОМИЛКА`
                                     : "Очікування"}

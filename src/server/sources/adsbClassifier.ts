@@ -70,8 +70,7 @@ const UKRAINIAN_DEFENSE_CALLSIGN_PREFIXES = [
 
 function isFriendlyUkrainianDefenseFlight(callsign?: string, desc?: string, model?: string): boolean {
   const upperCall = (callsign ?? "").trim().toUpperCase();
-  if (!upperCall) return false;
-  if (UKRAINIAN_DEFENSE_CALLSIGN_PREFIXES.some((p) => upperCall.startsWith(p))) {
+  if (upperCall && UKRAINIAN_DEFENSE_CALLSIGN_PREFIXES.some((p) => upperCall.startsWith(p))) {
     return true;
   }
   const text = `${upperCall} ${desc ?? ""} ${model ?? ""}`.toUpperCase();

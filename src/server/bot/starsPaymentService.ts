@@ -305,6 +305,9 @@ export async function handleSuccessfulPayment(
       log.warn({ error: err instanceof Error ? err.message : String(err) }, "Failed to persist Telegram Stars donation — requesting retry");
       return { ok: false, credited: false, duplicate: false, error: "Тимчасова помилка запису платежу. Telegram повторить доставку." };
     }
+  } else if (process.env.NODE_ENV === "production") {
+    log.error("DATABASE_URL unavailable during Stars payment in production — refusing silent credit");
+    return { ok: false, credited: false, duplicate: false, error: "Тимчасова недоступність БД. Telegram повторить доставку платежу." };
   }
 
   processedChargeIds.add(chargeId);

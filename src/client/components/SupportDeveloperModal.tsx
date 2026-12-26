@@ -54,7 +54,8 @@ export const SupportDeveloperModal: React.FC<SupportDeveloperModalProps> = ({
 
   if (!isOpen) return null;
 
-  const parsedCustom = customInput.trim() ? Number.parseInt(customInput.trim(), 10) : NaN;
+  const rawCustom = customInput.trim();
+  const parsedCustom = /^\d+$/.test(rawCustom) ? Number.parseInt(rawCustom, 10) : NaN;
   const effectiveAmount = parsedCustom;
   const isAmountValid =
     Number.isFinite(effectiveAmount) && effectiveAmount >= 1 && effectiveAmount <= 2500;

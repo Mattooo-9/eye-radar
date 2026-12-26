@@ -44,6 +44,8 @@ ALTER TABLE bot_message_deletion_queue ADD COLUMN IF NOT EXISTS dedup_key VARCHA
 ALTER TABLE bot_message_deletion_queue ADD COLUMN IF NOT EXISTS hold_until_clear BOOLEAN DEFAULT false;
 ALTER TABLE bot_message_deletion_queue ADD COLUMN IF NOT EXISTS locked_until BIGINT;
 CREATE INDEX IF NOT EXISTS idx_bmdq_delete_at ON bot_message_deletion_queue (delete_at) WHERE status = 'pending';
+CREATE INDEX IF NOT EXISTS idx_bmdq_status ON bot_message_deletion_queue (status, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_bmdq_created_at ON bot_message_deletion_queue (created_at);
 CREATE INDEX IF NOT EXISTS idx_bmdq_chat_dedup ON bot_message_deletion_queue (chat_id, dedup_key) WHERE status = 'pending';
 CREATE INDEX IF NOT EXISTS idx_bmdq_hold_active ON bot_message_deletion_queue (chat_id, hold_until_clear) WHERE status = 'pending' AND hold_until_clear = true;
 
@@ -82,6 +84,7 @@ CREATE TABLE IF NOT EXISTS worker_watchdog (
   memory_mb INT NOT NULL,
   updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
 );
+CREATE INDEX IF NOT EXISTS idx_worker_watchdog_hb ON worker_watchdog (last_heartbeat_at DESC);
 
 -- 6. Distributed Worker Locks for Concurrency Safety
 CREATE TABLE IF NOT EXISTS worker_locks (
@@ -90,6 +93,7 @@ CREATE TABLE IF NOT EXISTS worker_locks (
   acquired_at BIGINT NOT NULL,
   expires_at BIGINT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS idx_worker_locks_exp ON worker_locks (expires_at);
 
 -- 7. Persistent Empirical OSINT Air-Defense Bulletins (Zero-blind-spot restart & live feed)
 CREATE TABLE IF NOT EXISTS osint_bulletins (
@@ -106,6 +110,7 @@ CREATE TABLE IF NOT EXISTS osint_bulletins (
   created_at BIGINT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_osint_bulletins_pub ON osint_bulletins (published_at DESC);
+CREATE INDEX IF NOT EXISTS idx_osint_bulletins_created ON osint_bulletins (created_at);
 CREATE INDEX IF NOT EXISTS idx_osint_bulletins_geo ON osint_bulletins (lat, lon, published_at DESC) WHERE lat IS NOT NULL AND lon IS NOT NULL;
 
 -- 8. Empirical Track History Snapshots (Powers real historical timeline replay, 2h retention)
@@ -151,6 +156,7 @@ CREATE TABLE IF NOT EXISTS star_donations (
   created_at BIGINT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_star_donations_chat ON star_donations (chat_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_star_donations_status_created ON star_donations (status, created_at DESC);
 `;
 
 export async function initSchema(): Promise<boolean> {

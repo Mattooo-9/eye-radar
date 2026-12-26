@@ -141,7 +141,11 @@ export class BinaryWriter {
 
   writeString(str: string) {
     const encoded = textEncoder.encode(str);
-    const len = Math.min(255, encoded.length);
+    // Avoid truncating mid-UTF-8 multi-byte character (e.g. Cyrillic 2-byte sequences)
+    let len = Math.min(255, encoded.length);
+    if (len < encoded.length) {
+      while (len > 0 && (encoded[len] & 0xc0) === 0x80) len--;
+    }
     this.writeUint8(len);
     this.ensureCapacity(len);
     this.buffer.set(encoded.subarray(0, len), this.offset);
@@ -211,6 +215,9 @@ export class BinaryReader {
   readString(): string {
     const len = this.readUint8();
     if (len === 0) return "";
+    if (len > this.remaining) {
+      throw new Error(`Truncated binary string: expected ${len} bytes, ${this.remaining} remaining`);
+    }
     const slice = this.bytes.subarray(this.offset, this.offset + len);
     this.offset += len;
     return textDecoder.decode(slice);
@@ -439,7 +446,11 @@ export const decodeBinaryTracks = (
     throw new Error(`Incompatible binary protocol version: ${version} (expected ${PROTOCOL_VERSION})`);
   }
 
-  const kind = r.readUint8() as typeof MSG_DELTA | typeof MSG_SNAPSHOT;
+  const rawKind = r.readUint8();
+  if (rawKind !== MSG_SNAPSHOT && rawKind !== MSG_DELTA) {
+    throw new Error(`Invalid binary packet kind: 0x${rawKind.toString(16)}`);
+  }
+  const kind = rawKind as typeof MSG_DELTA | typeof MSG_SNAPSHOT;
   const seq = r.readUint32();
   const baseTimestamp = r.readFloat64();
   const trackCount = r.readUint16();
@@ -643,7 +654,11 @@ export const decodeBinaryImpacts = (
     throw new Error(`Incompatible binary protocol version: ${version} (expected ${PROTOCOL_VERSION})`);
   }
 
-  const kind = r.readUint8() as typeof MSG_IMPACTS;
+  const rawKind = r.readUint8();
+  if (rawKind !== MSG_IMPACTS) {
+    throw new Error(`Invalid binary impacts kind: 0x${rawKind.toString(16)}`);
+  }
+  const kind = rawKind as typeof MSG_IMPACTS;
   const timestamp = r.readFloat64();
   const count = r.readUint16();
 

@@ -209,30 +209,6 @@ export const useWsRadar = (
       console.warn("Worker initialization failed", e);
       workerRef.current = null;
     }
-    // Helper: decode binary payload on the main thread (fallback)
-    const processBinaryFallback = (buffer: ArrayBuffer) => {
-      try {
-        const decoded = decodeBinaryTracks(buffer, fallbackTracksMap.current);
-        if (decoded.kind === 0x00) {
-          fallbackTracksMap.current.clear();
-        }
-        for (const t of decoded.tracks) {
-          fallbackTracksMap.current.set(t[0], t);
-        }
-        for (const rid of decoded.removedIds) {
-          fallbackTracksMap.current.delete(rid);
-        }
-        const activeTracks = filterTruthfulDisplayPackets(Array.from(fallbackTracksMap.current.values()));
-        trackStore.recordDecoded(activeTracks.length);
-        trackStore.replaceSnapshot(activeTracks);
-        throttledSetPackets(activeTracks);
-      } catch (err) {
-        console.error("Binary decode error (fallback)", err);
-        if (socketRef.current?.readyState === WebSocket.OPEN) {
-          socketRef.current.send(JSON.stringify([8, 0]));
-        }
-      }
-    };
     // Helper: read Blob as ArrayBuffer (async)
     const readBlobAsArrayBuffer = (blob: Blob): Promise<ArrayBuffer> => {
       return new Promise((resolve, reject) => {

@@ -3,7 +3,10 @@ import crypto from "node:crypto";
 
 function isAuthorizedCron(req: any): boolean {
   const cronSecret = (process.env.CRON_SECRET || process.env.ADMIN_API_KEY || "").trim();
-  if (!cronSecret) return true; // Preserves Vercel Hobby default cron until CRON_SECRET is configured
+  if (!cronSecret) {
+    // Fail closed in production so missing secrets never expose cleanup endpoints unauthenticated
+    return process.env.NODE_ENV !== "production";
+  }
   const auth = String(req?.headers?.authorization || "").replace(/^Bearer\s+/i, "").trim();
   const apiKey = String(req?.headers?.["x-api-key"] || "").trim();
   const provided = auth || apiKey;

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { Suspense, lazy, useEffect, useState } from "react";
 import type { TrackPacket } from "../hooks/useWsRadar";
 import type { TrustedLocation } from "../location/useTrustedLocation";
 import { bearingDegrees, haversineMeters } from "../lib/geo";
@@ -14,7 +14,9 @@ import {
   inspectPacketTruthfulness,
   type EpistemicState
 } from "../lib/uiTruthfulnessGuard";
-import { TrackInspectorModal } from "./TrackInspectorModal";
+const TrackInspectorModal = lazy(() =>
+  import("./TrackInspectorModal").then((m) => ({ default: m.TrackInspectorModal }))
+);
 import { TacticalIcon } from "./TacticalIcon";
 import { fetchWithTimeout } from "../lib/compatFetch";
 
@@ -203,9 +205,13 @@ export const TargetCard = ({
     const spdPart = measuredSpeedKmh !== null ? `${measuredSpeedKmh} км/год` : "швидкість невідома";
     const altPart = altSummary ? `${altSummary.altitudeM} м` : "висота невідома";
     const text = `${meta.modelName} [${meta.dataCategoryBadge}]${packetCallsign ? ` (${packetCallsign})` : ""} | ${coordsText} (${formatUncertainty(uncertaintyRadius)}) | ${spdPart} | ${altPart} | ${nearestLandmark}`;
-    void navigator.clipboard.writeText(text);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+    void navigator.clipboard
+      ?.writeText(text)
+      .then(() => {
+        setCopied(true);
+        setTimeout(() => setCopied(false), 2000);
+      })
+      .catch(() => {});
   };
 
   return (
@@ -276,7 +282,11 @@ export const TargetCard = ({
                 ? `Супутникова інфрачервона фіксація NASA FIRMS VIIRS · похибка ${formatUncertainty(uncertaintyRadius)}`
                 : isSensor
                 ? `Відкритий ADS-B/MLAT транспондер (${packetCallsign || id})`
-                : `Офіційна тривога району ДСНС/ОВА · сектор: ${nearestLandmark}`)}
+                : epistemicState === "unverified"
+                ? `Неперевірене повідомлення очевидця · сектор: ${nearestLandmark}`
+                : id.startsWith("osint-dsns-")
+                ? `Офіційна тривога району ДСНС/ОВА · сектор: ${nearestLandmark}`
+                : `Публічне повідомлення моніторингу · сектор: ${nearestLandmark}`)}
           </div>
         </div>
 
@@ -416,7 +426,7 @@ export const TargetCard = ({
           <button
             type="button"
             className="action-btn-zoom"
-            style={{ borderColor: "#38bdf8", color: "#38bdf8", background: "rgba(2, 132, 199, 0.16)" }}
+            style={{ gridColumn: "span 2", borderColor: "#38bdf8", color: "#38bdf8", background: "rgba(2, 132, 199, 0.16)" }}
             onClick={() => setShowInspector(true)}
             title="Переглянути повну історію джерел та технічну діагностику"
           >
@@ -426,7 +436,9 @@ export const TargetCard = ({
       </div>
 
       {showInspector && (
-        <TrackInspectorModal targetId={id} onClose={() => setShowInspector(false)} />
+        <Suspense fallback={null}>
+          <TrackInspectorModal targetId={id} onClose={() => setShowInspector(false)} />
+        </Suspense>
       )}
     </div>
   );

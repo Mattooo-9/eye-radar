@@ -237,7 +237,7 @@ export const LocationSetupModal: React.FC<LocationSetupModalProps> = ({
             onClick={() => {
               triggerHaptic();
               setTab("gps");
-              if (!selectedPending || selectedPending.region !== "GPS") {
+              if (!selectedPending || !selectedPending.region?.startsWith("GPS")) {
                 handleAutoDetect();
               }
             }}

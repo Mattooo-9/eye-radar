@@ -11,10 +11,13 @@ export const ESRI_PLACEHOLDER_FNV1A = 0x92d9118f;
 
 const MAX_PARENT_CACHE_ENTRIES = 64;
 const MAX_PLACEHOLDER_CACHE_ENTRIES = 512;
+const NEGATIVE_HTTP_TTL_MS = 60_000;
 
 const parentBufferCache = new Map<string, ArrayBuffer>();
 const inFlightParentFetches = new Map<string, Promise<ArrayBuffer | null>>();
 const knownPlaceholderKeys = new Set<string>();
+const failedTileUntil = new Map<string, number>();
+const workCanvasPool = new Map<number, OffscreenCanvas | HTMLCanvasElement>();
 let scratchLuma: Float32Array | null = null;
 let esriHdProtocolRegistered = false;
 
@@ -46,8 +49,12 @@ export function parseEsriHdTileUrl(
 }
 
 export function getTargetSharpenSize(): number {
-  if (typeof window !== "undefined" && typeof window.devicePixelRatio === "number" && window.devicePixelRatio >= 1.5) {
-    return 512;
+  if (typeof window !== "undefined") {
+    const devMem = (navigator as { deviceMemory?: number } | undefined)?.deviceMemory;
+    if (typeof devMem === "number" && devMem > 0 && devMem <= 3) return 256;
+    if (typeof window.devicePixelRatio === "number" && window.devicePixelRatio >= 1.5) {
+      return 512;
+    }
   }
   return 256;
 }
@@ -126,27 +133,40 @@ function cacheParentBuffer(key: string, buf: ArrayBuffer): void {
   }
 }
 
-async function fetchWithAbortTimeout(url: string, timeoutMs: number): Promise<Response> {
-  if (typeof AbortController === "undefined") {
-    return await fetch(url);
-  }
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+async function fetchArrayBufferWithTimeout(
+  url: string,
+  timeoutMs: number
+): Promise<{ ok: true; buf: ArrayBuffer; contentType: string } | { ok: false; status: number }> {
+  const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+  const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
   try {
-    return await fetch(url, { signal: ctrl.signal });
+    const res = await fetch(url, ctrl ? { signal: ctrl.signal } : undefined);
+    if (!res.ok) return { ok: false, status: res.status };
+    const contentType = res.headers.get("content-type") || "";
+    const buf = await res.arrayBuffer();
+    return { ok: true, buf, contentType };
+  } catch {
+    return { ok: false, status: 0 };
   } finally {
-    clearTimeout(timer);
+    if (timer) clearTimeout(timer);
   }
 }
 
 async function fetchOrReuseRealTileBuffer(
   cacheKey: string,
   url: string,
-  cacheInMemory = true
+  cacheInMemory = true,
+  requireImageContentType = false
 ): Promise<ArrayBuffer | null> {
   if (knownPlaceholderKeys.has(cacheKey)) {
     return null;
   }
+  const failExp = failedTileUntil.get(cacheKey);
+  if (failExp && Date.now() < failExp) {
+    return null;
+  }
+  if (failExp) failedTileUntil.delete(cacheKey);
+
   const cached = parentBufferCache.get(cacheKey);
   if (cached) {
     // Refresh LRU position
@@ -160,9 +180,21 @@ async function fetchOrReuseRealTileBuffer(
 
   const reqPromise = (async (): Promise<ArrayBuffer | null> => {
     try {
-      const res = await fetchWithAbortTimeout(url, 8000);
-      if (!res.ok) return null;
-      const buf = await res.arrayBuffer();
+      const outcome = await fetchArrayBufferWithTimeout(url, 8_000);
+      if (!outcome.ok) {
+        if (outcome.status === 404 || outcome.status >= 500) {
+          if (failedTileUntil.size > 512) {
+            const firstKey = failedTileUntil.keys().next().value;
+            if (firstKey) failedTileUntil.delete(firstKey);
+          }
+          failedTileUntil.set(cacheKey, Date.now() + NEGATIVE_HTTP_TTL_MS);
+        }
+        return null;
+      }
+      if (requireImageContentType && outcome.contentType && !outcome.contentType.startsWith("image/")) {
+        return null;
+      }
+      const buf = outcome.buf;
       if (isEsriPlaceholderTile(new Uint8Array(buf))) {
         recordPlaceholderKey(cacheKey);
         return null;
@@ -241,17 +273,24 @@ async function decodeTileSource(
   return null;
 }
 
-function createWorkCanvas(width: number, height: number): OffscreenCanvas | HTMLCanvasElement | null {
-  if (typeof OffscreenCanvas !== "undefined") {
-    return new OffscreenCanvas(width, height);
+function getPooledWorkCanvas(width: number, height: number): OffscreenCanvas | HTMLCanvasElement | null {
+  if (width === height) {
+    const existing = workCanvasPool.get(width);
+    if (existing) return existing;
   }
-  if (typeof document !== "undefined") {
+  let created: OffscreenCanvas | HTMLCanvasElement | null = null;
+  if (typeof OffscreenCanvas !== "undefined") {
+    created = new OffscreenCanvas(width, height);
+  } else if (typeof document !== "undefined") {
     const c = document.createElement("canvas");
     c.width = width;
     c.height = height;
-    return c;
+    created = c;
   }
-  return null;
+  if (created && width === height) {
+    workCanvasPool.set(width, created);
+  }
+  return created;
 }
 
 async function cropAndSharpenTile(
@@ -263,18 +302,18 @@ async function cropAndSharpenTile(
   sharpenAmount: number,
   targetSize: number
 ): Promise<ArrayBuffer | null> {
-  const workCanvas = createWorkCanvas(targetSize, targetSize);
-  if (!workCanvas) return null;
-
   let decoded: { source: CanvasImageSource; cleanup: () => void } | null = null;
   try {
     decoded = await decodeTileSource(sourceBuf);
     if (!decoded) return null;
+    const workCanvas = getPooledWorkCanvas(targetSize, targetSize);
+    if (!workCanvas) return null;
     const ctx = workCanvas.getContext("2d") as
       | OffscreenCanvasRenderingContext2D
       | CanvasRenderingContext2D
       | null;
     if (!ctx) return null;
+    ctx.clearRect(0, 0, targetSize, targetSize);
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = "high";
     ctx.drawImage(decoded.source, sx, sy, sw, sh, 0, 0, targetSize, targetSize);
@@ -294,17 +333,18 @@ async function sharpenNativeTile(
   sharpenAmount: number,
   targetSize: number
 ): Promise<ArrayBuffer | null> {
-  const workCanvas = createWorkCanvas(targetSize, targetSize);
-  if (!workCanvas) return null;
   let decoded: { source: CanvasImageSource; cleanup: () => void } | null = null;
   try {
     decoded = await decodeTileSource(sourceBuf);
     if (!decoded) return null;
+    const workCanvas = getPooledWorkCanvas(targetSize, targetSize);
+    if (!workCanvas) return null;
     const ctx = workCanvas.getContext("2d") as
       | OffscreenCanvasRenderingContext2D
       | CanvasRenderingContext2D
       | null;
     if (!ctx) return null;
+    ctx.clearRect(0, 0, targetSize, targetSize);
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = "high";
     ctx.drawImage(decoded.source, 0, 0, targetSize, targetSize);
@@ -337,7 +377,7 @@ export async function resolveEsriHdTile(
   }
 
   const { httpsBase, z, y, x } = parsed;
-  const primaryKey = `${z}/${y}/${x}`;
+  const primaryKey = `${httpsBase}|${z}/${y}/${x}`;
   const primaryUrl = `https://${httpsBase}/${z}/${y}/${x}`;
   const signal = abortController?.signal;
   const outSize = getTargetSharpenSize();
@@ -351,8 +391,9 @@ export async function resolveEsriHdTile(
       // Apply lightweight HiDPI 3x3 unsharp-mask luminance sharpening on high-zoom native imagery (z >= 16)
       // when a browser canvas is available so rooftops/roads stay crisp instead of soft at max zoom.
       const hasCanvas = typeof OffscreenCanvas !== "undefined" || typeof document !== "undefined";
-      if (z >= 16 && hasCanvas) {
+      if (z >= 16 && hasCanvas && !signal?.aborted) {
         const sharpened = await sharpenNativeTile(primaryBuf, 0.28, outSize);
+        if (signal?.aborted) return { data: new ArrayBuffer(0) };
         if (sharpened) {
           return { data: sharpened };
         }
@@ -361,36 +402,33 @@ export async function resolveEsriHdTile(
     }
   }
 
-  // Automatic 2025 cloudless Sentinel-2 fallback for missing/placeholder mid-zoom tiles (z <= 14)
+  // Automatic 2025 cloudless Sentinel-2 fallback (deduped + cached + image content-type check) for missing z <= 14 tiles
   if (z <= 14 && !signal?.aborted) {
-    try {
-      const eoxRes = await fetchWithAbortTimeout(EOX_S2_2025_URL(z, y, x), 5_000);
-      if (eoxRes.ok) {
-        const eoxBuf = await eoxRes.arrayBuffer();
-        if (eoxBuf.byteLength > 2048) {
-          return { data: eoxBuf };
-        }
-      }
-    } catch {}
+    const eoxKey = `eox-s2-2025|${z}/${y}/${x}`;
+    const eoxBuf = await fetchOrReuseRealTileBuffer(eoxKey, EOX_S2_2025_URL(z, y, x), true, true);
+    if (signal?.aborted) return { data: new ArrayBuffer(0) };
+    if (eoxBuf && eoxBuf.byteLength > 2048) {
+      return { data: eoxBuf };
+    }
   }
 
   // Esri returned the 2521-byte placeholder (or known placeholder / missing high-zoom tile):
   // climb up to the sharpest real parent zoom tile using shared in-flight requests,
-  // crop exact sub-quadrant onto HiDPI 512px canvas, and apply reusable 3x3 unsharp mask.
+  // crop exact sub-quadrant onto pooled HiDPI canvas, and apply reusable 3x3 unsharp mask.
   // Cap parent climb to 4 zoom levels to avoid serial storms on slow phones.
   const minParentZoom = Math.max(8, z - 4);
   for (let pz = z - 1; pz >= minParentZoom; pz--) {
-    if (signal?.aborted) break;
+    if (signal?.aborted) return { data: new ArrayBuffer(0) };
     const scale = 1 << (z - pz);
     const px = Math.floor(x / scale);
     const py = Math.floor(y / scale);
-    const cacheKey = `${pz}/${py}/${px}`;
+    const cacheKey = `${httpsBase}|${pz}/${py}/${px}`;
 
     const parentBuf = await fetchOrReuseRealTileBuffer(
       cacheKey,
       `https://${httpsBase}/${pz}/${py}/${px}`
     );
-    if (signal?.aborted) break;
+    if (signal?.aborted) return { data: new ArrayBuffer(0) };
 
     if (parentBuf) {
       const subSize = 256 / scale;

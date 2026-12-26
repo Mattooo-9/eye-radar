@@ -101,7 +101,16 @@ export const TrackInspectorModal = ({ targetId, onClose }: TrackInspectorModalPr
   }, [targetId]);
 
   return (
-    <div className="target-card-overlay" onClick={onClose}>
+    <div
+      className="target-card-overlay"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Діагностика треку"
+      onClick={(e) => {
+        e.stopPropagation();
+        onClose();
+      }}
+    >
       <div
         className="target-card target-card-extended diagnostic-modal"
         onClick={(e) => e.stopPropagation()}
@@ -132,10 +141,10 @@ export const TrackInspectorModal = ({ targetId, onClose }: TrackInspectorModalPr
             </div>
             <h3 className="target-model-title">{data?.classification.model ?? targetId}</h3>
             <span className="target-category-sub">
-              ID: {targetId} • Вік треку: {data?.ageSec ?? 0} с • Замірів: {data?.hitsCount ?? 1}
+              ID: {targetId} • Вік треку: {typeof data?.ageSec === "number" ? `${data.ageSec} с` : "Невідомо"} • Замірів: {typeof data?.hitsCount === "number" ? data.hitsCount : "Невідомо"}
             </span>
           </div>
-          <button className="close-btn" onClick={onClose} title="Закрити">✕</button>
+          <button type="button" className="close-btn" onClick={onClose} aria-label="Закрити діагностику" title="Закрити">✕</button>
         </div>
 
         {loading && <div style={{ padding: "24px", textAlign: "center", color: "#94a3b8" }}>Завантаження телеметрії...</div>}
@@ -166,14 +175,19 @@ export const TrackInspectorModal = ({ targetId, onClose }: TrackInspectorModalPr
                 <div>
                   <span style={{ color: "#94a3b8" }}>Швидкість:</span>
                   <div style={{ color: "#f8fafc", fontWeight: 700 }}>
-                    {data.kinematics.estimated.speedKmh} км/год {data.kinematics.measured.speedKmh ? `(сенсор: ${data.kinematics.measured.speedKmh})` : "(оцінка IMM)"}
+                    {typeof data.kinematics.measured.speedKmh === "number" && data.kinematics.measured.speedKmh > 0
+                      ? `${data.kinematics.measured.speedKmh} км/год (сенсор)`
+                      : "Невідомо"}
                   </div>
                 </div>
                 <div>
                   <span style={{ color: "#94a3b8" }}>Невизначеність (σ):</span>
                   <div style={{ color: "#f8fafc", fontWeight: 700 }}>
-                    ±{data.kinematics.uncertaintyRadiusMeters ?? 250} м
-                    {data.kinematics.measured.deltaFromEstimatedMeters !== null && ` (дельта: ${data.kinematics.measured.deltaFromEstimatedMeters} м)`}
+                    {typeof data.kinematics.uncertaintyRadiusMeters === "number"
+                      ? `±${Math.round(data.kinematics.uncertaintyRadiusMeters)} м`
+                      : "Невідомо"}
+                    {typeof data.kinematics.measured.deltaFromEstimatedMeters === "number" &&
+                      ` (дельта: ${Math.round(data.kinematics.measured.deltaFromEstimatedMeters)} м)`}
                   </div>
                 </div>
               </div>
