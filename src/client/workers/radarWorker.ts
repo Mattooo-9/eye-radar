@@ -40,9 +40,12 @@ ctx.onmessage = (event: MessageEvent) => {
       const now = Date.now();
       const decoded = decodeBinaryTracks(buffer, tracksMap);
 
-      // Check sequence gap AND reject duplicate deltas (resync on ANY dropped packet >= 1 or rewind)
+      // Check sequence gap AND reject duplicate deltas (ACK duplicate so watchdog never kills a healthy worker)
       if (decoded.kind !== 0x00 && lastSequence > 0) {
-        if (decoded.seq === lastSequence) return;
+        if (decoded.seq === lastSequence) {
+          ctx.postMessage({ type: "ACK", seq: decoded.seq });
+          return;
+        }
         if (decoded.seq > lastSequence + 1 || decoded.seq < lastSequence) {
           ctx.postMessage({
             type: "RESYNC_NEEDED",
@@ -92,7 +95,12 @@ ctx.onmessage = (event: MessageEvent) => {
       });
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
-      if (message.includes("Incompatible binary protocol version") || message.includes("Invalid binary packet")) {
+      if (
+        err instanceof RangeError ||
+        message.includes("Incompatible binary protocol version") ||
+        message.includes("Invalid binary packet") ||
+        message.includes("Truncated binary string")
+      ) {
         ctx.postMessage({
           type: "RESYNC_NEEDED",
           expectedSeq: 0

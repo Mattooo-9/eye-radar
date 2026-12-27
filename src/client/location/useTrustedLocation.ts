@@ -63,19 +63,24 @@ export const useTrustedLocation = () => {
   const lastTrustedLocationRef = useRef<TrustedLocation | null>(location);
   const [isManual, setIsManual] = useState(Boolean(confirmedLocation));
   const lastGpsRef = useRef<TrustedLocation | null>(null);
+  const userInteractedRef = useRef(false);
 
   // Sync saved location from Neon PostgreSQL
   useEffect(() => {
     const tgUserId = window.Telegram?.WebApp?.initDataUnsafe?.user?.id;
     const userId = tgUserId || safeStorageGet("eye-radar-user-id");
-    const locUrl = userId ? `/api/location?userId=${userId}` : "/api/location";
+    const locUrl = userId ? `/api/location?userId=${encodeURIComponent(String(userId))}` : "/api/location";
     const initData = window.Telegram?.WebApp?.initData;
+    const ac = new AbortController();
+    let cancelled = false;
 
     fetch(locUrl, {
-      headers: initData ? { "X-Telegram-Init-Data": initData } : undefined
+      headers: initData ? { "X-Telegram-Init-Data": initData } : undefined,
+      signal: ac.signal
     })
-      .then((res) => res.json())
+      .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
+        if (cancelled || userInteractedRef.current) return;
         if (data?.ok && data?.location?.lat && data?.location?.lon) {
           const loc = {
             lat: data.location.lat,
@@ -97,6 +102,11 @@ export const useTrustedLocation = () => {
         }
       })
       .catch(() => {});
+
+    return () => {
+      cancelled = true;
+      ac.abort();
+    };
   }, []);
 
   useEffect(() => {
@@ -199,6 +209,7 @@ export const useTrustedLocation = () => {
   }, [confirmedLocation, isManual]);
 
   const setManualLocation = useCallback((value: ManualLocationInput) => {
+    userInteractedRef.current = true;
     const manualLocation = {
       lat: value.lat,
       lon: value.lon,
@@ -219,9 +230,15 @@ export const useTrustedLocation = () => {
   }, []);
 
   const resetToGps = useCallback(() => {
+    userInteractedRef.current = true;
+    previousRef.current = null;
+    lastTrustedLocationRef.current = lastGpsRef.current;
     setIsManual(false);
     setConfirmedLocation(null);
     setIsConfirmed(false);
+    setIsSpoofed(false);
+    setIsDegraded(false);
+    setTrustStatus("TRUSTED");
     safeStorageRemove("eye-radar-user-location");
     safeStorageRemove("eye-radar-user-location-confirmed");
     if (lastGpsRef.current) {
@@ -234,6 +251,7 @@ export const useTrustedLocation = () => {
 
   const saveUserLocation = useCallback(
     (loc: { lat: number; lon: number; name: string; region?: string }) => {
+      userInteractedRef.current = true;
       safeStorageSet("eye-radar-user-location", JSON.stringify(loc));
       safeStorageSet("eye-radar-user-location-confirmed", "true");
       setConfirmedLocation(loc);

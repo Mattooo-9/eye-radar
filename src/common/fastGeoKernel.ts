@@ -82,16 +82,25 @@ try {
       exp.memory instanceof WebAssembly.Memory &&
       typeof exp.wasm_scratch_ptr === "function" &&
       typeof exp.haversine_meters === "function" &&
+      typeof exp.bearing_degrees === "function" &&
+      typeof exp.destination_point === "function" &&
+      typeof exp.fast_flat_dist_sq_m === "function" &&
+      typeof exp.shortest_angle_delta_deg === "function" &&
+      typeof exp.lerp_angle_deg === "function" &&
+      typeof exp.point_in_polygon === "function" &&
       typeof exp.imm_predict_and_update === "function" &&
       typeof exp.aerodynamic_smooth_step === "function"
     ) {
-      wasmExports = exp;
-      scratchPtrByteOffset = exp.wasm_scratch_ptr() >>> 0;
-      scratchF64 = new Float64Array(exp.memory.buffer, scratchPtrByteOffset, 1024);
-      exportsCount = Object.keys(inst.exports).filter(
-        (k) => typeof (inst.exports as Record<string, unknown>)[k] === "function"
-      ).length;
-      wasmActive = true;
+      const ptr = exp.wasm_scratch_ptr() >>> 0;
+      if ((ptr & 7) === 0 && ptr + 8192 <= exp.memory.buffer.byteLength) {
+        wasmExports = exp;
+        scratchPtrByteOffset = ptr;
+        scratchF64 = new Float64Array(exp.memory.buffer, scratchPtrByteOffset, 1024);
+        exportsCount = Object.keys(inst.exports).filter(
+          (k) => typeof (inst.exports as Record<string, unknown>)[k] === "function"
+        ).length;
+        wasmActive = true;
+      }
     }
   }
 } catch {
@@ -220,11 +229,12 @@ export function shortestAngleDeltaDeg(fromDeg: number, toDegVal: number): number
 }
 
 export function lerpAngleDeg(fromDeg: number, toDegVal: number, alpha: number): number {
+  if (!Number.isFinite(fromDeg) || !Number.isFinite(toDegVal) || !Number.isFinite(alpha)) return 0;
   if (wasmExports) {
     return wasmExports.lerp_angle_deg(fromDeg, toDegVal, alpha);
   }
   const raw = fromDeg + shortestAngleDeltaDeg(fromDeg, toDegVal) * alpha;
-  return raw - 360 * Math.floor(raw / 360);
+  return wrap360(raw);
 }
 
 export function pointInPolygonWasm(
@@ -232,8 +242,9 @@ export function pointInPolygonWasm(
   lon: number,
   polygon: Array<[number, number]>
 ): boolean {
+  if (!Number.isFinite(lat) || !Number.isFinite(lon) || polygon.length < 3) return false;
   const s = getScratch();
-  if (wasmExports && s && polygon.length >= 3 && polygon.length <= 512) {
+  if (wasmExports && s && polygon.length <= 512) {
     for (let i = 0; i < polygon.length; i++) {
       s[i * 2] = polygon[i][0];
       s[i * 2 + 1] = polygon[i][1];
@@ -244,9 +255,11 @@ export function pointInPolygonWasm(
   for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
     const [latI, lonI] = polygon[i];
     const [latJ, lonJ] = polygon[j];
+    const dLat = latJ - latI;
+    if (Math.abs(dLat) <= 1e-12) continue;
     const intersect =
       latI > lat !== latJ > lat &&
-      lon < ((lonJ - lonI) * (lat - latI)) / (latJ - latI) + lonI;
+      lon < ((lonJ - lonI) * (lat - latI)) / dLat + lonI;
     if (intersect) inside = !inside;
   }
   return inside;
@@ -262,6 +275,21 @@ export function immPredictAndUpdateWasm(
   zy: number,
   rAxisSq: number
 ): { xPost: number[]; pPost: number[][]; mahaSq: number; sqrtDet: number } | null {
+  if (
+    xMixed.length !== 4 ||
+    pMixed.length !== 4 ||
+    !Number.isFinite(dt) ||
+    dt <= 0 ||
+    !Number.isFinite(omega) ||
+    !Number.isFinite(qDensity) ||
+    qDensity < 0 ||
+    !Number.isFinite(zx) ||
+    !Number.isFinite(zy) ||
+    !Number.isFinite(rAxisSq) ||
+    rAxisSq < 0
+  ) {
+    return null;
+  }
   const s = getScratch();
   if (!wasmExports || !s) return null;
 
@@ -304,6 +332,23 @@ export function aerodynamicSmoothStepWasm(
   latCos: number,
   hasKnownHeading: boolean
 ): { lat: number; lon: number; heading: number } {
+  const safeDt = Number.isFinite(dtSec) && dtSec >= 0 ? dtSec : 0;
+  const safeLatCos = Number.isFinite(latCos) && Math.abs(latCos) >= 1e-4 ? latCos : 1;
+  if (!Number.isFinite(prevLat) || !Number.isFinite(prevLon) || !Number.isFinite(targetLat) || !Number.isFinite(targetLon)) {
+    return {
+      lat: Number.isFinite(targetLat) ? targetLat : 0,
+      lon: Number.isFinite(targetLon) ? targetLon : 0,
+      heading: Number.isFinite(targetHeading) && targetHeading >= 0 ? wrap360(targetHeading) : -1
+    };
+  }
+  if (!hasKnownHeading || prevHeading < 0 || targetHeading < 0 || !Number.isFinite(prevHeading) || !Number.isFinite(targetHeading)) {
+    const posAlpha = 1 - Math.exp(-2.8 * safeDt);
+    return {
+      lat: Math.max(-90, Math.min(90, prevLat + (targetLat - prevLat) * posAlpha)),
+      lon: ((((prevLon + (targetLon - prevLon) * posAlpha) + 180) % 360) + 360) % 360 - 180,
+      heading: targetHeading >= 0 && Number.isFinite(targetHeading) ? wrap360(targetHeading) : -1
+    };
+  }
   const s = getScratch();
   if (wasmExports && s) {
     wasmExports.aerodynamic_smooth_step(
@@ -313,23 +358,27 @@ export function aerodynamicSmoothStepWasm(
       targetLat,
       targetLon,
       targetHeading,
-      speedMs,
-      dtSec,
-      latCos,
+      Number.isFinite(speedMs) ? speedMs : 0,
+      safeDt,
+      safeLatCos,
       hasKnownHeading ? 1 : 0
     );
-    return { lat: s[48], lon: s[49], heading: s[50] };
+    return {
+      lat: Math.max(-90, Math.min(90, s[48])),
+      lon: ((((s[49] + 180) % 360) + 360) % 360) - 180,
+      heading: s[50]
+    };
   }
-  const turnAlpha = 1 - Math.exp(-9.0 * dtSec);
+  const turnAlpha = 1 - Math.exp(-9.0 * safeDt);
   const curHeading = lerpAngleDeg(prevHeading, targetHeading, turnAlpha);
   const moveRad = (curHeading * Math.PI) / 180;
-  const moveDistM = hasKnownHeading ? speedMs * dtSec : 0;
+  const moveDistM = hasKnownHeading && Number.isFinite(speedMs) ? speedMs * safeDt : 0;
   const forwardLat = prevLat + (moveDistM * Math.cos(moveRad)) / METERS_PER_DEG_LAT;
-  const forwardLon = prevLon + (moveDistM * Math.sin(moveRad)) / (METERS_PER_DEG_LAT * (latCos || 1));
-  const posAlpha = 1 - Math.exp(-2.8 * dtSec);
+  const forwardLon = prevLon + (moveDistM * Math.sin(moveRad)) / (METERS_PER_DEG_LAT * safeLatCos);
+  const posAlpha = 1 - Math.exp(-2.8 * safeDt);
   return {
-    lat: forwardLat + (targetLat - forwardLat) * posAlpha,
-    lon: forwardLon + (targetLon - forwardLon) * posAlpha,
+    lat: Math.max(-90, Math.min(90, forwardLat + (targetLat - forwardLat) * posAlpha)),
+    lon: ((((forwardLon + (targetLon - forwardLon) * posAlpha) + 180) % 360) + 360) % 360 - 180,
     heading: curHeading
   };
 }

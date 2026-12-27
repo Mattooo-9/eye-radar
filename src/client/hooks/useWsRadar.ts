@@ -65,15 +65,28 @@ export const useWsRadar = (
       const raw = safeStorageGet("eye-radar-tracks-v2");
       if (raw) {
         const parsed = JSON.parse(raw) as { ts?: number; tracks?: TrackPacket[] };
-        if (parsed?.ts && Date.now() - parsed.ts < 180_000 && Array.isArray(parsed.tracks) && parsed.tracks.length > 0) {
-          const cleanTracks = filterTruthfulDisplayPackets(parsed.tracks);
-          trackStore.replaceSnapshot(cleanTracks);
-          return cleanTracks;
+        if (parsed?.ts && Date.now() - parsed.ts < 45_000 && Array.isArray(parsed.tracks) && parsed.tracks.length > 0) {
+          const nowBoot = Date.now();
+          const freshTracks = filterTruthfulDisplayPackets(
+            parsed.tracks.filter((t) => {
+              const ttl = t[0].startsWith("citizen-") ? 5 * 60_000 : 45_000;
+              return typeof t[6] === "number" && nowBoot - t[6] <= ttl;
+            })
+          );
+          if (freshTracks.length > 0) {
+            return freshTracks;
+          }
         }
       }
     } catch {}
     return [];
   });
+  const initialBootPacketsRef = useRef<TrackPacket[]>(packets);
+  useEffect(() => {
+    if (initialBootPacketsRef.current.length > 0 && trackStore.getTrackCount() === 0) {
+      trackStore.replaceSnapshot(initialBootPacketsRef.current);
+    }
+  }, []);
   const [impacts, setImpacts] = useState<ImpactEvent[]>([]);
   const [uncertaintyEvents, setUncertaintyEvents] = useState<ClientUncertaintyEvent[]>([]);
   const [connectionState, setConnectionState] = useState<"idle" | "connecting" | "open" | "closed">(
@@ -428,7 +441,11 @@ export const useWsRadar = (
         void fetchWithTimeout("/api/config", 4000)
           .then((response) => (response.ok ? (response.json() as Promise<ConfigResponse & { failoverActive?: boolean }>) : null))
           .then((config) => {
-            if (unmounted || !config) return;
+            if (unmounted) return;
+            if (!config) {
+              configSynced = false;
+              return;
+            }
             if (config.mapStyleUrl) setMapStyleUrl(config.mapStyleUrl);
             if (config.pmtilesUrl) setPmtilesUrl(config.pmtilesUrl);
             if (config.failoverActive || !config.wsUrl) {
@@ -448,7 +465,9 @@ export const useWsRadar = (
               connect(resolved);
             }
           })
-          .catch(() => {});
+          .catch(() => {
+            configSynced = false;
+          });
       }
 
       if (failoverActiveRef.current && !overrideUrl) {
@@ -548,11 +567,12 @@ export const useWsRadar = (
                   } catch {}
                 }
               } else {
-                workerPendingSinceRef.current = workerPendingSinceRef.current || Date.now();
-                // Offload decoding to Web Worker using transferable ArrayBuffer
+                // Only arm worker watchdog when actually posting a message that triggers a reply/ACK
                 if (kind === 0x00 || kind === 0x01) {
+                  workerPendingSinceRef.current = workerPendingSinceRef.current || Date.now();
                   workerRef.current.postMessage({ type: "PROCESS_BINARY", buffer }, [buffer]);
                 } else if (kind === 0x02) {
+                  workerPendingSinceRef.current = workerPendingSinceRef.current || Date.now();
                   workerRef.current.postMessage({ type: "PROCESS_IMPACTS", buffer }, [buffer]);
                 }
                 return;
@@ -615,6 +635,7 @@ export const useWsRadar = (
                 trackStore.replaceSnapshot(cleanJson);
                 throttledSetPackets(cleanJson, true); // JSON kind=0 is snapshot
               } else if (kind === 2 && Array.isArray(payload)) {
+                trackStore.setImpacts(payload);
                 setImpacts(payload);
               } else if (kind === 3 && Array.isArray(payload)) {
                 trackStore.setUncertaintyEvents(payload);
@@ -783,7 +804,7 @@ export const useWsRadar = (
         ])
       );
     } catch {}
-  }, [flags, location, trustScore, userId]);
+  }, [connectionState, flags, location, trustScore, userId]);
 
   return useMemo(
     () => ({

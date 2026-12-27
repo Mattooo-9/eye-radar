@@ -1,5 +1,9 @@
 import { env } from "../config/env.js";
 import { bearingDegrees, haversineMeters } from "../domain/geo.js";
+import {
+  isCitizenAirDefenseOrMilitaryReport,
+  isProtectedDefenseInfrastructureText
+} from "../domain/opsecGuard.js";
 import type { TrackState } from "../domain/types.js";
 
 export interface AirspaceSummaryRequest {
@@ -17,22 +21,34 @@ function compassDirectionUk(bearingDeg: number): string {
   return dirs[idx] ?? "Пн";
 }
 
+function redactOpsec(text: string): string {
+  if (!text) return "";
+  if (isProtectedDefenseInfrastructureText(text) || isCitizenAirDefenseOrMilitaryReport("", text)) {
+    return "об'єкт моніторингу";
+  }
+  return text;
+}
+
+function escapeBriefingMd(text: string): string {
+  return text.replace(/([\\`[\]])/g, "\\$1");
+}
+
 function extractSectorLabel(track: TrackState): string {
   const modelParts = (track.model || "").split(" · ").map((s) => s.trim()).filter(Boolean);
   if (modelParts.length >= 2) {
-    return modelParts[modelParts.length - 1];
+    return redactOpsec(modelParts[modelParts.length - 1]);
   }
   const callsign = (track.callsign || "").trim();
-  if (callsign && !/дснс|пс зсу|ппо|консенсус/i.test(callsign)) return callsign;
+  if (callsign && !/дснс|пс зсу|ппо|консенсус|мвг|рлс|зрк|patriot|nasams/i.test(callsign)) {
+    return redactOpsec(callsign);
+  }
   return `${track.lat.toFixed(2)}°N, ${track.lon.toFixed(2)}°E`;
 }
 
 function extractCleanModel(track: TrackState): string {
   const modelParts = (track.model || "").split(" · ").map((s) => s.trim()).filter(Boolean);
-  if (modelParts.length >= 2) {
-    return modelParts.slice(0, -1).join(" · ");
-  }
-  return track.model || "Повітряна тривога (тип не уточнено)";
+  const raw = modelParts.length >= 2 ? modelParts.slice(0, -1).join(" · ") : (track.model || "Повітряна тривога (тип не уточнено)");
+  return redactOpsec(raw);
 }
 
 export class AiBriefingService {
@@ -46,11 +62,13 @@ export class AiBriefingService {
       firmsHotspotsCount = 0
     } = request;
 
-    const osintReports = tracks.filter(
-      (t) => t.dataCategory === "osint_message" || t.evidenceFamilies?.includes("osint")
+    const allOsint = tracks.filter(
+      (t) => t.dataCategory === "osint_message" || t.evidenceFamilies?.includes("osint") || t.evidenceFamilies?.includes("manual")
     );
+    const manualReports = allOsint.filter((t) => t.id.startsWith("citizen-") || t.evidenceFamilies?.includes("manual"));
+    const osintReports = allOsint.filter((t) => !t.id.startsWith("citizen-") && !t.evidenceFamilies?.includes("manual"));
     const sensorTracks = tracks.filter(
-      (t) => t.dataCategory !== "osint_message" && !t.evidenceFamilies?.includes("osint")
+      (t) => t.dataCategory !== "osint_message" && !t.evidenceFamilies?.includes("osint") && !t.evidenceFamilies?.includes("manual")
     );
     const uavs = osintReports.filter((t) => t.type === "uav" || t.type === "fpv");
     const missiles = osintReports.filter((t) => t.type === "munition");
@@ -68,7 +86,7 @@ export class AiBriefingService {
 
     let nearestThreat: { label: string; model: string; distKm: number; dirUk: string } | null = null;
     if (userCoords && Number.isFinite(userCoords.lat) && Number.isFinite(userCoords.lon)) {
-      const threatPool = osintReports.length > 0 ? osintReports : [];
+      const threatPool = [...osintReports, ...sensorTracks.filter((t) => t.type === "munition" || t.type === "uav" || t.type === "bomb")];
       for (const t of threatPool) {
         const distKm = haversineMeters(userCoords.lat, userCoords.lon, t.lat, t.lon) / 1000;
         if (!nearestThreat || distKm < nearestThreat.distKm) {
@@ -100,7 +118,8 @@ export class AiBriefingService {
       if (activeAlerts.length > 0) {
         const listed = activeAlerts.slice(0, 8).join(", ");
         const extra = activeAlerts.length > 8 ? ` (+${activeAlerts.length - 8})` : "";
-        parts.push(`🚨 *Офіційні повітряні тривоги (${activeAlerts.length}):* ${listed}${extra}`);
+        const staleNote = alertsStatus === "stale" || alertsStatus === "unavailable" ? " _(останні підтверджені, оновлення триває)_" : "";
+        parts.push(`🚨 *Офіційні повітряні тривоги (${activeAlerts.length}):* ${listed}${extra}${staleNote}`);
       } else if (alertsStatus === "stale" || alertsStatus === "unavailable") {
         parts.push(`🟠 *Офіційні тривоги:* статус джерела оновлюється (${alertsStatus}).`);
       } else {
@@ -110,7 +129,8 @@ export class AiBriefingService {
       // 2. Quantitative breakdown
       parts.push(
         `• Загалом активних записів: *${total}*`,
-        `• Сектори ППО / ДСНС (OSINT): *${osintReports.length}* (підтв. БпЛА: ${uavs.length}, Ракети: ${missiles.length}, КАБ/УМПК: ${bombs.length}, тривоги без уточнення типу: ${unconfirmed.length})`,
+        `• Повідомлення ППО / ДСНС (OSINT): *${osintReports.length}* (БпЛА: ${uavs.length}, Ракети: ${missiles.length}, КАБ/УМПК: ${bombs.length}, тривоги без уточнення типу: ${unconfirmed.length})`,
+        ...(manualReports.length > 0 ? [`• Неперевірені повідомлення очевидців: *${manualReports.length}*`] : []),
         `• Фізичні сенсори та транспондери (ADS-B / приватні): *${sensorTracks.length}*`
       );
 
@@ -134,8 +154,8 @@ export class AiBriefingService {
       if (topAdsb.length > 0) {
         parts.push("", `✈️ *Фізичні спостереження ADS-B:*`);
         for (const a of topAdsb) {
-          const id = a.callsign || a.id;
-          const modelLabel = a.model || "Військовий борт";
+          const id = redactOpsec(a.callsign || a.id);
+          const modelLabel = redactOpsec(a.model || "Повітряний об'єкт");
           const altPart = a.measuredAltitude !== undefined ? `, висота ${Math.round(a.measuredAltitude)} м` : "";
           const spdPart = a.measuredSpeed !== undefined ? `, ${Math.round(a.measuredSpeed * 3.6)} км/год` : "";
           parts.push(`  – ${id} (${modelLabel}${altPart}${spdPart})`);
@@ -195,11 +215,17 @@ export class AiBriefingService {
     const systemPrompt =
       "Ти — аналітик цивільного інформування Eye Radar України. На основі фактичних даних (строго розділяючи офіційні тривоги, байєсівські сектори OSINT та фізичні спостереження ADS-B) дай коротке, спокійне оперативне зведення українською мовою. НІКОЛИ не вигадуй висоту, швидкість, аеродроми, підрозділи чи застарілу назву 'Shahed-136', якщо їх немає у вхідних даних. До 150 слів.";
 
+    // Never transmit raw GPS coordinates to third-party LLM providers
+    const safeCityForLlm =
+      userCity && !/^Координати\s+[\d.\-\s,]+$/i.test(userCity.trim()) && !isProtectedDefenseInfrastructureText(userCity)
+        ? userCity.trim().slice(0, 60)
+        : undefined;
+
     const userPrompt = [
-      `Офіційні обласні тривоги (${activeAlerts.length}): ${activeAlerts.join(", ") || "немає"}`,
-      `Усього записів: ${total} (БпЛА: ${uavs.length}, Ракети: ${missiles.length}, КАБ: ${bombs.length}, ADS-B: ${sensorTracks.length}, FIRMS: ${firmsHotspotsCount})`,
+      `Офіційні обласні тривоги (${activeAlerts.length}): ${activeAlerts.join(", ") || "немає"}${alertsStatus === "stale" || alertsStatus === "unavailable" ? ` [статус джерела: ${alertsStatus}]` : ""}`,
+      `Усього записів: ${total} (БпЛА: ${uavs.length}, Ракети: ${missiles.length}, КАБ: ${bombs.length}, непідтверджений тип: ${unconfirmed.length}, очевидці: ${manualReports.length}, ADS-B: ${sensorTracks.length}, FIRMS: ${firmsHotspotsCount})`,
       trackDetails || "Активні треки відсутні.",
-      userCity ? `Локація користувача: ${userCity}` : "",
+      safeCityForLlm ? `Сектор користувача: ${safeCityForLlm}` : "",
       nearestThreat ? `Найближча загроза: ${nearestThreat.label} (${nearestThreat.model}), ~${nearestThreat.distKm} км (${nearestThreat.dirUk})` : "",
       "Склади стисле правдиве зведення з рекомендаціями для цивільних."
     ]
@@ -244,8 +270,12 @@ export class AiBriefingService {
       }
 
       const data = (await response.json()) as { choices?: Array<{ message?: { content?: string } }> };
-      const reply = data.choices?.[0]?.message?.content?.trim();
-      return reply || defaultSummary();
+      const rawReply = data.choices?.[0]?.message?.content?.trim();
+      if (!rawReply) return defaultSummary();
+      if (isProtectedDefenseInfrastructureText(rawReply) || isCitizenAirDefenseOrMilitaryReport("", rawReply)) {
+        return defaultSummary();
+      }
+      return escapeBriefingMd(rawReply);
     } catch {
       return defaultSummary();
     }

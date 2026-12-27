@@ -9,7 +9,7 @@ import { readFileSync, lstatSync } from "node:fs";
 const PATTERNS = [
   { name: "Neon/Postgres password URL", re: /postgres(?:ql)?:\/\/[^\s"'`:@/]+:[^\s"'`@]{6,}@/i },
   { name: "Neon password token", re: /npg_[A-Za-z0-9]{8,}/ },
-  { name: "Telegram bot token", re: /\b\d{8,10}:AA[A-Za-z0-9_-]{30,}\b/ },
+  { name: "Telegram bot token", re: /\b\d{8,11}:AA[A-Za-z0-9_-]{30,}\b/ },
   { name: "Vercel token", re: /\bvcp_[A-Za-z0-9]{20,}\b/ },
   { name: "GitHub token", re: /\bgh[pousr]_[A-Za-z0-9]{30,}\b/ },
   { name: "OpenAI-style key", re: /\bsk-[A-Za-z0-9_-]{24,}\b/ },

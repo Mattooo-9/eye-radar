@@ -239,7 +239,7 @@ export const App = () => {
     autoTracking: false,
     minSpeedKmh: 0,
     maxSpeedKmh: 2500,
-    threatOnly: true,
+    threatOnly: false,
     dangerRadiusKm: 35,
     showWind: false
   });
@@ -357,8 +357,13 @@ export const App = () => {
   // Fetch official air raid alerts; loss of source connection NEVER wipes last confirmed state (unknown != all-clear!)
   useEffect(() => {
     let unmounted = false;
+    let inFlight = false;
+    let reqId = 0;
 
     const fetchAlerts = async () => {
+      if (inFlight) return;
+      inFlight = true;
+      const myReq = ++reqId;
       try {
         let res = await fetchWithTimeout("/api/alerts", 6_000).catch(() => null);
         if (!res || !res.ok) {
@@ -386,7 +391,7 @@ export const App = () => {
           missileThreatOblasts?: string[];
           history?: ClientAlertHistoryItem[];
         };
-        if (unmounted) return;
+        if (unmounted || myReq !== reqId) return;
         setLastDataSyncAt(Date.now());
 
         const serverConfirmedAt =
@@ -450,7 +455,7 @@ export const App = () => {
           return next;
         });
       } catch {
-        if (unmounted) return;
+        if (unmounted || myReq !== reqId) return;
         // Network/API outage: preserve last confirmed alerts & mark state stale/unknown (NEVER clear to all-clear!)
         setAlertState((prev) => {
           const hasConfirmed = prev.lastConfirmedAt !== null && prev.lastConfirmedAt > 0;
@@ -461,6 +466,8 @@ export const App = () => {
             status: hasConfirmed ? (isOld || prev.status !== "fresh" ? "stale" : "stale") : "unavailable"
           };
         });
+      } finally {
+        inFlight = false;
       }
     };
 
@@ -551,6 +558,8 @@ export const App = () => {
 
   // Real persisted Neon PostgreSQL historical replay when user selects 5/10/30/60m offset (zero synthetic backward extrapolation!)
   useEffect(() => {
+    setSelectedTarget(null);
+    setFollowedTargetId(null);
     if (timelineOffsetSec <= 0) {
       setReplayPackets([]);
       setReplayStatusText(null);

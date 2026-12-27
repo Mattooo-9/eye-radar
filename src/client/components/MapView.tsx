@@ -12,7 +12,7 @@ import type { AlertFeedStatus, FilterState } from "../types";
 import { getTierConfig } from "../lib/hardwareBenchmark.js";
 import { trackStore, isCivilAviation, type ClientUncertaintyEvent } from "../lib/trackStore.js";
 import { isConfirmedAirTargetPacket } from "../lib/uiTruthfulnessGuard.js";
-import { renderTacticalGlyph } from "../lib/tacticalGlyphs.js";
+import { renderTacticalGlyph, drawRoundRectPath } from "../lib/tacticalGlyphs.js";
 import { aerodynamicSmoothStepWasm } from "../../common/fastGeoKernel.js";
 import { LOCATIONS } from "./CitySelector";
 import { computeAdaptiveMapConfig, ensurePmtilesProtocol, resolveMapStyle } from "../lib/mapStyles";
@@ -125,7 +125,7 @@ const drawImpactEvent = (
   ctx.strokeStyle = isImpact ? "#ef4444" : "#38bdf8";
   ctx.lineWidth = 1.2;
   ctx.beginPath();
-  ctx.roundRect(pillX, pillY, pillW, pillH, 4);
+  drawRoundRectPath(ctx, pillX, pillY, pillW, pillH, 4);
   ctx.fill();
   ctx.stroke();
 
@@ -335,10 +335,11 @@ const drawMilitaryCalloutPill = (
   color: string,
   isThreat: boolean,
   showAlt: boolean,
-  placedBoxes: PillRect[]
+  placedBoxes: PillRect[],
+  pixelRatio = typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1
 ) => {
   ctx.save();
-  const ratio = window.devicePixelRatio || 1;
+  const ratio = pixelRatio > 0 ? pixelRatio : 1;
   const screenW = ctx.canvas.width / ratio;
   const screenH = ctx.canvas.height / ratio;
 
@@ -422,14 +423,14 @@ const drawMilitaryCalloutPill = (
   ctx.strokeStyle = isThreat ? `${color}88` : "rgba(255, 255, 255, 0.16)";
   ctx.lineWidth = 1.0;
   ctx.beginPath();
-  ctx.roundRect(px, py, pillW, pillH, 5);
+  drawRoundRectPath(ctx, px, py, pillW, pillH, 5);
   ctx.fill();
   ctx.stroke();
 
   // Left color accent bar
   ctx.fillStyle = color;
   ctx.beginPath();
-  ctx.roundRect(px + 1.5, py + 3, 2.5, pillH - 6, 1.5);
+  drawRoundRectPath(ctx, px + 1.5, py + 3, 2.5, pillH - 6, 1.5);
   ctx.fill();
 
   // Subtle lead connector line from target to pill
@@ -482,7 +483,12 @@ const getOverlayLabelAnchor = (map: maplibregl.Map): string | undefined => {
   return undefined;
 };
 
-const syncWeatherLayer = async (map: maplibregl.Map, visible: boolean, isLowTier = false) => {
+const syncWeatherLayer = async (
+  map: maplibregl.Map,
+  visible: boolean,
+  isLowTier = false,
+  shouldAbort?: () => boolean
+) => {
   try {
     if (!map) return;
     if (!map.isStyleLoaded()) {
@@ -501,6 +507,7 @@ const syncWeatherLayer = async (map: maplibregl.Map, visible: boolean, isLowTier
 
     const tileUrl = await getLiveWeatherRadarTileUrl(isLowTier);
     if (!tileUrl || !map || !map.isStyleLoaded()) return;
+    if (shouldAbort && shouldAbort()) return;
 
     if (!map.getSource("rainviewer-radar")) {
       map.addSource("rainviewer-radar", {
@@ -866,35 +873,38 @@ let cachedDeepStateFrontlineGeoJSON: any | null = (() => {
   } catch {}
   return null;
 })();
-let deepStateFetchStarted = false;
+let deepStateFetchInFlight = false;
 let deepStateLastAttemptAt = 0;
+let deepStateLastSuccessAt = 0;
 
 const loadLiveDeepStateFrontline = (map: maplibregl.Map) => {
   const now = Date.now();
-  if (deepStateFetchStarted) return;
+  if (deepStateFetchInFlight) return;
+  if (deepStateLastSuccessAt > 0 && now - deepStateLastSuccessAt < 15 * 60_000) return;
   if (deepStateLastAttemptAt > 0 && now - deepStateLastAttemptAt < 60_000) return;
-  deepStateFetchStarted = true;
+  deepStateFetchInFlight = true;
   deepStateLastAttemptAt = now;
   fetchWithTimeout("/api/frontline", 6_000)
     .then((r) => (r.ok ? r.json() : null))
     .then((data) => {
       if (data?.ok && data.geojson?.type === "FeatureCollection" && Array.isArray(data.geojson.features) && data.geojson.features.length > 0) {
         cachedDeepStateFrontlineGeoJSON = data.geojson;
+        deepStateLastSuccessAt = Date.now();
         try {
-          sessionStorage.setItem("eye-radar-frontline-v1", JSON.stringify({ ts: Date.now(), geojson: data.geojson }));
+          sessionStorage.setItem("eye-radar-frontline-v1", JSON.stringify({ ts: deepStateLastSuccessAt, geojson: data.geojson }));
         } catch {}
         try {
+          if (!(map as any).style || (map as any)._removed) return;
           const src = map.getSource("ukraine-occupied-zone") as maplibregl.GeoJSONSource | undefined;
           if (src && typeof src.setData === "function") {
             src.setData(cachedDeepStateFrontlineGeoJSON);
           }
         } catch {}
-      } else {
-        deepStateFetchStarted = false;
       }
     })
-    .catch(() => {
-      deepStateFetchStarted = false;
+    .catch(() => {})
+    .finally(() => {
+      deepStateFetchInFlight = false;
     });
 };
 
@@ -1098,7 +1108,7 @@ const drawTacticalImpactMarker = (
     ctx.strokeStyle = isImpact ? "rgba(239, 68, 68, 0.7)" : "rgba(56, 189, 248, 0.7)";
     ctx.lineWidth = 1;
     ctx.beginPath();
-    ctx.roundRect(pillX, pillY, pillW, pillH, 3);
+    drawRoundRectPath(ctx, pillX, pillY, pillW, pillH, 3);
     ctx.fill();
     ctx.stroke();
 
@@ -1353,10 +1363,6 @@ export const MapView = memo(({
   alertStatusRef.current = alertStatus;
 
   useEffect(() => {
-    renderRef.current?.();
-  }, [packets]);
-
-  useEffect(() => {
     const map = mapRef.current;
     if (map && (map as any).style) {
       syncUkraineAlerts(
@@ -1367,7 +1373,8 @@ export const MapView = memo(({
         missileThreatOblasts
       );
     }
-    syncRenderRef.current?.() ?? renderRef.current?.();
+    if (syncRenderRef.current) syncRenderRef.current();
+    else renderRef.current?.();
   }, [activeAlerts, missileThreatOblasts, showAlerts, alertStatus]);
 
   useEffect(() => {
@@ -1375,7 +1382,8 @@ export const MapView = memo(({
     if (map && (map as any).style) {
       syncUkraineBorders(map, showFrontline !== false);
     }
-    syncRenderRef.current?.() ?? renderRef.current?.();
+    if (syncRenderRef.current) syncRenderRef.current();
+    else renderRef.current?.();
   }, [showFrontline]);
 
   const timelineOffsetRef = useRef(timelineOffsetSec);
@@ -1419,6 +1427,35 @@ export const MapView = memo(({
 
   const onStopFollowRef = useRef(onStopFollow);
   onStopFollowRef.current = onStopFollow;
+
+  // Real target-following camera lock; user drag cancels following immediately.
+  useEffect(() => {
+    if (!followingTargetId) return;
+    const map = mapRef.current;
+    if (!map || !(map as any).style) return;
+    const target = packets.find((p) => p[0] === followingTargetId) || trackStore.getTrack(followingTargetId);
+    if (target && Number.isFinite(target[2]) && Number.isFinite(target[3]) && !map.isMoving()) {
+      const center = map.getCenter();
+      if (Math.hypot(center.lng - target[3], center.lat - target[2]) > 0.0005) {
+        map.easeTo({ center: [target[3], target[2]], duration: 400, essential: true });
+      }
+    }
+  }, [followingTargetId, packets]);
+
+  useEffect(() => {
+    if (!followingTargetId) return;
+    const map = mapRef.current;
+    if (!map) return;
+    const handleDragStart = () => {
+      onStopFollowRef.current?.();
+    };
+    map.on("dragstart", handleDragStart);
+    return () => {
+      try {
+        map.off("dragstart", handleDragStart);
+      } catch {}
+    };
+  }, [followingTargetId]);
 
   const isPickingLocationRef = useRef(isPickingLocation);
   isPickingLocationRef.current = isPickingLocation;
@@ -1928,6 +1965,25 @@ export const MapView = memo(({
     map.on("click", handleMapClick);
     map.on("mousemove", handleMouseMove);
 
+    const glCanvas = map.getCanvas();
+    const handleContextLost = (e: Event) => {
+      e.preventDefault();
+    };
+    const handleContextRestored = () => {
+      resizeCanvasSafe();
+      syncUkraineBorders(map, showFrontlineRef.current !== false);
+      syncUkraineAlerts(
+        map,
+        activeAlertsRef.current,
+        showAlertsRef.current === true,
+        alertStatusRef.current !== "fresh",
+        missileThreatOblastsRef.current
+      );
+      renderRef.current?.();
+    };
+    glCanvas.addEventListener("webglcontextlost", handleContextLost, false);
+    glCanvas.addEventListener("webglcontextrestored", handleContextRestored, false);
+
     // Initial resize right away
     resizeCanvasSafe();
 
@@ -1937,6 +1993,8 @@ export const MapView = memo(({
       resizeObserver?.disconnect();
       window.removeEventListener("resize", handleWindowResize);
       window.Telegram?.WebApp?.offEvent?.("viewportChanged", handleWindowResize);
+      glCanvas.removeEventListener("webglcontextlost", handleContextLost);
+      glCanvas.removeEventListener("webglcontextrestored", handleContextRestored);
       map.off("click", handleMapClick);
       map.off("mousemove", handleMouseMove);
       map.off("move", triggerInstantRedraw);
@@ -2000,7 +2058,12 @@ export const MapView = memo(({
           alertStatusRef.current !== "fresh",
           missileThreatOblastsRef.current
         );
-        void syncWeatherLayer(map, Boolean(showWeatherRef.current), performanceTierRef.current === "LOW");
+        void syncWeatherLayer(
+          map,
+          Boolean(showWeatherRef.current),
+          performanceTierRef.current === "LOW",
+          () => !showWeatherRef.current
+        );
         if (renderRef.current) {
           renderRef.current();
         }
@@ -2008,6 +2071,10 @@ export const MapView = memo(({
       map.setStyle(resolved.style);
       map.once("style.load", syncAllOverlays);
       map.once("idle", syncAllOverlays);
+      return () => {
+        map.off("style.load", syncAllOverlays);
+        map.off("idle", syncAllOverlays);
+      };
     }
   }, [mapStyleUrl, pmtilesUrl, preferLocalPmtiles, performanceTier, visionMode]);
 
@@ -2015,23 +2082,35 @@ export const MapView = memo(({
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
+    let cancelled = false;
     const isLow = performanceTier === "LOW";
+    const applyWeather = () => {
+      if (cancelled) return;
+      void syncWeatherLayer(
+        map,
+        Boolean(showWeatherRef.current),
+        isLow,
+        () => cancelled || !showWeatherRef.current
+      );
+    };
     if (map.isStyleLoaded()) {
-      void syncWeatherLayer(map, Boolean(showWeather), isLow);
+      applyWeather();
     } else {
-      map.once("styledata", () => {
-        void syncWeatherLayer(map, Boolean(showWeather), isLow);
-      });
+      map.once("styledata", applyWeather);
     }
+    return () => {
+      cancelled = true;
+      map.off("styledata", applyWeather);
+    };
   }, [performanceTier, showWeather, visionMode]);
 
   // 4. Tactical Frontline layer visibility synchronization
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
-    const visibility = showFrontline !== false ? "visible" : "none";
     const layerIds = ["frontline-occupied-fill", "frontline-occupied-outline", "frontline-glow", "frontline-dash", "frontline-core"];
     const applyVisibility = () => {
+      const visibility = showFrontlineRef.current !== false ? "visible" : "none";
       for (const id of layerIds) {
         try {
           if (map.getLayer(id)) {
@@ -2045,6 +2124,9 @@ export const MapView = memo(({
     } else {
       map.once("styledata", applyVisibility);
     }
+    return () => {
+      map.off("styledata", applyVisibility);
+    };
   }, [showFrontline, visionMode]);
 
   // 5. Initial viewport is preserved at Ukraine + 120km operational border buffer
@@ -2696,7 +2778,8 @@ export const MapView = memo(({
                   "#94a3b8",
                   true,
                   false,
-                  placedPillBoxes
+                  placedPillBoxes,
+                  ratio
                 );
               } else {
                 drawCivilAviationMuted(ctx, cItem.targetX, cItem.targetY, cItem.screenHeadingDeg);
@@ -2816,7 +2899,8 @@ export const MapView = memo(({
                 item.color,
                 item.isSelected,
                 item.isSensor,
-                placedPillBoxes
+                placedPillBoxes,
+                ratio
               );
             }
           }
@@ -2871,7 +2955,8 @@ export const MapView = memo(({
                 item.color,
                 item.isSelected,
                 item.isSensor,
-                placedPillBoxes
+                placedPillBoxes,
+                ratio
               );
             }
           }
@@ -2985,16 +3070,6 @@ export const MapView = memo(({
 
         // 2.5 Active layer status is handled by HTML operational-sector-badge in App.tsx
 
-        // 3. Draw Active Reconnaissance Satellites (Persona-3, Bars-M, Lotos-S1, Kondor-FKA) - throttled to 1s
-        // Skip satellite recon layer in LOW performance tier
-        if (performanceTierRef.current !== "LOW" && showSatellitesRef.current !== false) {
-          if (now - lastSatCalcRef.current > 1000 || cachedSatellitesRef.current.length === 0) {
-            lastSatCalcRef.current = now;
-            cachedSatellitesRef.current = calculateSatellitePositions(now);
-          }
-          drawSatelliteReconLayer(ctx, map, cachedSatellitesRef.current, now, width, height);
-        }
-
         // 4. Adaptive render scheduler:
         // If map is moving/zooming/rotating/pitching, or if there are moving targets (speed > 2), or active sensor pulse, or settle frames left:
         // continue the rAF loop at adaptive tier rate.
@@ -3035,9 +3110,9 @@ export const MapView = memo(({
     // Kick off initial frame
     requestRender();
 
-    // 2s idle heartbeat: smoothly updates solar elevation & clock without waking heavy GPU loop
+    // 2s idle heartbeat: smoothly updates solar elevation & clock only while visible in satellite mode
     idleHeartbeatTimer = setInterval(() => {
-      if (!isLoopRunning) {
+      if (!document.hidden && visionModeRef.current === "satellite" && !isLoopRunning) {
         requestRender();
       }
     }, 2000);
@@ -3063,6 +3138,9 @@ export const MapView = memo(({
       isLoopRunning = false;
       syncRenderRef.current = null;
       renderRef.current = null;
+      if ((window as any).__eyeRadarWakeCanvas === requestRender) {
+        delete (window as any).__eyeRadarWakeCanvas;
+      }
     };
   }, []);
 

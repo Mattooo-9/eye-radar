@@ -1,11 +1,13 @@
 import { createHash } from "node:crypto";
 import { destinationPoint, haversineMeters } from "../domain/geo.js";
+import { isProtectedDefenseInfrastructureText } from "../domain/opsecGuard.js";
 import type { Observation, TrackType } from "../domain/types.js";
 import {
   deobfuscateCyrillic,
   findCityInText,
   findDirectionInText,
   findGeoContextInText,
+  isControlledUkraineLocation,
   normalizeUkText,
   UKRAINE_CITIES
 } from "../sources/ukraineGeo.js";
@@ -70,9 +72,23 @@ const coordinatePattern =
 
 const detectType = (text: string): TrackType => {
   const lower = deobfuscateCyrillic(text).toLowerCase();
+  // Prioritize explicit Geran-2/3/4/5 drone designations even when headlines write "Ракета Герань-5"
+  if (/геран[ьі]?\s*-?\s*[2345](?!\d)|geran\s*-?\s*[2345](?!\d)|shahed-?\s*(?:136|238)/i.test(lower)) {
+    return "uav";
+  }
+  const hasCyrBoundary = (kw: string): boolean => {
+    const esc = kw.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    return new RegExp(`(?:^|[^а-яіїєґa-z0-9'’])${esc}(?=$|[^а-яіїєґa-z0-9'’])`, "i").test(lower);
+  };
   for (const group of typeByKeyword) {
     for (const kw of group.keywords) {
-      if (lower.includes(kw)) {
+      if (kw === "каб") {
+        if (/(?:^|[^а-яіїєґa-z0-9'’])каб(?:а|у|и|ів|ом|ами|ах)?(?=$|[^а-яіїєґa-z0-9'’])/i.test(lower)) {
+          return group.type;
+        }
+      } else if (kw === "крило" || kw === "с-300" || kw === "с-400") {
+        if (hasCyrBoundary(kw)) return group.type;
+      } else if (kw === "ракета" ? /ракет[аиуеоюя]/i.test(lower) : kw === "балістика" ? /баліст/i.test(lower) : lower.includes(kw)) {
         return group.type;
       }
     }
@@ -86,7 +102,7 @@ function classifyKinematics(effectiveType: TrackType, text: string): {
   maxAgeMs: number;
 } {
   const lower = deobfuscateCyrillic(text).toLowerCase();
-  const isReactive = lower.includes("реактив") || lower.includes("герань-5");
+  const isReactive = lower.includes("реактив") || /геран[ьі]?\s*-?\s*[35](?!\d)|geran\s*-?\s*[35](?!\d)|shahed-?\s*238/i.test(lower);
   const isExplicitShahed = lower.includes("шахед") || lower.includes("shahed") || lower.includes("герань") || lower.includes("мопед");
   const isStrikeUav = lower.includes("ударн");
   const isRecon = lower.includes("розвід") || lower.includes("zala") || lower.includes("supercam") || lower.includes("орлан");
@@ -260,25 +276,35 @@ const isNonThreatPost = (text: string): boolean => {
  * Parses a single observation clause cleanly at timestamp `now` without using wall-clock shifts.
  */
 export const parseOsintText = (text: string, now = Date.now()): Observation[] => {
+  if (!text || isProtectedDefenseInfrastructureText(text)) return [];
   const observations: Observation[] = [];
 
-  // 1. Explicit coordinate regex matches
+  // 1. Explicit coordinate regex matches (strictly inside Ukrainian-controlled territory)
   for (const match of text.matchAll(coordinatePattern)) {
     const groups = match.groups;
     if (!groups || !groups.lat || !groups.lon) {
       continue;
     }
+    const lat = Number(groups.lat);
+    const lon = Number(groups.lon);
+    if (!Number.isFinite(lat) || !Number.isFinite(lon) || !isControlledUkraineLocation(lat, lon)) {
+      continue;
+    }
+    const parsedHdg = groups.heading ? Number(groups.heading) : undefined;
+    const validHeading = parsedHdg !== undefined && Number.isFinite(parsedHdg) && parsedHdg >= 0 && parsedHdg < 360 ? parsedHdg : undefined;
+    const parsedSpd = groups.speed ? Number(groups.speed) : undefined;
+    const validSpeed = parsedSpd !== undefined && Number.isFinite(parsedSpd) && parsedSpd >= 0 ? parsedSpd : undefined;
 
     const rawType = groups.typeKeyword ? detectType(groups.typeKeyword) : detectType(text);
-    const id = groups.id || `osint-${createHash("sha1").update(`${groups.lat}:${groups.lon}:${now}`).digest("hex").slice(0, 8)}`;
+    const id = groups.id || `osint-${createHash("sha1").update(`${groups.lat}:${groups.lon}`).digest("hex").slice(0, 8)}`;
 
     observations.push({
       id,
       type: rawType !== "unknown" ? rawType : "uav",
-      lat: Number(groups.lat),
-      lon: Number(groups.lon),
-      heading: groups.heading ? Number(groups.heading) : undefined,
-      speed: groups.speed ? Number(groups.speed) : undefined,
+      lat,
+      lon,
+      heading: validHeading,
+      speed: validSpeed,
       timestamp: now,
       source: "osint",
       confidence: 0.85,
@@ -519,7 +545,7 @@ export const parseOsintImpact = (
   publishedAt: number,
   defaultRegion?: string
 ): ParsedOsintImpact | null => {
-  if (!rawText || isNonThreatPost(rawText) || isStandDownMessage(rawText)) return null;
+  if (!rawText || isNonThreatPost(rawText) || isStandDownMessage(rawText) || isProtectedDefenseInfrastructureText(rawText)) return null;
   const deob = deobfuscateCyrillic(rawText);
   const lower = deob.toLowerCase();
 
@@ -533,21 +559,15 @@ export const parseOsintImpact = (
     lower.includes("відпрацювала ппо");
 
   const isImpact =
-    lower.includes("вибух у") ||
-    lower.includes("вибухи у") ||
-    lower.includes("вибух в") ||
-    lower.includes("вибухи в") ||
+    /(?:^|[^а-яіїєґ'’])(?:вибухи?|приліт|прильот[иу]?)\s+[ув](?=$|[^а-яіїєґ'’])/i.test(lower) ||
     lower.includes("чутно вибух") ||
-    lower.includes("приліт у") ||
-    lower.includes("приліт в") ||
-    lower.includes("прильот") ||
     lower.includes("влучання");
 
   if (!isIntercept && !isImpact) return null;
 
   const geo = findGeoContextInText(deob, defaultRegion);
   const anchor = geo.destination ?? geo.primary;
-  if (!anchor) return null;
+  if (!anchor || !isControlledUkraineLocation(anchor.point.lat, anchor.point.lon)) return null;
 
   const detected = detectType(deob);
   const targetType: TrackType = detected !== "unknown" ? detected : "uav";

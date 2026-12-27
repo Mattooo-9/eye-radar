@@ -67,8 +67,8 @@ export class IntelligenceStore {
         const placeholders = batch.map((item, idx) => {
           const b = idx * 11;
           values.push(
-            item.postRef,
-            item.channel,
+            String(item.postRef).slice(0, 128),
+            String(item.channel).slice(0, 64),
             item.text.slice(0, 1000),
             item.publishedAt,
             item.targetType ? String(item.targetType).slice(0, 32) : null,
@@ -130,6 +130,11 @@ export class IntelligenceStore {
         for (const row of rows) {
           this.memoryBulletins.set(row.postRef, row);
         }
+        while (this.memoryBulletins.size > this.maxMemoryBulletins) {
+          const oldest = this.memoryBulletins.keys().next().value;
+          if (oldest === undefined) break;
+          this.memoryBulletins.delete(oldest);
+        }
         return rows;
       } catch (err: any) {
         console.warn("⚠️ IntelligenceStore loadRecentBulletins warning:", err?.message || err);
@@ -151,14 +156,17 @@ export class IntelligenceStore {
     this.memoryBulletins.clear();
   }
 
+  private isRecordingSnapshot = false;
+
   async recordTrackSnapshot(tracks: TrackState[], now = Date.now()): Promise<void> {
-    if (now - this.lastSnapshotAt < 30_000) return;
+    if (this.isRecordingSnapshot || now - this.lastSnapshotAt < 30_000) return;
     const realTracks = tracks.filter((t) => !t.isSynthetic);
     if (realTracks.length === 0) return;
 
     const pool = getPool();
     if (!pool) return;
 
+    this.isRecordingSnapshot = true;
     try {
       const compact = realTracks.map((t) => ({
         id: t.id,
@@ -186,6 +194,8 @@ export class IntelligenceStore {
       await this.pruneOldRecordsIfDue(now);
     } catch (err: any) {
       console.warn("⚠️ IntelligenceStore recordTrackSnapshot warning:", err?.message || err);
+    } finally {
+      this.isRecordingSnapshot = false;
     }
   }
 

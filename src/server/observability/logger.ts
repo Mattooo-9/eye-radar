@@ -26,10 +26,13 @@ export const logger = pino({
   redact: {
     paths: [
       "req.headers.authorization",
+      "req.headers.cookie",
       "req.headers['x-api-key']",
       "req.headers['x-telegram-init-data']",
       "req.headers['x-telegram-bot-api-secret-token']",
       "headers.authorization",
+      "headers.cookie",
+      "headers['x-api-key']",
       "headers['x-telegram-init-data']",
       "headers['x-telegram-bot-api-secret-token']",
       "token",
@@ -38,9 +41,18 @@ export const logger = pino({
       "secret",
       "signature",
       "databaseUrl",
+      "DATABASE_URL",
+      "ADMIN_API_KEY",
+      "CRON_SECRET",
+      "PRIVATE_INTEL_TOKEN",
+      "initData",
       "password",
       "chatId",
-      "chat_id"
+      "chat_id",
+      "userId",
+      "user_id",
+      "lat",
+      "lon",
     ],
     censor: "[REDACTED]"
   }

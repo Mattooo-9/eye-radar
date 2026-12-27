@@ -1,4 +1,4 @@
-import { Suspense, lazy, useEffect, useState } from "react";
+import { Suspense, lazy, useEffect, useRef, useState } from "react";
 import type { TrackPacket } from "../hooks/useWsRadar";
 import type { TrustedLocation } from "../location/useTrustedLocation";
 import { bearingDegrees, haversineMeters } from "../lib/geo";
@@ -74,6 +74,15 @@ export const TargetCard = ({
   const [showInspector, setShowInspector] = useState(false);
   const [copied, setCopied] = useState(false);
   const [liveDiag, setLiveDiag] = useState<LiveDiagnosticSnippet | null>(null);
+  const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copiedTimerRef.current) {
+        clearTimeout(copiedTimerRef.current);
+      }
+    };
+  }, []);
 
   const [
     id,
@@ -100,7 +109,10 @@ export const TargetCard = ({
       };
     }
     const diagPath = `/api/tracks/${encodeURIComponent(id)}/diagnostic`;
+    let diagInFlight = false;
     const loadDiag = () => {
+      if (diagInFlight) return;
+      diagInFlight = true;
       fetchWithTimeout(diagPath, 5000)
         .then((r) => (r.ok ? r.json() : null))
         .catch(() => null)
@@ -119,7 +131,10 @@ export const TargetCard = ({
             evidence: Array.isArray(diag.evidence) ? diag.evidence.map(String) : undefined
           });
         })
-        .catch(() => {});
+        .catch(() => {})
+        .finally(() => {
+          diagInFlight = false;
+        });
     };
     loadDiag();
     const timer = window.setInterval(loadDiag, 10_000);
@@ -148,12 +163,11 @@ export const TargetCard = ({
   const isUnverified = meta.dataCategory === "unverified_report";
 
   // Strictly separate physically measured sensor telemetry (ADS-B) from district/text OSINT notices
-  const hasMeasuredSpeed = isSensor
-    ? speed > 0 || liveDiag?.measuredSpeed !== undefined
-    : liveDiag?.measuredSpeed !== undefined;
-  const measuredSpeedKmh = hasMeasuredSpeed
-    ? Math.round((liveDiag?.measuredSpeed ?? speed) * 3.6)
-    : null;
+  const effectiveSpeedMs = isSensor
+    ? (typeof liveDiag?.measuredSpeed === "number" ? liveDiag.measuredSpeed : speed)
+    : (typeof liveDiag?.measuredSpeed === "number" ? liveDiag.measuredSpeed : 0);
+  const hasMeasuredSpeed = Number.isFinite(effectiveSpeedMs) && effectiveSpeedMs > 0;
+  const measuredSpeedKmh = hasMeasuredSpeed ? Math.round(effectiveSpeedMs * 3.6) : null;
 
   const actualAltM = isSensor
     ? liveDiag?.measuredAltitude ?? (altitude !== undefined && altitude !== null && altitude > 0 ? altitude : null)
@@ -161,13 +175,13 @@ export const TargetCard = ({
   const altSummary = getAltitudeAnalysis(actualAltM);
 
   const resolvedHeading =
-    typeof liveDiag?.measuredHeading === "number" && Number.isFinite(liveDiag.measuredHeading)
+    typeof liveDiag?.measuredHeading === "number" && Number.isFinite(liveDiag.measuredHeading) && liveDiag.measuredHeading >= 0
       ? liveDiag.measuredHeading
       : typeof heading === "number" && Number.isFinite(heading) && heading >= 0
       ? heading
       : undefined;
   const hasKnownHeading = isSensor
-    ? typeof resolvedHeading === "number" && (speed > 0 || liveDiag?.measuredHeading !== undefined)
+    ? typeof resolvedHeading === "number" && (effectiveSpeedMs > 0 || liveDiag?.measuredHeading !== undefined)
     : typeof resolvedHeading === "number";
   const headingDesc = getHeadingVectorDescription(
     resolvedHeading ?? 0,
@@ -176,8 +190,8 @@ export const TargetCard = ({
 
   const nearestLandmark = findNearestLandmark(lat, lon);
   const destinationPrediction =
-    isSensor && hasMeasuredSpeed && hasKnownHeading && speed > 5
-      ? predictDestinationLandmark(lat, lon, heading, speed)
+    isSensor && hasMeasuredSpeed && hasKnownHeading && resolvedHeading !== undefined && effectiveSpeedMs > 5
+      ? predictDestinationLandmark(lat, lon, resolvedHeading, effectiveSpeedMs)
       : null;
 
   let distanceKm: number | null = null;
@@ -187,11 +201,11 @@ export const TargetCard = ({
     const distMeters = haversineMeters({ lat, lon }, { lat: location.lat, lon: location.lon });
     distanceKm = Math.round(distMeters / 1000);
 
-    if (isSensor && hasMeasuredSpeed && hasKnownHeading && speed > 5) {
+    if (isSensor && hasMeasuredSpeed && hasKnownHeading && resolvedHeading !== undefined && effectiveSpeedMs > 5) {
       const bearingToUser = bearingDegrees({ lat, lon }, { lat: location.lat, lon: location.lon });
-      const angleDiff = Math.min(Math.abs(heading - bearingToUser), 360 - Math.abs(heading - bearingToUser));
+      const angleDiff = Math.abs(((((resolvedHeading - bearingToUser) % 360) + 540) % 360) - 180);
       if (angleDiff <= 50) {
-        const radialSpeed = speed * Math.cos((angleDiff * Math.PI) / 180);
+        const radialSpeed = effectiveSpeedMs * Math.cos((angleDiff * Math.PI) / 180);
         if (radialSpeed > 2) {
           etaMinutes = Math.max(1, Math.round(distMeters / radialSpeed / 60));
         }
@@ -209,7 +223,11 @@ export const TargetCard = ({
       ?.writeText(text)
       .then(() => {
         setCopied(true);
-        setTimeout(() => setCopied(false), 2000);
+        if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current);
+        copiedTimerRef.current = setTimeout(() => {
+          setCopied(false);
+          copiedTimerRef.current = null;
+        }, 2000);
       })
       .catch(() => {});
   };
@@ -332,7 +350,7 @@ export const TargetCard = ({
             <div className="metric">
               <span className="label">Швидкість</span>
               <span className="value highlight">{`${measuredSpeedKmh} км/год`}</span>
-              <span className="sub-value">Транспондер ADS-B</span>
+              <span className="sub-value">{isSensor ? "Транспондер ADS-B" : "Оцінка / зведення"}</span>
             </div>
           )}
 

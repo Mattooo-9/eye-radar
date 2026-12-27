@@ -67,17 +67,20 @@ function mapRelayType(rawType?: string | null, rawSub?: string | null, text = ""
   if (/гербер|пароді|імітат|decoy/.test(combined)) {
     return { trackType: "uav", modelUk: "БпЛА (імітатор / Гербера)", explicit: true };
   }
-  if (/геран[ьі]?\s*-?\s*5|geran\s*-?\s*5/.test(combined)) {
+  if (/геран[ьі]?\s*-?\s*5(?!\d)|geran\s*-?\s*5(?!\d)/.test(combined)) {
     return { trackType: "uav", modelUk: "Герань-5 (реактивний БпЛА)", explicit: true };
   }
-  if (/геран[ьі]?\s*-?\s*4|geran\s*-?\s*4/.test(combined)) {
+  if (/геран[ьі]?\s*-?\s*4(?!\d)|geran\s*-?\s*4(?!\d)/.test(combined)) {
     return { trackType: "uav", modelUk: "Герань-4 (ударний БпЛА)", explicit: true };
   }
-  if (/shahed_jet|drone_jet|shahed-?238|реактив/.test(combined)) {
+  if (/геран[ьі]?\s*-?\s*3(?!\d)|geran\s*-?\s*3(?!\d)/.test(combined)) {
+    return { trackType: "uav", modelUk: "Герань-3 (реактивний БпЛА)", explicit: true };
+  }
+  if (/shahed_jet|drone_jet|shahed-?\s*238|реактив/.test(combined)) {
     return { trackType: "uav", modelUk: "Реактивний БпЛА", explicit: true };
   }
   if (/uav|drone|бпла|дрон|shahed|шахед|геран/.test(combined)) {
-    const namedShahed = /shahed|шахед|геран/.test(`${rawType ?? ""} ${text}`.toLowerCase());
+    const namedShahed = /shahed|шахед|геран/.test(`${rawType ?? ""} ${rawSub ?? ""} ${text}`.toLowerCase());
     return {
       trackType: "uav",
       modelUk: namedShahed ? "Ударний БпЛА (Shahed / Герань)" : "БпЛА (тип не уточнено)",
@@ -142,7 +145,7 @@ export async function fetchNeptunRelays(now = Date.now()): Promise<{ items: Cons
         presumptiveCourse?: boolean;
       }>;
     };
-    if (!Array.isArray(data.threats)) throw new Error("neptun invalid schema");
+    if (!data || !Array.isArray(data.threats)) throw new Error("neptun invalid schema");
     const out: ConsensusCandidate[] = [];
     for (const t of data.threats) {
       if (t.status && t.status !== "active") continue;
@@ -151,7 +154,8 @@ export async function fetchNeptunRelays(now = Date.now()): Promise<{ items: Cons
       const ts = t.updatedAt ? Date.parse(t.updatedAt) : NaN;
       if (!Number.isFinite(ts) || now - ts > MAX_RELAY_AGE_MS || ts > now + 120_000) continue;
       const rawText = sanitizeSnippet(`${t.title ?? ""} ${t.explanationShort ?? ""}`);
-      if (isProtectedDefenseInfrastructureText(rawText) || isCitizenAirDefenseOrMilitaryReport("", rawText)) continue;
+      const opsecProbe = `${rawText} ${t.locality ?? ""} ${t.district ?? ""} ${t.region ?? ""}`;
+      if (isProtectedDefenseInfrastructureText(opsecProbe) || isCitizenAirDefenseOrMilitaryReport("", opsecProbe)) continue;
       const mapped = mapRelayType(t.type, "", t.title ?? "");
       const hasHeading = typeof t.heading === "number" && Number.isFinite(t.heading) && t.heading >= 0 && t.heading <= 360;
       const uncM =
@@ -203,7 +207,7 @@ export async function fetchMapaUaRelays(now = Date.now()): Promise<{ items: Cons
         trail?: Array<[number, number, number]>;
       }>;
     };
-    if (!Array.isArray(data.objects)) throw new Error("mapa.ua invalid schema");
+    if (!data || !Array.isArray(data.objects)) throw new Error("mapa.ua invalid schema");
     const out: ConsensusCandidate[] = [];
     for (const o of data.objects) {
       if (o.status !== "active") continue;
@@ -214,7 +218,8 @@ export async function fetchMapaUaRelays(now = Date.now()): Promise<{ items: Cons
         : NaN;
       if (!Number.isFinite(lastSeenMs) || now - lastSeenMs > MAX_RELAY_AGE_MS || lastSeenMs > now + 120_000) continue;
       const cleanTitle = sanitizeSnippet(o.title);
-      if (isProtectedDefenseInfrastructureText(cleanTitle) || isCitizenAirDefenseOrMilitaryReport("", cleanTitle)) continue;
+      const opsecProbe = `${cleanTitle} ${o.to_city ?? ""}`;
+      if (isProtectedDefenseInfrastructureText(opsecProbe) || isCitizenAirDefenseOrMilitaryReport("", opsecProbe)) continue;
       const mapped = mapRelayType(o.kind, o.subkind, cleanTitle);
       const hasHeading = typeof o.heading === "number" && Number.isFinite(o.heading) && o.heading >= 0 && o.heading <= 360;
       const trail: Array<[number, number, number]> = [];
@@ -287,7 +292,8 @@ export async function fetchUaAlertRelays(now = Date.now()): Promise<{ items: Con
       const ts = tsStr ? Date.parse(tsStr) : NaN;
       if (!Number.isFinite(ts) || now - ts > MAX_RELAY_AGE_MS || ts > now + 120_000) continue;
       const cleanText = sanitizeSnippet(t.source?.text);
-      if (isProtectedDefenseInfrastructureText(cleanText) || isCitizenAirDefenseOrMilitaryReport("", cleanText)) continue;
+      const opsecProbe = `${cleanText} ${t.current?.name ?? ""} ${t.destination?.name ?? ""}`;
+      if (isProtectedDefenseInfrastructureText(opsecProbe) || isCitizenAirDefenseOrMilitaryReport("", opsecProbe)) continue;
 
       // Never upgrade generic drone to Shahed-136/238 unless upstream marks type_explicit === true
       const mapped = t.type_explicit

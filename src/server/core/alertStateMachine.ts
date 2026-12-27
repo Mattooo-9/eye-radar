@@ -22,10 +22,12 @@ export interface TrackStateRecord {
   chatId: number;
   trackId: string;
   state: ThreatState;
+  lastNotifiedState?: ThreatState;
   previousState?: ThreatState;
   lastNotifiedAt: number;
   lastStateChangeAt: number;
   lastDistanceKm: number;
+  minDistanceKm: number;
   lastHeadingDeg: number;
   consecutiveDivergingCount: number;
   lastEvaluatedAt: number;
@@ -48,6 +50,30 @@ export class AlertStateMachine {
     const key = this.getKey(pref.chatId, track.id);
     const existing = this.lifecycles.get(key);
 
+    if (
+      !Number.isFinite(track.lat) ||
+      !Number.isFinite(track.lon) ||
+      !Number.isFinite(pref.lat) ||
+      !Number.isFinite(pref.lon) ||
+      !Number.isFinite(pref.radiusKm) ||
+      pref.radiusKm <= 0
+    ) {
+      return {
+        trackId: track.id,
+        chatId: pref.chatId,
+        state: existing?.state ?? "NEW",
+        previousState: existing?.state,
+        shouldNotify: false,
+        reason: "invalid_coordinates",
+        distanceKm: 0,
+        etaMinutes: null,
+        bearingDeg: 0,
+        speedKmh: 0,
+        targetModel: track.model || track.type.toUpperCase(),
+        targetType: track.type
+      };
+    }
+
     const distMeters = haversineMeters(
       track.lat,
       track.lon,
@@ -56,7 +82,8 @@ export class AlertStateMachine {
     );
     const distanceKm = Math.round((distMeters / 1000) * 10) / 10;
     const bearing = Math.round(bearingDegrees(track.lat, track.lon, pref.lat, pref.lon));
-    const speedKmh = Math.round(track.speed * 3.6);
+    const safeSpeed = Number.isFinite(track.speed) && track.speed >= 0 ? track.speed : 0;
+    const speedKmh = Math.round(safeSpeed * 3.6);
 
     const hasKnownHeading = typeof track.heading === "number" && Number.isFinite(track.heading) && track.heading >= 0;
     const isOsint = track.dataCategory === "osint_message" || track.evidenceFamilies?.includes("osint");
@@ -69,20 +96,23 @@ export class AlertStateMachine {
     const approachingAreaCapKm = isMissile ? Math.max(pref.radiusKm, 55.0) : Math.min(pref.radiusKm, 30.0);
     const clearedMarginKm = isMissile ? Math.max(pref.radiusKm + 55, 90) : pref.radiusKm + 25;
 
-    // Calculate angular divergence between track heading and bearing to user (only when heading is genuinely known)
-    const headingDiff = hasKnownHeading ? Math.abs(bearing - track.heading) : 0;
-    const angularDivergence = hasKnownHeading ? Math.min(headingDiff, 360 - headingDiff) : 0;
-    const isClosing = hasKnownHeading && angularDivergence <= 65 && (track.speed > 5 || (isOsint && distanceKm <= approachingRadiusKm));
+    // Signed mod-360 angular divergence between track heading and bearing to user (only when heading is genuinely known)
+    const angularDivergence = hasKnownHeading
+      ? Math.abs(((((bearing - track.heading) % 360) + 540) % 360) - 180)
+      : 0;
+    const isClosing = hasKnownHeading && angularDivergence <= 65 && (safeSpeed > 5 || (isOsint && distanceKm <= approachingRadiusKm));
 
     // Calculate effective closing speed along user line-of-sight
-    const closingSpeedMs = isClosing && track.speed > 3 ? track.speed * Math.cos((angularDivergence * Math.PI) / 180) : 0;
+    const closingSpeedMs = isClosing && safeSpeed > 3 ? safeSpeed * Math.cos((angularDivergence * Math.PI) / 180) : 0;
     const etaMinutes = closingSpeedMs > 3 ? Math.round((distMeters / closingSpeedMs / 60) * 10) / 10 : null;
 
     let previousState: ThreatState | undefined = existing?.state;
+    const prevMinDist = existing?.minDistanceKm ?? distanceKm;
+    const minDistanceKm = Math.min(prevMinDist, distanceKm);
     let consecutiveDiverging = existing?.consecutiveDivergingCount ?? 0;
-    if (existing && distanceKm > existing.lastDistanceKm + 0.5) {
+    if (existing && distanceKm > prevMinDist + 1.0) {
       consecutiveDiverging++;
-    } else if (existing && distanceKm < existing.lastDistanceKm - 0.5) {
+    } else if (existing && distanceKm <= prevMinDist + 0.2) {
       consecutiveDiverging = 0;
     }
 
@@ -129,10 +159,10 @@ export class AlertStateMachine {
       } else {
         reason = "initial_new_silent";
       }
-    } else if (nextState !== previousState) {
-      // State transition occurred
+    } else if (nextState !== previousState || (nextState === "CRITICAL" && existing.lastNotifiedState !== "CRITICAL")) {
+      // State transition occurred — escalation to CRITICAL always bypasses cooldown so imminent danger is never swallowed
       if (nextState === "CRITICAL") {
-        shouldNotify = cooldownElapsed;
+        shouldNotify = existing.lastNotifiedState !== "CRITICAL" || cooldownElapsed;
         reason = "transition_to_critical";
       } else if (nextState === "APPROACHING") {
         shouldNotify = cooldownElapsed;
@@ -162,10 +192,12 @@ export class AlertStateMachine {
       chatId: pref.chatId,
       trackId: track.id,
       state: nextState,
+      lastNotifiedState: shouldNotify ? nextState : existing?.lastNotifiedState,
       previousState,
       lastNotifiedAt: shouldNotify ? now : lastNotified,
       lastStateChangeAt: nextState !== previousState ? now : (existing?.lastStateChangeAt ?? now),
       lastDistanceKm: distanceKm,
+      minDistanceKm,
       lastHeadingDeg: track.heading,
       consecutiveDivergingCount: consecutiveDiverging,
       lastEvaluatedAt: now

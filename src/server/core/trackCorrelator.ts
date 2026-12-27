@@ -19,12 +19,19 @@ export class TrackCorrelator {
   /**
    * Calculates Mahalanobis distance between track state and new observation
    */
-  calculateMahalanobisDistance(track: TrackState, obs: Observation): number {
-    const latMeters = (obs.lat - track.lat) * 111_139;
-    const lonMeters = (obs.lon - track.lon) * 111_139 * Math.cos((track.lat * Math.PI) / 180);
+  calculateMahalanobisDistance(
+    track: TrackState,
+    obs: Observation,
+    refLat = track.lat,
+    refLon = track.lon,
+    timeDiffSec = 0
+  ): number {
+    const latMeters = (obs.lat - refLat) * 111_139;
+    const lonMeters = (obs.lon - refLon) * 111_139 * Math.cos((refLat * Math.PI) / 180);
 
-    // Track uncertainty in meters squared
-    const trackVarMetersSq = Math.max(200 ** 2, (track.uncertaintyRadius || 500) ** 2);
+    // Track uncertainty in meters squared (grow gently with elapsed coast time)
+    const coastGrowth = Math.max(0, Math.min(30, timeDiffSec)) * 25;
+    const trackVarMetersSq = Math.max(200 ** 2, ((track.uncertaintyRadius || 500) + coastGrowth) ** 2);
     // Observation measurement accuracy in meters squared
     const obsAccuracy =
       typeof obs.meta?.measurement_accuracy === "number"
@@ -41,13 +48,44 @@ export class TrackCorrelator {
     observation: Observation,
     activeTracks: TrackState[]
   ): CorrelationMatch {
-    // 1. If observation explicitly specifies an existing ID, check if it exists
-    const directMatch = activeTracks.find((t) => t.id === observation.id);
-    if (directMatch) {
-      return { matchedTrackId: directMatch.id, confidenceBonus: 0.1, mahalanobisDistance: 0 };
-    }
     const isTextualId = (id: string) =>
       id.startsWith("osint-") || id.startsWith("citizen-");
+    const obsIsText =
+      observation.source === "osint" ||
+      observation.source === "manual" ||
+      observation.source === "alerts" ||
+      isTextualId(observation.id);
+
+    if (
+      !Number.isFinite(observation.lat) ||
+      !Number.isFinite(observation.lon) ||
+      observation.lat < -90 ||
+      observation.lat > 90 ||
+      observation.lon < -180 ||
+      observation.lon > 180
+    ) {
+      return { matchedTrackId: null, confidenceBonus: 0 };
+    }
+
+    const isAdsbSource = (src: string) => {
+      const low = src.toLowerCase();
+      return low === "adsb" || low.startsWith("adsb.") || low === "airplanes.live" || low.startsWith("opensky");
+    };
+    const isAdsbTrack = (t: TrackState) =>
+      t.id.startsWith("adsb-") ||
+      (t.sources instanceof Set && Array.from(t.sources).some(isAdsbSource));
+    const obsIsAdsb = observation.id.startsWith("adsb-") || isAdsbSource(observation.source);
+
+    // 1. If observation explicitly specifies an existing ID, check compatibility first
+    const directMatch = activeTracks.find((t) => t.id === observation.id);
+    if (directMatch) {
+      const trackIsText =
+        directMatch.dataCategory === "osint_message" ||
+        isTextualId(directMatch.id);
+      if (!(obsIsText && isAdsbTrack(directMatch)) && !(obsIsAdsb && trackIsText)) {
+        return { matchedTrackId: directMatch.id, confidenceBonus: 0.1, mahalanobisDistance: 0 };
+      }
+    }
 
     let bestTrack: TrackState | null = null;
     let minDistance = Infinity;
@@ -58,10 +96,13 @@ export class TrackCorrelator {
       if (isTextualId(observation.id) && isTextualId(track.id)) {
         continue;
       }
-      // Block textual OSINT/manual observations from spatially merging onto physical sensor/ADS-B tracks
-      const obsIsText = observation.source === "osint" || observation.source === "manual";
-      const trackIsAdsb = track.id.startsWith("adsb-") || track.dataCategory === "sensor_observation";
-      if (obsIsText && trackIsAdsb) {
+      // Symmetrically isolate textual OSINT/manual/alert tracks from ADS-B transponders
+      // (while allowing dedicated local SDR / acoustic sensors to corroborate OSINT contacts)
+      const trackIsText =
+        track.dataCategory === "osint_message" ||
+        track.id.startsWith("osint-") ||
+        track.id.startsWith("citizen-");
+      if ((obsIsText && isAdsbTrack(track)) || (obsIsAdsb && trackIsText)) {
         continue;
       }
       // 2. Type compatibility gating: fundamentally different types cannot merge (e.g. aircraft vs munition)
@@ -79,7 +120,9 @@ export class TrackCorrelator {
       // 3. Speed compatibility gating: reject sudden impossible acceleration jumps
       if (
         typeof observation.speed === "number" &&
+        Number.isFinite(observation.speed) &&
         typeof track.speed === "number" &&
+        Number.isFinite(track.speed) &&
         timeDiffSec < 20
       ) {
         const speedDiff = Math.abs(observation.speed - track.speed);
@@ -92,7 +135,9 @@ export class TrackCorrelator {
       // 4. Altitude compatibility gating: reject unrealistic altitude teleports
       if (
         typeof observation.altitude === "number" &&
+        Number.isFinite(observation.altitude) &&
         typeof track.altitude === "number" &&
+        Number.isFinite(track.altitude) &&
         timeDiffSec < 20
       ) {
         const altDiff = Math.abs(observation.altitude - track.altitude);
@@ -140,8 +185,8 @@ export class TrackCorrelator {
         continue;
       }
 
-      // 6. Mahalanobis distance gating (statistical covariance ellipsoid containment)
-      const mahaDist = this.calculateMahalanobisDistance(track, observation);
+      // 6. Mahalanobis distance gating against extrapolated reference state
+      const mahaDist = this.calculateMahalanobisDistance(track, observation, referenceLat, referenceLon, timeDiffSec);
       const mahaSq = mahaDist ** 2;
 
       // Reject if outside dynamic chi-square gate
@@ -164,8 +209,7 @@ export class TrackCorrelator {
         effectiveTrackHeading >= 0 &&
         (track.speed || 0) > 10
       ) {
-        const headingDiff = Math.abs(observation.heading - effectiveTrackHeading);
-        const normalizedDiff = Math.min(headingDiff, 360 - headingDiff);
+        const normalizedDiff = Math.abs(((((observation.heading - effectiveTrackHeading) % 360) + 540) % 360) - 180);
         const isManeuveringUavTurn =
           (track.type === "uav" || observation.type === "uav") &&
           timeDiffSec >= 4 &&

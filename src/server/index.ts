@@ -93,7 +93,11 @@ const MIME_TYPES: Record<string, string> = {
   ".svg": "image/svg+xml",
   ".png": "image/png",
   ".jpg": "image/jpeg",
-  ".webp": "image/webp"
+  ".webp": "image/webp",
+  ".ico": "image/x-icon",
+  ".webmanifest": "application/manifest+json; charset=utf-8",
+  ".wasm": "application/wasm",
+  ".woff2": "font/woff2"
 };
 
 const trackManager = new TrackManager(sourceRegistry);
@@ -800,9 +804,12 @@ const serveClient = async (req: IncomingMessage, res: ServerResponse): Promise<v
   }
 
   const contentType = MIME_TYPES[extname(finalPath)] ?? "application/octet-stream";
+  const isHashedAsset = cleanPath.startsWith("assets/");
   const cacheControl = finalPath.endsWith("index.html")
     ? "no-cache, no-store, must-revalidate, max-age=0"
-    : "public, max-age=31536000, immutable";
+    : isHashedAsset
+    ? "public, max-age=31536000, immutable"
+    : "public, max-age=86400, stale-while-revalidate=604800";
   const stat = statSync(finalPath);
   const rangeHeader = req.headers.range;
 

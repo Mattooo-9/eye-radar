@@ -1,6 +1,7 @@
 // src/server/core/uncertaintyEventManager.ts
 import type { UncertaintyEvent, UncertaintySourceFamily } from "../domain/uncertaintyEvent.js";
 import { haversineMeters } from "../domain/geo.js";
+import { isProtectedDefenseInfrastructureText } from "../domain/opsecGuard.js";
 import type { Observation } from "../domain/types.js";
 import type { UnifiedObservation } from "../domain/unifiedObservation.js";
 
@@ -21,6 +22,19 @@ export class UncertaintyEventManager {
    * Ingest a direct UncertaintyEvent
    */
   ingest(event: UncertaintyEvent, now = Date.now()): void {
+    if (
+      !event ||
+      !Number.isFinite(event.lat) ||
+      !Number.isFinite(event.lon) ||
+      event.lat < -90 ||
+      event.lat > 90 ||
+      event.lon < -180 ||
+      event.lon > 180 ||
+      !Number.isFinite(event.uncertaintyRadius) ||
+      event.uncertaintyRadius < 0
+    ) {
+      return;
+    }
     const ttl = event.ttlMs ?? this.defaultTtls[event.sourceFamily] ?? 300_000;
     const baseTs = typeof event.timestamp === "number" && Number.isFinite(event.timestamp) && event.timestamp > 0
       ? Math.min(event.timestamp, now)
@@ -29,7 +43,9 @@ export class UncertaintyEventManager {
     if (now >= expiresAt) {
       return;
     }
-    if (!this.events.has(event.id) && this.events.size >= this.maxEvents) {
+    if (this.events.has(event.id)) {
+      this.events.delete(event.id);
+    } else if (this.events.size >= this.maxEvents) {
       this.pruneExpired(now);
       if (this.events.size >= this.maxEvents) {
         const oldestKey = this.events.keys().next().value;
@@ -38,6 +54,7 @@ export class UncertaintyEventManager {
     }
     this.events.set(event.id, {
       ...event,
+      timestamp: baseTs,
       expiresAt
     });
   }
@@ -59,7 +76,14 @@ export class UncertaintyEventManager {
       family = "satellite";
     } else if (srcFamilyRaw === "optical" || src.includes("optical")) {
       family = "optical";
-    } else if (srcFamilyRaw === "radar" || src.includes("radar")) {
+    } else if (
+      srcFamilyRaw === "radar" ||
+      srcFamilyRaw === "sdr" ||
+      srcFamilyRaw === "ground.sensor" ||
+      src.includes("radar") ||
+      src.includes("sdr") ||
+      src.includes("ground.sensor")
+    ) {
       family = "radar";
     }
 
@@ -114,7 +138,12 @@ export class UncertaintyEventManager {
   getActiveEvents(now = Date.now()): UncertaintyEvent[] {
     this.pruneExpired(now);
     return Array.from(this.events.values())
-      .filter((e) => e.sourceFamily !== "radar")
+      .filter(
+        (e) =>
+          e.sourceFamily !== "radar" &&
+          !isProtectedDefenseInfrastructureText(e.label) &&
+          !isProtectedDefenseInfrastructureText(e.details)
+      )
       .map(({ expiresAt, ...event }) => event);
   }
 

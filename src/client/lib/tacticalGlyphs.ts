@@ -6,6 +6,27 @@
 // backed by a 3x HiDPI supersampled canonical offscreen sprite cache.
 // Zero dark ground shadow blotches, zero forward arrows, zero neon sticker outlines.
 
+export function drawRoundRectPath(
+  ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number
+): void {
+  const rad = Math.max(0, Math.min(r, w / 2, h / 2));
+  if (typeof (ctx as any).roundRect === "function") {
+    ctx.roundRect(x, y, w, h, rad);
+    return;
+  }
+  ctx.moveTo(x + rad, y);
+  ctx.arcTo(x + w, y, x + w, y + h, rad);
+  ctx.arcTo(x + w, y + h, x, y + h, rad);
+  ctx.arcTo(x, y + h, x, y, rad);
+  ctx.arcTo(x, y, x + w, y, rad);
+  ctx.closePath();
+}
+
 export interface GlyphRenderOptions {
   size: number;
   rotationDeg: number;
@@ -237,7 +258,7 @@ function drawStaticAirframe(
         nacGrad.addColorStop(1, "#2a333e");
         ctx.fillStyle = nacGrad;
         ctx.beginPath();
-        ctx.roundRect(side === -1 ? -s * 0.16 : s * 0.03, s * 0.04, s * 0.13, s * 0.72, s * 0.04);
+        drawRoundRectPath(ctx, side === -1 ? -s * 0.16 : s * 0.03, s * 0.04, s * 0.13, s * 0.72, s * 0.04);
         ctx.fill();
 
         ctx.strokeStyle = side === -1 ? "rgba(226, 232, 240, 0.54)" : "rgba(148, 163, 184, 0.36)";
@@ -254,7 +275,7 @@ function drawStaticAirframe(
         ctx.strokeStyle = "rgba(148, 163, 184, 0.48)";
         ctx.lineWidth = 0.55;
         ctx.beginPath();
-        ctx.roundRect(nx, s * 0.76, s * 0.068, s * 0.13, s * 0.018);
+        drawRoundRectPath(ctx, nx, s * 0.76, s * 0.068, s * 0.13, s * 0.018);
         ctx.fill();
         ctx.stroke();
       }
@@ -573,7 +594,7 @@ function drawStaticAirframe(
 
       ctx.fillStyle = "#181c22";
       ctx.beginPath();
-      ctx.roundRect(-s * 0.055, s * 0.34, s * 0.11, s * 0.20, s * 0.04);
+      drawRoundRectPath(ctx, -s * 0.055, s * 0.34, s * 0.11, s * 0.20, s * 0.04);
       ctx.fill();
 
       ctx.strokeStyle = "rgba(249, 115, 22, 0.76)";
@@ -698,7 +719,7 @@ function drawStaticAirframe(
     ctx.strokeStyle = isSelected ? "rgba(255,255,255,0.72)" : "rgba(0,0,0,0)";
     ctx.lineWidth = 0.68;
     ctx.beginPath();
-    ctx.roundRect(-s * 0.19, -s * 0.28, s * 0.38, s * 0.56, s * 0.08);
+    drawRoundRectPath(ctx, -s * 0.19, -s * 0.28, s * 0.38, s * 0.56, s * 0.08);
     ctx.fill();
     ctx.stroke();
 
@@ -821,7 +842,7 @@ function drawStaticAirframe(
         ctx.strokeStyle = "rgba(148, 163, 184, 0.35)";
         ctx.lineWidth = 0.5;
         ctx.beginPath();
-        ctx.roundRect(side === -1 ? -s * 0.15 : s * 0.035, -s * 0.14, s * 0.115, s * 0.24, s * 0.04);
+        drawRoundRectPath(ctx, side === -1 ? -s * 0.15 : s * 0.035, -s * 0.14, s * 0.115, s * 0.24, s * 0.04);
         ctx.fill();
         ctx.stroke();
         ctx.fillStyle = "#090b08";
@@ -1133,13 +1154,13 @@ function drawStaticAirframe(
 
       ctx.fillStyle = "#292524";
       ctx.beginPath();
-      ctx.roundRect(-s * 0.47, s * 0.33, s * 0.055, s * 0.15, s * 0.02);
-      ctx.roundRect(s * 0.415, s * 0.33, s * 0.055, s * 0.15, s * 0.02);
+      drawRoundRectPath(ctx, -s * 0.47, s * 0.33, s * 0.055, s * 0.15, s * 0.02);
+      drawRoundRectPath(ctx, s * 0.415, s * 0.33, s * 0.055, s * 0.15, s * 0.02);
       ctx.fill();
 
       ctx.fillStyle = "#171412";
       ctx.beginPath();
-      ctx.roundRect(-s * 0.10, s * 0.49, s * 0.20, s * 0.16, s * 0.03);
+      drawRoundRectPath(ctx, -s * 0.10, s * 0.49, s * 0.20, s * 0.16, s * 0.03);
       ctx.fill();
     }
     return;
@@ -1363,7 +1384,7 @@ function drawStaticAirframe(
     ctx.strokeStyle = "rgba(148, 163, 184, 0.50)";
     ctx.lineWidth = 0.6;
     ctx.beginPath();
-    ctx.roundRect(-s * 0.105, s * 0.47, s * 0.21, s * 0.155, s * 0.032);
+    drawRoundRectPath(ctx, -s * 0.105, s * 0.47, s * 0.21, s * 0.155, s * 0.032);
     ctx.fill();
     ctx.stroke();
     ctx.strokeStyle = "rgba(203, 213, 225, 0.36)";

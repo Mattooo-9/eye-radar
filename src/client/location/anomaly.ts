@@ -47,11 +47,10 @@ export const detectLocationAnomaly = (
 
   if (previous) {
     const distance = haversineMeters(previous, current);
-    const deltaSeconds = Math.max((current.timestamp - previous.timestamp) / 1000, 0.5);
-    const derivedSpeed = distance / deltaSeconds;
+    const isNonMonotonic = current.timestamp <= previous.timestamp;
 
-    // Time inversion or non-monotonic sample
-    if (current.timestamp <= previous.timestamp) {
+    // Time inversion or non-monotonic sample (skip derived-speed spoofing checks on out-of-order timestamps)
+    if (isNonMonotonic) {
       flags.push("non_monotonic_time");
       trustScore -= 20;
     }
@@ -62,18 +61,23 @@ export const detectLocationAnomaly = (
       trustScore -= 25;
     }
 
-    // Kinematic mismatch: massive derived displacement (> 380 m/s ~ 1360 km/h) but stationary sensor speed
-    if (derivedSpeed > 380 && (current.speed ?? 0) < 5) {
-      flags.push("zero_speed_mismatch");
-      trustScore -= 45;
-      isSpoofed = true;
-    }
+    if (!isNonMonotonic) {
+      const deltaSeconds = Math.max((current.timestamp - previous.timestamp) / 1000, 0.5);
+      const derivedSpeed = distance / deltaSeconds;
 
-    // Impossible civilian jump speed (> 750 m/s ~ Mach 2.2)
-    if (derivedSpeed > 750) {
-      flags.push("teleport");
-      trustScore -= 60;
-      isSpoofed = true;
+      // Kinematic mismatch: massive derived displacement (> 380 m/s ~ 1360 km/h) but stationary sensor speed
+      if (derivedSpeed > 380 && (current.speed ?? 0) < 5) {
+        flags.push("zero_speed_mismatch");
+        trustScore -= 45;
+        isSpoofed = true;
+      }
+
+      // Impossible civilian jump speed (> 750 m/s ~ Mach 2.2)
+      if (derivedSpeed > 750) {
+        flags.push("teleport");
+        trustScore -= 60;
+        isSpoofed = true;
+      }
     }
   }
 

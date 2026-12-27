@@ -956,7 +956,8 @@ export class PublicOsintFeedSource {
             for (const inc of parsed.incidents) {
               if (
                 isProtectedDefenseInfrastructureText(inc.rawText) ||
-                isCitizenAirDefenseOrMilitaryReport("", inc.rawText)
+                isCitizenAirDefenseOrMilitaryReport("", inc.rawText) ||
+                /перехоп|збит|ппо|air\s*defense|intercept/i.test(inc.rawText)
               ) {
                 continue;
               }
@@ -966,6 +967,9 @@ export class PublicOsintFeedSource {
                   if (first !== undefined) this.seenImpactRefs.delete(first);
                 }
                 this.seenImpactRefs.add(inc.id);
+                if (this.pendingImpactEvents.length > 200) {
+                  this.pendingImpactEvents.splice(0, this.pendingImpactEvents.length - 200);
+                }
                 this.pendingImpactEvents.push({
                   type: "impact",
                   lat: Number(inc.place.lat.toFixed(3)),
@@ -2296,14 +2300,16 @@ export class PublicOsintFeedSource {
               matchedFeedRecords += 1;
 
               const rssModel =
-                /геран[ьі]?\s*-?\s*5|geran\s*-?\s*5/i.test(combinedText)
+                /геран[ьі]?\s*-?\s*5(?!\d)|geran\s*-?\s*5(?!\d)/i.test(combinedText)
                   ? "Герань-5 (реактивний БпЛА)"
-                  : /геран[ьі]?\s*-?\s*4|geran\s*-?\s*4/i.test(combinedText)
+                  : /геран[ьі]?\s*-?\s*4(?!\d)|geran\s*-?\s*4(?!\d)/i.test(combinedText)
                   ? "Герань-4 (ударний БпЛА)"
-                  : /геран[ьі]?\s*-?\s*3|geran\s*-?\s*3|shahed\s*-?\s*238/i.test(combinedText)
+                  : /геран[ьі]?\s*-?\s*3(?!\d)|geran\s*-?\s*3(?!\d)|shahed\s*-?\s*238/i.test(combinedText)
                   ? "Герань-3 / Shahed-238 (реактивний БпЛА)"
-                  : /геран[ьі]?\s*-?\s*2|geran\s*-?\s*2|shahed\s*-?\s*136|шахед|shahed/i.test(combinedText)
+                  : /геран[ьі]?\s*-?\s*2(?!\d)|geran\s*-?\s*2(?!\d)|shahed\s*-?\s*136|шахед-?\s*136/i.test(combinedText)
                   ? "Герань-2 / Shahed-136 (ударний БпЛА)"
+                  : /шахед|shahed/i.test(combinedText)
+                  ? "Ударний БпЛА (Герань / Shahed)"
                   : /гербер/i.test(combinedText)
                   ? "Гербера (БпЛА / імітатор)"
                   : /пароді/i.test(combinedText)

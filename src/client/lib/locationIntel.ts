@@ -133,17 +133,19 @@ export function getLocationIntel(
 
   for (const packet of packets) {
     const [id, type, pLat, pLon, heading, speed, timestamp, , , , altitude] = packet;
-    const elapsedSeconds = Math.max(0, (now - timestamp) / 1000);
+    const hasHeading = Number.isFinite(heading) && heading >= 0;
+    const safeSpeed = Number.isFinite(speed) && speed > 0 ? speed : 0;
+    const elapsedSeconds = hasHeading && safeSpeed > 0 ? Math.min(12, Math.max(0, (now - timestamp) / 1000)) : 0;
 
-    // Dynamic predicted position
-    const headingRad = (heading * Math.PI) / 180;
+    // Dynamic predicted position (only when both heading and speed are genuinely known)
+    const headingRad = hasHeading ? (heading * Math.PI) / 180 : 0;
     const latRad = (pLat * Math.PI) / 180;
     const cosLat = Math.cos(latRad);
     const metersPerDegLat = 111139;
     const metersPerDegLon = metersPerDegLat * (cosLat > 0.05 ? cosLat : 0.05);
 
-    const vxMps = Math.sin(headingRad) * speed;
-    const vyMps = Math.cos(headingRad) * speed;
+    const vxMps = hasHeading ? Math.sin(headingRad) * safeSpeed : 0;
+    const vyMps = hasHeading ? Math.cos(headingRad) * safeSpeed : 0;
 
     const predLat = pLat + (vyMps * elapsedSeconds) / metersPerDegLat;
     const predLon = pLon + (vxMps * elapsedSeconds) / metersPerDegLon;
@@ -156,26 +158,25 @@ export function getLocationIntel(
       const packetCallsign = packet[12];
       const meta = getTargetDisplayMeta(type, id, packetModel, packetCallsign);
       const isSensor = meta.dataCategory === "sensor_observation";
-      const speedKmh = isSensor && speed > 0 ? Math.round(speed * 3.6) : null;
+      const speedKmh = isSensor && safeSpeed > 0 ? Math.round(safeSpeed * 3.6) : null;
       const actualAltM =
         isSensor && altitude !== undefined && altitude !== null && altitude > 0
           ? Math.round(altitude)
           : null;
       const altAnalysis = getAltitudeAnalysis(actualAltM);
 
-      // Bearing & radial approach check (only when vector speed > 5 m/s)
+      // Bearing & radial approach check (only when heading & speed are genuinely known)
       const bearingToLocation = bearingDegrees({ lat: predLat, lon: predLon }, { lat, lon });
-      const angleDiff = Math.min(
-        Math.abs(heading - bearingToLocation),
-        360 - Math.abs(heading - bearingToLocation)
-      );
+      const angleDiff = hasHeading
+        ? Math.abs(((((heading - bearingToLocation) % 360) + 540) % 360) - 180)
+        : 180;
 
-      const isApproaching = angleDiff <= 55 && speed > 5;
+      const isApproaching = hasHeading && angleDiff <= 55 && safeSpeed > 5;
       let etaMinutes: number | null = null;
       let etaSeconds: number | null = null;
 
       if (isApproaching) {
-        const radialSpeed = speed * Math.cos((angleDiff * Math.PI) / 180);
+        const radialSpeed = safeSpeed * Math.cos((angleDiff * Math.PI) / 180);
         if (radialSpeed > 2) {
           const totalSec = Math.round(distMeters / radialSpeed);
           etaMinutes = Math.floor(totalSec / 60);
@@ -191,7 +192,7 @@ export function getLocationIntel(
         altitudeM: actualAltM,
         flightLevel: altAnalysis?.flightLevel ?? null,
         speedKmh,
-        heading: speed > 0 ? Math.round(heading) : null,
+        heading: hasHeading && safeSpeed > 0 ? Math.round(heading) % 360 : null,
         isApproaching,
         etaMinutes,
         etaSeconds,

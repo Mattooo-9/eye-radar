@@ -12,8 +12,12 @@ const sanitizeText = (maxLen: number) =>
 
 const PositiveChatIdSchema = z
   .union([z.number(), z.string()])
-  .transform((val) => (typeof val === "number" ? Math.trunc(val) : Number.parseInt(val.trim(), 10)))
-  .refine((n) => Number.isFinite(n) && n > 0, { message: "Valid positive Telegram user/chat ID required" });
+  .transform((val) => {
+    if (typeof val === "number") return Number.isInteger(val) ? val : NaN;
+    const trimmed = val.trim();
+    return /^\d+$/.test(trimmed) ? Number.parseInt(trimmed, 10) : NaN;
+  })
+  .refine((n) => Number.isSafeInteger(n) && n > 0, { message: "Valid positive Telegram user/chat ID required" });
 
 /** POST /api/report — citizen eyewitness report */
 export const CitizenReportSchema = z.object({
@@ -64,10 +68,10 @@ const RawObservationSchema = z.object({
   speed: z.number().finite().min(0).max(3500).optional(),
   altitude: z.number().finite().min(0).max(100_000).optional(),
   timestamp: z.number().finite().positive(),
-  source: z.enum(["osint", "sdr", "manual", "adsb", "adsb.lol", "airplanes.live", "opensky", "firms", "simulation"]),
+  source: z.enum(["osint", "sdr", "manual", "adsb", "adsb.lol", "airplanes.live", "opensky", "firms"]),
   confidence: z.number().finite().min(0).max(1),
   uncertaintyRadius: z.number().finite().min(1).max(500_000).optional(),
-  isSynthetic: z.boolean().optional(),
+  isSynthetic: z.literal(false).optional(),
   meta: z.record(z.string(), z.unknown()).optional()
 });
 
@@ -115,7 +119,7 @@ export const PrivateIntelRecordSchema = z.object({
   observedAt: z.number().finite().positive().optional(),
   sensorFamily: z.enum(["radar", "acoustic", "optical", "adsb", "osint"]).optional(),
   details: sanitizeText(400).optional(),
-  isSynthetic: z.boolean().optional()
+  isSynthetic: z.literal(false).optional()
 });
 
 export const PrivateIntelIngestSchema = z.object({
@@ -133,7 +137,7 @@ export const ClientDiagnosticsSchema = z
     wsLatencyMs: z.number().finite().min(0).max(60_000).optional(),
     tier: z.enum(["LOW", "NORMAL", "HIGH"]).optional()
   })
-  .passthrough();
+  .strip();
 
 /** Query parameter schemas */
 export const ReplayQuerySchema = z.object({
@@ -150,10 +154,10 @@ export const ServerEnvSchema = z.object({
   host: z.string().min(1).default("0.0.0.0"),
   port: z.coerce.number().int().min(1).max(65535).default(3000),
   clientPort: z.coerce.number().int().min(1).max(65535).default(5173),
-  publicBaseUrl: z.string().url().default("http://localhost:3000"),
+  publicBaseUrl: z.string().url().refine((u) => /^https?:\/\//i.test(u), "HTTP/HTTPS URL required").default("http://localhost:3000"),
   webAppPath: z.string().startsWith("/").default("/app"),
   wsPath: z.string().startsWith("/").default("/ws"),
-  mapStyleUrl: z.string().url().default("https://tiles.openfreemap.org/styles/dark"),
+  mapStyleUrl: z.string().url().refine((u) => /^https?:\/\//i.test(u), "HTTP/HTTPS URL required").default("https://tiles.openfreemap.org/styles/dark"),
   pmtilesUrl: z.string().optional().default(""),
   jitterRadiusKm: z.coerce.number().finite().min(0).max(100).default(15),
   trustMinScore: z.coerce.number().finite().min(0).max(100).default(55)

@@ -1,5 +1,5 @@
 // src/server/db/checkpointService.ts
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { getDatabaseUrl, getPool, query } from "./pool.js";
 import type { TrackState } from "../domain/types.js";
@@ -27,6 +27,7 @@ export class CheckpointService {
   private readonly maxInMemoryEvents = 500;
   private lastSavedSeq = -1;
   private lastSavedTracksCount = -1;
+  private saveInFlight: Promise<boolean> | null = null;
 
   constructor(customBackupPath?: string) {
     const isVercel = Boolean(process.env.VERCEL);
@@ -59,6 +60,7 @@ export class CheckpointService {
     let savedLocal = false;
     // 1. Atomic local file backup (dev/test/offline only — zero local disk churn in cloud production)
     if (!cloudOnlyProd) {
+      const tmp = `${this.localBackupPath}.${process.pid}.${Date.now()}.tmp`;
       try {
         const dir = dirname(this.localBackupPath);
         if (!existsSync(dir)) {
@@ -71,37 +73,51 @@ export class CheckpointService {
           tracks: JSON.parse(serializedTracks),
           timestamp
         });
-        const tmp = `${this.localBackupPath}.tmp`;
         writeFileSync(tmp, data, "utf8");
         renameSync(tmp, this.localBackupPath);
         savedLocal = true;
       } catch (err) {
+        try {
+          if (existsSync(tmp)) unlinkSync(tmp);
+        } catch {}
         console.warn("CheckpointService: local file save warning:", err);
       }
     }
 
-    // 2. Neon Postgres primary store
+    // 2. Neon Postgres primary store (serialized + monotonic guard prevents out-of-order overwrite)
     const pool = getPool();
     if (pool) {
-      try {
-        await query(
-          `INSERT INTO radar_checkpoints (checkpoint_id, sequence_id, tracks_count, tracks_state, timestamp, created_at)
-           VALUES ('latest', $1, $2, $3, $4, NOW())
-           ON CONFLICT (checkpoint_id) DO UPDATE SET
-             sequence_id = EXCLUDED.sequence_id,
-             tracks_count = EXCLUDED.tracks_count,
-             tracks_state = EXCLUDED.tracks_state,
-             timestamp = EXCLUDED.timestamp,
-             created_at = NOW()`,
-          [sequenceId, tracks.length, serializedTracks, timestamp]
-        );
-        this.lastSavedSeq = sequenceId;
-        this.lastSavedTracksCount = tracks.length;
-        return true;
-      } catch (err: any) {
-        console.warn("CheckpointService: Postgres save warning:", err?.message || err);
-        return false;
+      if (this.saveInFlight) {
+        await this.saveInFlight.catch(() => {});
       }
+      const savePromise = (async () => {
+        try {
+          await query(
+            `INSERT INTO radar_checkpoints (checkpoint_id, sequence_id, tracks_count, tracks_state, timestamp, created_at)
+             VALUES ('latest', $1, $2, $3, $4, NOW())
+             ON CONFLICT (checkpoint_id) DO UPDATE SET
+               sequence_id = EXCLUDED.sequence_id,
+               tracks_count = EXCLUDED.tracks_count,
+               tracks_state = EXCLUDED.tracks_state,
+               timestamp = EXCLUDED.timestamp,
+               created_at = NOW()
+             WHERE radar_checkpoints.sequence_id <= EXCLUDED.sequence_id`,
+            [sequenceId, tracks.length, serializedTracks, timestamp]
+          );
+          if (sequenceId >= this.lastSavedSeq) {
+            this.lastSavedSeq = sequenceId;
+            this.lastSavedTracksCount = tracks.length;
+          }
+          return true;
+        } catch (err: any) {
+          console.warn("CheckpointService: Postgres save warning:", err?.message || err);
+          return false;
+        } finally {
+          this.saveInFlight = null;
+        }
+      })();
+      this.saveInFlight = savePromise;
+      return savePromise;
     }
 
     if (savedLocal) {

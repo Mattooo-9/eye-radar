@@ -198,12 +198,15 @@ export class TechnicalFailureMonitor {
       if (prevNotified === undefined) return;
       this.lastNotifiedAt.delete(incident.key);
     }
+    const sentAt = now;
     void this.dispatcher.send({ action, incident }).catch((err) => {
-      // Roll back optimistic state on failed send so next sweep retries cleanly
+      // Roll back optimistic state only if no newer notification overwrote it
       if (action === "OPEN") {
-        if (prevNotified === undefined) this.lastNotifiedAt.delete(incident.key);
-        else this.lastNotifiedAt.set(incident.key, prevNotified);
-      } else if (prevNotified !== undefined) {
+        if (this.lastNotifiedAt.get(incident.key) === sentAt) {
+          if (prevNotified === undefined) this.lastNotifiedAt.delete(incident.key);
+          else this.lastNotifiedAt.set(incident.key, prevNotified);
+        }
+      } else if (prevNotified !== undefined && !this.lastNotifiedAt.has(incident.key)) {
         this.lastNotifiedAt.set(incident.key, prevNotified);
       }
       log.warn({ err: err instanceof Error ? err.message : String(err), key: incident.key }, "Failure alert dispatch failed");
@@ -211,7 +214,7 @@ export class TechnicalFailureMonitor {
   }
 
   getSnapshot(): MonitoringSnapshot {
-    const activeIncidents = Array.from(this.active.values());
+    const activeIncidents = Array.from(this.active.values(), (i) => ({ ...i }));
     const hasCritical = activeIncidents.some((i) => i.severity === "critical");
     const status = hasCritical ? "CRITICAL" : activeIncidents.length > 0 ? "DEGRADED" : "OK";
     return {
@@ -225,7 +228,7 @@ export class TechnicalFailureMonitor {
   }
 
   getRecentHistory(limit = 20): TechnicalIncident[] {
-    return this.history.slice(0, Math.min(MAX_HISTORY, Math.max(1, limit)));
+    return this.history.slice(0, Math.min(MAX_HISTORY, Math.max(1, limit))).map((i) => ({ ...i }));
   }
 }
 
@@ -240,40 +243,54 @@ export const createDefaultAlertDispatcher = (): AlertDispatcher => ({
     const emoji = action === "RESOLVED" ? "✅" : incident.severity === "critical" ? "🚨" : "⚠️";
     const text = `${emoji} [Eye Radar ${action}] ${incident.title}\nSeverity: ${incident.severity.toUpperCase()}\nDetail: ${incident.detail}`;
 
+    const errors: string[] = [];
+
     if (webhookUrl) {
-      const wRes = await fetch(webhookUrl, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          text,
-          content: text,
-          service: "eye-radar",
-          action,
-          incident
-        }),
-        signal: AbortSignal.timeout(5000)
-      });
-      if (!wRes.ok) {
-        throw new Error(`Alert webhook HTTP ${wRes.status}`);
+      try {
+        const wRes = await fetch(webhookUrl, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            text,
+            content: text,
+            service: "eye-radar",
+            action,
+            incident
+          }),
+          signal: AbortSignal.timeout(5000)
+        });
+        if (!wRes.ok) {
+          errors.push(`Alert webhook HTTP ${wRes.status}`);
+        }
+      } catch (err) {
+        errors.push(`Alert webhook failed: ${err instanceof Error ? err.message : String(err)}`);
       }
     }
 
     const tgAlertEnabled = process.env.ALERT_TELEGRAM_ENABLED === "true";
     const botToken = (process.env.BOT_TOKEN || process.env.TELEGRAM_BOT_TOKEN || "").trim();
     const adminChatId = (process.env.ADMIN_ALERT_CHAT_ID || process.env.ADMIN_ID || "").trim();
-    if (tgAlertEnabled && botToken && adminChatId && /^\d+$/.test(adminChatId)) {
-      const tgRes = await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          chat_id: adminChatId,
-          text
-        }),
-        signal: AbortSignal.timeout(5000)
-      });
-      if (!tgRes.ok) {
-        throw new Error(`Telegram admin alert HTTP ${tgRes.status}`);
+    if (tgAlertEnabled && botToken && adminChatId && /^-?\d+$/.test(adminChatId)) {
+      try {
+        const tgRes = await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            chat_id: adminChatId,
+            text
+          }),
+          signal: AbortSignal.timeout(5000)
+        });
+        if (!tgRes.ok) {
+          errors.push(`Telegram admin alert HTTP ${tgRes.status}`);
+        }
+      } catch (err) {
+        errors.push(`Telegram admin alert failed: ${err instanceof Error ? err.message : String(err)}`);
       }
+    }
+
+    if (errors.length > 0) {
+      throw new Error(errors.join("; "));
     }
   }
 });

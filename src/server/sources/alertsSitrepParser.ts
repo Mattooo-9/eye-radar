@@ -12,6 +12,7 @@
 import type { TrackType } from "../domain/types.js";
 import {
   calculateBearing,
+  deobfuscateCyrillic,
   findCityInText,
   findDynamicEnglishPlace,
   isControlledUkraineLocation,
@@ -436,10 +437,10 @@ function resolveSubregionCoords(clause: string): { lat: number; lon: number } | 
   if (!base) return null;
   let dLat = 0;
   let dLon = 0;
-  if (/\bnorth(?:-?east|-?west)?\s+of\b|\bnorthern\b|північ|півноч/i.test(clause)) dLat += 0.55;
-  if (/\bsouth(?:-?east|-?west)?\s+of\b|\bsouthern\b|півден|півдн/i.test(clause)) dLat -= 0.55;
-  if (/\beast\s+of\b|\beastern\b|схід|сход/i.test(clause)) dLon += 0.70;
-  if (/\bwest\s+of\b|\bwestern\b|захід|заход/i.test(clause)) dLon -= 0.70;
+  if (/\bnorth(?:-?east|-?west)?\s+of\b|\bnorthern\b|(?:^|[^а-яіїєґ'’])північ|півноч/i.test(clause)) dLat += 0.55;
+  if (/\bsouth(?:-?east|-?west)?\s+of\b|\bsouthern\b|(?:^|[^а-яіїєґ'’])(?:півдн|півден(?!не(?=$|[^а-яіїєґ'’])))/i.test(clause)) dLat -= 0.55;
+  if (/\beast\s+of\b|\beastern\b|(?:^|[^а-яіїєґ'’])(?:схід|сход)/i.test(clause)) dLon += 0.70;
+  if (/\bwest\s+of\b|\bwestern\b|(?:^|[^а-яіїєґ'’])(?:захід|заход)/i.test(clause)) dLon -= 0.70;
   return { lat: base.lat + dLat, lon: base.lon + dLon };
 }
 
@@ -528,7 +529,7 @@ export function parseEnglishAirForceDirection(
 }
 
 export function classifySitrepWeapon(text: string): { trackType: TrackType; modelUk: string } {
-  const t = text.toLowerCase();
+  const t = deobfuscateCyrillic(text).toLowerCase();
   if (/кинджал|kinzhal|х-47/i.test(t)) {
     return { trackType: "munition", modelUk: "Кинджал (аеробалістична ракета)" };
   }
@@ -541,7 +542,7 @@ export function classifySitrepWeapon(text: string): { trackType: TrackType; mode
   if (/іскандер-?к|iskander-?k/i.test(t)) {
     return { trackType: "munition", modelUk: "Іскандер-К (крилата ракета)" };
   }
-  if (/ballistic|iskander|aeroballistic|баліст|іскандер|с-300|с-400/i.test(t)) {
+  if (/ballistic|iskander|aeroballistic|баліст|іскандер|(?:^|[^а-яіїєґa-z0-9])с-?300(?=$|[^а-яіїєґa-z0-9])|(?:^|[^а-яіїєґa-z0-9])с-?400(?=$|[^а-яіїєґa-z0-9])/i.test(t)) {
     return { trackType: "munition", modelUk: "Балістична ракета" };
   }
   if (/калібр|kalibr/i.test(t)) {
@@ -559,23 +560,23 @@ export function classifySitrepWeapon(text: string): { trackType: TrackType; mode
   if (/онікс|onyx/i.test(t)) {
     return { trackType: "munition", modelUk: "Онікс (протикорабельна ракета)" };
   }
+  if (/геран[ьі]?\s*-?\s*5(?!\d)|geran\s*-?\s*5(?!\d)/i.test(t)) {
+    return { trackType: "uav", modelUk: "Герань-5 (реактивний БпЛА)" };
+  }
+  if (/геран[ьі]?\s*-?\s*4(?!\d)|geran\s*-?\s*4(?!\d)/i.test(t)) {
+    return { trackType: "uav", modelUk: "Герань-4 (ударний БпЛА)" };
+  }
+  if (/геран[ьі]?\s*-?\s*3(?!\d)|geran\s*-?\s*3(?!\d)|shahed\s*-?\s*238|шахед\s*-?\s*238/i.test(t)) {
+    return { trackType: "uav", modelUk: "Герань-3 / Shahed-238 (реактивний БпЛА)" };
+  }
+  if (/геран[ьі]?\s*-?\s*2(?!\d)|geran\s*-?\s*2(?!\d)|shahed\s*-?\s*136|шахед\s*-?\s*136/i.test(t)) {
+    return { trackType: "uav", modelUk: "Герань-2 / Shahed-136 (ударний БпЛА)" };
+  }
   if (text.includes("🚀") || /cruise missile|high-speed target|missile|ракет/i.test(t)) {
     return { trackType: "munition", modelUk: "Крилата ракета" };
   }
-  if (text.includes("💣") || /guided aerial bomb|glide bomb|gliding bomb|\bkab\b|umpk|каб|умпк|авіабомб/i.test(t)) {
+  if (text.includes("💣") || /guided aerial bomb|glide bomb|gliding bomb|\bkab\b|umpk|(?:^|[^а-яіїєґ'’])каб(?:а|у|и|ів|ом|ами|ах)?(?=$|[^а-яіїєґ'’])|умпк|авіабомб/i.test(t)) {
     return { trackType: "bomb", modelUk: "КАБ / УМПК" };
-  }
-  if (/геран[ьі]?\s*-?\s*5|geran\s*-?\s*5/i.test(t)) {
-    return { trackType: "uav", modelUk: "Герань-5 (реактивний БпЛА)" };
-  }
-  if (/геран[ьі]?\s*-?\s*4|geran\s*-?\s*4/i.test(t)) {
-    return { trackType: "uav", modelUk: "Герань-4 (ударний БпЛА)" };
-  }
-  if (/геран[ьі]?\s*-?\s*3|geran\s*-?\s*3|shahed\s*-?\s*238|шахед\s*-?\s*238/i.test(t)) {
-    return { trackType: "uav", modelUk: "Герань-3 / Shahed-238 (реактивний БпЛА)" };
-  }
-  if (/геран[ьі]?\s*-?\s*2|geran\s*-?\s*2|shahed\s*-?\s*136|шахед\s*-?\s*136/i.test(t)) {
-    return { trackType: "uav", modelUk: "Герань-2 / Shahed-136 (ударний БпЛА)" };
   }
   if (/гербер|gerbera/i.test(t)) {
     return { trackType: "uav", modelUk: "Гербера (БпЛА / імітатор)" };
@@ -1000,7 +1001,7 @@ export function parseAlertsInUaSitrep(markdown: string, now = Date.now()): Parse
     if (isForeignLaunchOblast) {
       continue;
     }
-    const isOverOblastSummary = Boolean(overPrimaryName && /\boblast\b|область/i.test(overPrimaryName));
+    const isOverOblastSummary = Boolean(overPrimaryName && /\b(?:oblast|region)\b|область/i.test(overPrimaryName));
     // Oblast-level summary duplicates are skipped UNLESS the row is a tracked city approach ("approaching Zaporizhzhia from the south")
     // that explicitly names a controlled city (not "<Name> region/oblast")!
     if (isOverOblastSummary) {
@@ -1299,7 +1300,7 @@ export function parseAlertsInUaSitrep(markdown: string, now = Date.now()): Parse
     const publishedAt = timeMatch ? parseKyivTimeToUtcMs(timeMatch[1], now) : now;
     const body = timeMatch ? timeMatch[2].trim() : clean;
     const place = findSitrepPlace(stripRegionPrefix(body));
-    if (!place || !isControlledUkraineLocation(place.lat, place.lon)) continue;
+    if (!place || place.isRegion || !isControlledUkraineLocation(place.lat, place.lon)) continue;
 
     incidents.push({
       id: `sitrep-inc-${slugOf(place)}-${Math.floor(publishedAt / 60000)}`,

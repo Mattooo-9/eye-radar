@@ -1,0 +1,19 @@
+{
+  "name": "Eye Radar",
+  "short_name": "Eye Radar",
+  "description": "Автономна цивільна система інформування про повітряний простір України",
+  "start_url": "/app",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#0b1220",
+  "theme_color": "#0b1220",
+  "lang": "uk",
+  "icons": [
+    {
+      "src": "/avatar.jpg",
+      "sizes": "512x512",
+      "type": "image/jpeg",
+      "purpose": "any"
+    }
+  ]
+}

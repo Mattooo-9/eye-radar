@@ -94,8 +94,8 @@ async function fetchWithRetry(url, options = {}, attempts = 3) {
   throw lastErr;
 }
 
-async function fetchJson(url, options = {}) {
-  const res = await fetchWithRetry(url, options);
+async function fetchJson(url, options = {}, attempts = 3) {
+  const res = await fetchWithRetry(url, options, attempts);
   const text = await res.text();
   let json = null;
   try {

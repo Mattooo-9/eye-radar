@@ -147,12 +147,25 @@ export class MutableTrackStore {
   private tier: PerformanceTier = "NORMAL";
   private sensorUncertaintyCount = 0;
 
+  private cleanupTimer?: ReturnType<typeof setInterval>;
+
   constructor() {
     // Automatic TTL cleanup every 10 seconds
     if (typeof window !== "undefined") {
-      setInterval(() => {
+      this.cleanupTimer = setInterval(() => {
         this.cleanupExpiredTracks();
       }, 10_000);
+    }
+  }
+
+  destroy(): void {
+    if (this.cleanupTimer) {
+      clearInterval(this.cleanupTimer);
+      this.cleanupTimer = undefined;
+    }
+    if (this.notifyTimer) {
+      clearTimeout(this.notifyTimer);
+      this.notifyTimer = null;
     }
   }
 
@@ -194,8 +207,18 @@ export class MutableTrackStore {
       const lat = packet[2];
       const lon = packet[3];
 
+      const prevTrack = this.tracks.get(id);
+      const posUnchanged = Boolean(prevTrack && Math.abs(prevTrack[2] - lat) <= 1e-6 && Math.abs(prevTrack[3] - lon) <= 1e-6);
       this.tracks.set(id, packet);
-      this.receivedAtById.set(id, localNow);
+      if (!posUnchanged || !this.receivedAtById.has(id)) {
+        this.receivedAtById.set(id, localNow);
+      }
+
+      // Skip allocating ring-buffer trails for drones/FPV (never drawn behind uav/fpv per product spec)
+      if (packet[1] === "uav" || packet[1] === "fpv") {
+        this.trails.delete(id);
+        continue;
+      }
 
       // Maintain fixed-size ring buffer for target trails (preserve recent points across tier changes)
       let trail = this.trails.get(id);
@@ -433,7 +456,8 @@ export class MutableTrackStore {
     let removed = false;
     for (const [id, packet] of this.tracks.entries()) {
       const receivedAt = this.receivedAtById.get(id) ?? packet[6] ?? now;
-      if (now - receivedAt > maxAgeMs) {
+      const effectiveTtl = id.startsWith("citizen-") ? Math.max(maxAgeMs, 5 * 60_000) : maxAgeMs;
+      if (now - receivedAt > effectiveTtl) {
         this.tracks.delete(id);
         this.receivedAtById.delete(id);
         this.trails.delete(id);
@@ -499,14 +523,18 @@ export class MutableTrackStore {
     if (now - this.lastNotifyTime > 800) {
       this.lastNotifyTime = now;
       for (const fn of this.listeners) {
-        fn();
+        try {
+          fn();
+        } catch {}
       }
     } else if (!this.notifyTimer) {
       this.notifyTimer = setTimeout(() => {
         this.notifyTimer = null;
         this.lastNotifyTime = performance.now();
         for (const fn of this.listeners) {
-          fn();
+          try {
+            fn();
+          } catch {}
         }
       }, 800);
     }

@@ -35,8 +35,10 @@ interface AdsbFiResponse {
  */
 export class AirplanesLiveSource {
   private lastFetch = 0;
+  private hasCachedResponse = false;
   private backoffUntil = 0;
   private pollCycle = 0;
+  private inFlight: Promise<Observation[]> | null = null;
   private cache: Observation[] = [];
 
   async fetchBorderFlights(): Promise<Observation[]> {
@@ -45,9 +47,17 @@ export class AirplanesLiveSource {
       const waitSec = Math.max(1, Math.ceil((this.backoffUntil - now) / 1000));
       throw new Error(`adsb.fi HTTP 429 (пауза ліміту ${waitSec} с)`);
     }
-    if (now - this.lastFetch < 18_000 && this.cache.length > 0) {
+    if (this.hasCachedResponse && now - this.lastFetch < 18_000) {
       return this.cache;
     }
+    if (this.inFlight) return this.inFlight;
+    this.inFlight = this._fetchBorderFlightsInner(now).finally(() => {
+      this.inFlight = null;
+    });
+    return this.inFlight;
+  }
+
+  private async _fetchBorderFlightsInner(now: number): Promise<Observation[]> {
 
     const obsMap = new Map<string, Observation>();
 
@@ -99,19 +109,20 @@ export class AirplanesLiveSource {
         typeof a.hex !== "string" ||
         !a.hex.trim() ||
         a.alt_baro === "ground" ||
-        a.lat === undefined ||
-        a.lon === undefined ||
-        a.gs === undefined ||
+        typeof a.lat !== "number" ||
+        !Number.isFinite(a.lat) ||
+        typeof a.lon !== "number" ||
+        !Number.isFinite(a.lon) ||
+        typeof a.gs !== "number" ||
+        !Number.isFinite(a.gs) ||
         a.gs <= 25
       ) {
         continue;
       }
-      const seenAgeSec =
-        typeof a.seen_pos === "number" && Number.isFinite(a.seen_pos)
-          ? a.seen_pos
-          : typeof a.seen === "number" && Number.isFinite(a.seen)
-          ? a.seen
-          : 0;
+      const hasSeenPos = typeof a.seen_pos === "number" && Number.isFinite(a.seen_pos);
+      const hasSeen = typeof a.seen === "number" && Number.isFinite(a.seen);
+      if (!hasSeenPos && !hasSeen) continue;
+      const seenAgeSec = Math.max(0, hasSeenPos ? a.seen_pos! : a.seen!);
       if (seenAgeSec > 25) {
         continue;
       }
@@ -122,7 +133,7 @@ export class AirplanesLiveSource {
       const hex = a.hex.trim().toLowerCase();
       const flightCode = (a.flight ?? "").trim().replace(/\s+/g, "");
       const callsign = flightCode || a.t || hex.toUpperCase();
-      const gate = shouldIngestAdsbContact(a.lat, a.lon, callsign, a.desc, a.t);
+      const gate = shouldIngestAdsbContact(a.lat, a.lon, callsign, a.desc, a.t, hex);
       if (!gate.allowed) continue;
 
       const id = `adsb-${hex}`;
@@ -160,6 +171,7 @@ export class AirplanesLiveSource {
     }
 
     this.cache = Array.from(obsMap.values());
+    this.hasCachedResponse = true;
     this.lastFetch = now;
     return this.cache;
   }

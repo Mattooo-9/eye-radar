@@ -299,10 +299,28 @@ export class ImmFilter2D {
   }
 
   update(timestamp: number, lat: number, lon: number, measurementAccuracyMeters = 120): ImmResult {
-    const sigmaMeas = Math.max(30, Math.min(15_000, measurementAccuracyMeters));
+    const safeAcc = Number.isFinite(measurementAccuracyMeters) ? measurementAccuracyMeters : 120;
+    const sigmaMeas = Math.max(30, Math.min(15_000, safeAcc));
     const rAxisSq = (sigmaMeas * sigmaMeas) / 2;
 
     if (!this.initialized) {
+      if (!Number.isFinite(lat) || !Number.isFinite(lon) || !Number.isFinite(timestamp)) {
+        return {
+          lat: 0,
+          lon: 0,
+          velocityLat: 0,
+          velocityLon: 0,
+          headingDeg: -1,
+          speedMs: 0,
+          uncertaintyRadiusMeters: 5000,
+          covLat: 0,
+          covLon: 0,
+          cvProbability: 0.65,
+          ctProbability: 0.35,
+          activeModel: "CV",
+          turnRateDegPerSec: 0
+        };
+      }
       this.originLat = lat;
       this.originLon = lon;
       this.cosOriginLat = Math.max(0.2, Math.cos((lat * Math.PI) / 180));
@@ -330,7 +348,7 @@ export class ImmFilter2D {
         lon,
         velocityLat: 0,
         velocityLon: 0,
-        headingDeg: 0,
+        headingDeg: -1,
         speedMs: 0,
         uncertaintyRadiusMeters: Math.round(rad),
         covLat: initPosVar / (DEG_TO_M_LAT ** 2),
@@ -342,9 +360,28 @@ export class ImmFilter2D {
       };
     }
 
+    if (!Number.isFinite(lat) || !Number.isFinite(lon) || !Number.isFinite(timestamp)) {
+      const { lat: fusedLat, lon: fusedLon } = this.toGeo(this.xCv[0], this.xCv[1]);
+      return {
+        lat: fusedLat,
+        lon: fusedLon,
+        velocityLat: 0,
+        velocityLon: 0,
+        headingDeg: -1,
+        speedMs: 0,
+        uncertaintyRadiusMeters: 5000,
+        covLat: 0,
+        covLon: 0,
+        cvProbability: Math.round(this.muCv * 100) / 100,
+        ctProbability: Math.round(this.muCt * 100) / 100,
+        activeModel: this.muCv >= 0.5 ? "CV" : "CT",
+        turnRateDegPerSec: 0
+      };
+    }
+
     const rawDt = (timestamp - this.lastTime) / 1000;
     const isOutOfOrder = rawDt < 0;
-    const dt = Math.max(rawDt, 0.1);
+    const dt = Math.min(120, Math.max(rawDt, 0.1));
     const { x: zx, y: zy } = this.toEnu(lat, lon);
 
     // 1. Bar-Shalom Model Interaction / Mixing
@@ -444,8 +481,12 @@ export class ImmFilter2D {
     const vx = fusedX[2];
     const vy = fusedX[3];
     const speedMs = Math.hypot(vx, vy);
-    let headingDeg = (Math.atan2(vx, vy) * 180) / Math.PI;
-    if (headingDeg < 0) headingDeg += 360;
+    let headingDeg = -1;
+    if (speedMs > 0.5) {
+      headingDeg = (Math.atan2(vx, vy) * 180) / Math.PI;
+      if (headingDeg < 0) headingDeg += 360;
+      headingDeg = ((Math.round(headingDeg * 10) / 10) % 360 + 360) % 360;
+    }
 
     const uncertaintyRadiusMeters = Math.round(
       Math.max(200, Math.min(50_000, Math.sqrt(fusedVarX + fusedVarY)))
@@ -459,7 +500,7 @@ export class ImmFilter2D {
       lon: Math.round(fusedLon * 1_000_000) / 1_000_000,
       velocityLat: vy / DEG_TO_M_LAT,
       velocityLon: vx / degToMLon,
-      headingDeg: Math.round(headingDeg * 10) / 10,
+      headingDeg,
       speedMs: Math.round(speedMs * 10) / 10,
       uncertaintyRadiusMeters,
       covLat: fusedVarY / (DEG_TO_M_LAT ** 2),
@@ -472,10 +513,9 @@ export class ImmFilter2D {
   }
 
   predict(timestamp: number): FilterResult | null {
-    if (!this.initialized) return null;
+    if (!this.initialized || !Number.isFinite(timestamp)) return null;
     const rawDt = (timestamp - this.lastTime) / 1000;
-    const isOutOfOrder = rawDt < 0;
-    const dt = Math.max(rawDt, 0.1);
+    const dt = Math.min(120, Math.max(rawDt, 0.1));
 
     const stepCv = predictCvState(this.xCv, dt);
     const qMatCv = processNoiseQ(this.qCv, dt);

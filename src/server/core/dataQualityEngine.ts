@@ -216,15 +216,16 @@ export function evaluateMessageQuality(input: QualityInputRecord): DataQualityBr
   const allChannels = [input.channel, ...(input.corroboratingChannels ?? [])].filter(Boolean);
   const citedOrigin = extractCitedPrimaryOrigin(input.text);
 
-  // Detect verbatim copy-paste syndication across multiple web outlets
+  // Detect verbatim copy-paste syndication across any pair of web outlets (even if a 3rd outlet paraphrases)
   let collapseIdenticalWebCopies = false;
   if (input.corroboratingTexts && input.corroboratingTexts.length >= 2) {
-    const sims: number[] = [];
-    for (let i = 1; i < input.corroboratingTexts.length; i++) {
-      sims.push(jaccardSimilarity(input.corroboratingTexts[0], input.corroboratingTexts[i]));
-    }
-    if (sims.length > 0 && sims.every((s) => s >= 0.78)) {
-      collapseIdenticalWebCopies = true;
+    outer: for (let i = 0; i < input.corroboratingTexts.length; i++) {
+      for (let j = i + 1; j < input.corroboratingTexts.length; j++) {
+        if (jaccardSimilarity(input.corroboratingTexts[i], input.corroboratingTexts[j]) >= 0.78) {
+          collapseIdenticalWebCopies = true;
+          break outer;
+        }
+      }
     }
   }
 
@@ -234,8 +235,9 @@ export function evaluateMessageQuality(input: QualityInputRecord): DataQualityBr
   });
   const isSyndicatedCopy = distinctCount > independentOriginsCount;
 
-  // Anomaly 1: Future timestamp skew (> 2 min ahead of clock)
-  const rawDeltaMs = input.now - input.publishedAt;
+  // Anomaly 1: Future timestamp skew (> 2 min ahead of clock) or non-finite timestamp
+  const safePublishedAt = Number.isFinite(input.publishedAt) ? input.publishedAt : input.now;
+  const rawDeltaMs = input.now - safePublishedAt;
   if (rawDeltaMs < -120_000) {
     anomalies.push("future_timestamp_skew");
   }
@@ -413,7 +415,12 @@ export function deduplicateBulletins(items: BulletinCandidate[], now: number): D
           if (item.publishedAt > existing.publishedAt) {
             existing.publishedAt = item.publishedAt;
           }
-          if (existing.heading === undefined && item.heading !== undefined) {
+          if (
+            (typeof existing.heading !== "number" || !Number.isFinite(existing.heading) || existing.heading < 0) &&
+            typeof item.heading === "number" &&
+            Number.isFinite(item.heading) &&
+            item.heading >= 0
+          ) {
             existing.heading = item.heading;
           }
           merged = true;
@@ -443,7 +450,7 @@ export function deduplicateBulletins(items: BulletinCandidate[], now: number): D
       lon: k.lon,
       targetType: k.targetType,
       hasExplicitClass,
-      hasExplicitDirection: typeof k.heading === "number"
+      hasExplicitDirection: typeof k.heading === "number" && Number.isFinite(k.heading) && k.heading >= 0
     });
     return {
       channel: k.channel,
@@ -502,6 +509,7 @@ export function resolveContradictions(items: DeduplicatedBulletin[]): Contradict
 
   let classConflictsResolved = 0;
   const entropyPenaltyBySector = new Map<string, { entropy: number; winningType: TrackType; note: string }>();
+  const penalizedBulletins = new Set<DeduplicatedBulletin>();
 
   for (let i = 0; i < surviving.length; i++) {
     const anchor = surviving[i];
@@ -513,7 +521,7 @@ export function resolveContradictions(items: DeduplicatedBulletin[]): Contradict
     if (cluster.length < 2) continue;
 
     // Detect opposing direction anomalies (> 120° divergence at same settlement)
-    const withHeadings = cluster.filter((c) => typeof c.heading === "number");
+    const withHeadings = cluster.filter((c) => typeof c.heading === "number" && Number.isFinite(c.heading) && c.heading >= 0);
     if (withHeadings.length >= 2) {
       for (let a = 1; a < withHeadings.length; a++) {
         if (angularDiffDeg(withHeadings[0].heading!, withHeadings[a].heading!) > 120) {
@@ -554,6 +562,8 @@ export function resolveContradictions(items: DeduplicatedBulletin[]): Contradict
       const note = `conflict(${Array.from(votes.keys()).join("/")})→${winningType} [H=${normalizedEntropy}]`;
       entropyPenaltyBySector.set(sectorKey, { entropy: normalizedEntropy, winningType, note });
       for (const c of cluster) {
+        if (penalizedBulletins.has(c)) continue;
+        penalizedBulletins.add(c);
         c.quality.contradictionEntropy = normalizedEntropy;
         c.quality.contradictionResolved = note;
         c.quality.qualityScore = Number(
@@ -634,9 +644,9 @@ export function correlateCorridorSequence(candidates: CorridorPointCandidate[]):
       const curr = sorted[j];
       if (curr.trackType !== prev.trackType || curr.isJet !== prev.isJet) continue;
       const isFastLongRange = prev.trackType === "munition" || prev.isJet;
-      const dtSec = Math.max(25, (curr.publishedAt - prev.publishedAt) / 1000);
+      const dtSec = (curr.publishedAt - prev.publishedAt) / 1000;
+      if (dtSec < 25 || dtSec > (isFastLongRange ? 65 * 60 : 48 * 60)) continue;
       const dtHours = dtSec / 3600;
-      if (dtSec > (isFastLongRange ? 65 * 60 : 48 * 60)) continue;
 
       const distM = haversineMeters(prev.lat, prev.lon, curr.lat, curr.lon);
       if (distM < 2_200 || distM > (isFastLongRange ? 360_000 : 220_000)) continue;
@@ -651,12 +661,14 @@ export function correlateCorridorSequence(candidates: CorridorPointCandidate[]):
       if (speedKmh < minKmh || speedKmh > maxKmh) continue;
 
       const brg = Math.round(bearingDeg(prev.lat, prev.lon, curr.lat, curr.lon)) % 360;
+      const hasPrevH = typeof prev.heading === "number" && Number.isFinite(prev.heading) && prev.heading >= 0;
+      const hasCurrH = typeof curr.heading === "number" && Number.isFinite(curr.heading) && curr.heading >= 0;
       const maxTurnPrev = prev.trackType === "munition" ? 75 : distM <= 55_000 ? 155 : 85;
       const maxTurnCurr = prev.trackType === "munition" ? 75 : 140;
-      if (typeof prev.heading === "number" && angularDiffDeg(prev.heading, brg) > maxTurnPrev) {
+      if (hasPrevH && angularDiffDeg(prev.heading!, brg) > maxTurnPrev) {
         continue;
       }
-      if (typeof curr.heading === "number" && angularDiffDeg(curr.heading, brg) > maxTurnCurr) {
+      if (hasCurrH && angularDiffDeg(curr.heading!, brg) > maxTurnCurr) {
         continue;
       }
       // Guard against linking western-oblast drones eastward back onto fresh NE border entries (Sumy/Kharkiv)
@@ -666,16 +678,15 @@ export function correlateCorridorSequence(candidates: CorridorPointCandidate[]):
         distM > 40_000 &&
         brg >= 20 &&
         brg <= 135 &&
-        !(typeof prev.heading === "number" && angularDiffDeg(prev.heading, brg) <= 35)
+        !(hasPrevH && angularDiffDeg(prev.heading!, brg) <= 35)
       ) {
         continue;
       }
 
       const nominalKmh = prev.trackType === "munition" ? 820 : prev.isJet ? 330 : 165;
-      const anglePenalty =
-        typeof prev.heading === "number"
-          ? angularDiffDeg(prev.heading, brg) / (prev.trackType === "munition" ? 35 : 55)
-          : 0;
+      const anglePenalty = hasPrevH
+        ? angularDiffDeg(prev.heading!, brg) / (prev.trackType === "munition" ? 35 : 55)
+        : 0;
       const speedPenalty = Math.abs(speedKmh - nominalKmh) / nominalKmh;
       const cost = anglePenalty + speedPenalty + 0.5 * (distM / 80_000);
       const speedMs = Math.round((speedKmh / 3.6) * 10) / 10;
@@ -724,7 +735,7 @@ export function correlateCorridorSequence(candidates: CorridorPointCandidate[]):
         ? Math.round((0.65 * edge.speedMs + 0.35 * prevDerivedSpeed) * 10) / 10
         : edge.speedMs;
     derivedSpeedMsById.set(edge.curr.id, smoothedSpeedMs);
-    if (typeof edge.curr.heading !== "number") {
+    if (typeof edge.curr.heading !== "number" || !Number.isFinite(edge.curr.heading) || edge.curr.heading < 0) {
       derivedHeadingById.set(edge.curr.id, edge.brg);
     }
   }

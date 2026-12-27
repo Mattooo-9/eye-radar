@@ -135,9 +135,15 @@ function cacheParentBuffer(key: string, buf: ArrayBuffer): void {
 
 async function fetchArrayBufferWithTimeout(
   url: string,
-  timeoutMs: number
+  timeoutMs: number,
+  externalSignal?: AbortSignal
 ): Promise<{ ok: true; buf: ArrayBuffer; contentType: string } | { ok: false; status: number }> {
+  if (externalSignal?.aborted) return { ok: false, status: 0 };
   const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+  const onExternalAbort = () => ctrl?.abort();
+  if (ctrl && externalSignal) {
+    externalSignal.addEventListener("abort", onExternalAbort, { once: true });
+  }
   const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
   try {
     const res = await fetch(url, ctrl ? { signal: ctrl.signal } : undefined);
@@ -149,6 +155,9 @@ async function fetchArrayBufferWithTimeout(
     return { ok: false, status: 0 };
   } finally {
     if (timer) clearTimeout(timer);
+    if (ctrl && externalSignal) {
+      externalSignal.removeEventListener("abort", onExternalAbort);
+    }
   }
 }
 
@@ -293,6 +302,29 @@ function getPooledWorkCanvas(width: number, height: number): OffscreenCanvas | H
   return created;
 }
 
+// Serialize canvas access per targetSize so concurrent async JPEG encodings never overwrite each other's pixels
+const workCanvasLocks = new Map<number, Promise<ArrayBuffer | null>>();
+
+function withWorkCanvasLock(
+  targetSize: number,
+  fn: (workCanvas: OffscreenCanvas | HTMLCanvasElement) => Promise<ArrayBuffer | null>
+): Promise<ArrayBuffer | null> {
+  const prev = workCanvasLocks.get(targetSize) ?? Promise.resolve(null);
+  const next = prev
+    .catch(() => null)
+    .then(async () => {
+      const workCanvas = getPooledWorkCanvas(targetSize, targetSize);
+      if (!workCanvas) return null;
+      return await fn(workCanvas);
+    });
+  workCanvasLocks.set(targetSize, next);
+  return next.finally(() => {
+    if (workCanvasLocks.get(targetSize) === next) {
+      workCanvasLocks.delete(targetSize);
+    }
+  });
+}
+
 async function cropAndSharpenTile(
   sourceBuf: ArrayBuffer,
   sx: number,
@@ -306,21 +338,22 @@ async function cropAndSharpenTile(
   try {
     decoded = await decodeTileSource(sourceBuf);
     if (!decoded) return null;
-    const workCanvas = getPooledWorkCanvas(targetSize, targetSize);
-    if (!workCanvas) return null;
-    const ctx = workCanvas.getContext("2d") as
-      | OffscreenCanvasRenderingContext2D
-      | CanvasRenderingContext2D
-      | null;
-    if (!ctx) return null;
-    ctx.clearRect(0, 0, targetSize, targetSize);
-    ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = "high";
-    ctx.drawImage(decoded.source, sx, sy, sw, sh, 0, 0, targetSize, targetSize);
-    const imgData = ctx.getImageData(0, 0, targetSize, targetSize);
-    applyUnsharpMaskRgba(imgData.data, targetSize, targetSize, sharpenAmount);
-    ctx.putImageData(imgData, 0, 0);
-    return await encodeCanvasToJpegBuffer(workCanvas);
+    const src = decoded.source;
+    return await withWorkCanvasLock(targetSize, async (workCanvas) => {
+      const ctx = workCanvas.getContext("2d") as
+        | OffscreenCanvasRenderingContext2D
+        | CanvasRenderingContext2D
+        | null;
+      if (!ctx) return null;
+      ctx.clearRect(0, 0, targetSize, targetSize);
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = "high";
+      ctx.drawImage(src, sx, sy, sw, sh, 0, 0, targetSize, targetSize);
+      const imgData = ctx.getImageData(0, 0, targetSize, targetSize);
+      applyUnsharpMaskRgba(imgData.data, targetSize, targetSize, sharpenAmount);
+      ctx.putImageData(imgData, 0, 0);
+      return await encodeCanvasToJpegBuffer(workCanvas);
+    });
   } catch {
     return null;
   } finally {
@@ -337,21 +370,22 @@ async function sharpenNativeTile(
   try {
     decoded = await decodeTileSource(sourceBuf);
     if (!decoded) return null;
-    const workCanvas = getPooledWorkCanvas(targetSize, targetSize);
-    if (!workCanvas) return null;
-    const ctx = workCanvas.getContext("2d") as
-      | OffscreenCanvasRenderingContext2D
-      | CanvasRenderingContext2D
-      | null;
-    if (!ctx) return null;
-    ctx.clearRect(0, 0, targetSize, targetSize);
-    ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = "high";
-    ctx.drawImage(decoded.source, 0, 0, targetSize, targetSize);
-    const imgData = ctx.getImageData(0, 0, targetSize, targetSize);
-    applyUnsharpMaskRgba(imgData.data, targetSize, targetSize, sharpenAmount);
-    ctx.putImageData(imgData, 0, 0);
-    return await encodeCanvasToJpegBuffer(workCanvas);
+    const src = decoded.source;
+    return await withWorkCanvasLock(targetSize, async (workCanvas) => {
+      const ctx = workCanvas.getContext("2d") as
+        | OffscreenCanvasRenderingContext2D
+        | CanvasRenderingContext2D
+        | null;
+      if (!ctx) return null;
+      ctx.clearRect(0, 0, targetSize, targetSize);
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = "high";
+      ctx.drawImage(src, 0, 0, targetSize, targetSize);
+      const imgData = ctx.getImageData(0, 0, targetSize, targetSize);
+      applyUnsharpMaskRgba(imgData.data, targetSize, targetSize, sharpenAmount);
+      ctx.putImageData(imgData, 0, 0);
+      return await encodeCanvasToJpegBuffer(workCanvas);
+    });
   } catch {
     return null;
   } finally {
@@ -467,6 +501,9 @@ export function resetEsriHdCachesForTests(): void {
   parentBufferCache.clear();
   inFlightParentFetches.clear();
   knownPlaceholderKeys.clear();
+  failedTileUntil.clear();
+  workCanvasPool.clear();
+  workCanvasLocks.clear();
   scratchLuma = null;
 }
 

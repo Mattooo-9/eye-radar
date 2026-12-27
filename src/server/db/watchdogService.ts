@@ -1,4 +1,5 @@
 // src/server/db/watchdogService.ts
+import crypto from "node:crypto";
 import { getPool, query } from "./pool.js";
 
 export interface WatchdogStats {
@@ -13,20 +14,27 @@ export interface WatchdogStats {
 
 export class WatchdogService {
   private timer?: NodeJS.Timeout;
+  private beatInFlight = false;
   private workerId: string;
   private startTime = Date.now();
   private statsProvider?: () => { activeTracks: number; sequenceId: number };
   private lastHeartbeatTime = Date.now();
 
   constructor() {
-    this.workerId =
+    const baseId =
+      process.env.RENDER_INSTANCE_ID ||
       process.env.RAILWAY_SERVICE_ID ||
       process.env.RENDER_SERVICE_ID ||
       process.env.HOSTNAME ||
-      `worker-${Math.random().toString(36).slice(2, 8)}`;
+      "worker";
+    const instanceSuffix = process.env.RENDER_INSTANCE_ID
+      ? ""
+      : `-${process.pid}-${crypto.randomUUID().slice(0, 8)}`;
+    this.workerId = `${baseId}${instanceSuffix}`;
   }
 
   start(statsProvider: () => { activeTracks: number; sequenceId: number }): void {
+    if (this.timer) clearInterval(this.timer);
     this.statsProvider = statsProvider;
     this.startTime = Date.now();
 
@@ -47,15 +55,15 @@ export class WatchdogService {
   }
 
   private async beat(): Promise<void> {
+    if (this.beatInFlight) return;
     const pool = getPool();
     if (!pool) return;
 
+    this.beatInFlight = true;
     const stats = this.statsProvider ? this.statsProvider() : { activeTracks: 0, sequenceId: 0 };
     const now = Date.now();
     const uptime = Math.floor((now - this.startTime) / 1000);
     const memMb = Math.round(process.memoryUsage().rss / (1024 * 1024));
-
-    this.lastHeartbeatTime = now;
 
     try {
       await query(
@@ -71,8 +79,11 @@ export class WatchdogService {
            updated_at = NOW()`,
         [this.workerId, now, uptime, stats.activeTracks, stats.sequenceId, memMb]
       );
+      this.lastHeartbeatTime = now;
     } catch {
-      // Non-blocking heartbeat write failure
+      // Non-blocking heartbeat write failure — keep previous lastHeartbeatTime so health honestly reflects staleness
+    } finally {
+      this.beatInFlight = false;
     }
   }
 

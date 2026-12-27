@@ -265,10 +265,15 @@ function applyTemporalPosteriorHysteresis(
 ): BayesianHypothesisPosterior[] {
   if (!sectorKey) return instantPosteriors;
 
-  // Prune stale sector memory (> 6 min)
+  // Prune stale sector memory (> 6 min) and enforce hard LRU cap so burst traffic cannot grow unbounded
   if (sectorPosteriorMemory.size > 120) {
     for (const [k, v] of sectorPosteriorMemory.entries()) {
       if (now - v.updatedAt > 6 * 60 * 1000) sectorPosteriorMemory.delete(k);
+    }
+    while (sectorPosteriorMemory.size > 240) {
+      const oldestKey = sectorPosteriorMemory.keys().next().value;
+      if (oldestKey === undefined) break;
+      sectorPosteriorMemory.delete(oldestKey);
     }
   }
 
@@ -463,7 +468,7 @@ export function computeBayesianThreatPosteriors(params: {
     if (/баліст|іскандер|кинджал|калібр|х-101|х-59|х-69|ракет|міг-31|ballistic|iskander|kinzhal|cruise missile|missile/i.test(txt)) {
       weights.cruise_ballistic *= Math.pow(14.0, w);
       matchedWeapon = true;
-    } else if (/каб|умпк|авіабомб|фаб|guided aerial bomb|glide bomb|\bkab\b|umpk/i.test(txt)) {
+    } else if (/(?:^|[^а-яіїєґ'’])(?:каб(?:а|у|и|ів|ом|ами|ах)?|умпк|фаб)(?=$|[^а-яіїєґ'’])|авіабомб|guided aerial bomb|glide bomb|\bkab\b|umpk/i.test(txt)) {
       weights.glide_bomb *= Math.pow(13.0, w);
       matchedWeapon = true;
     } else if (/реактив|турбореактив|jet-powered|jet uav|jet drone/i.test(txt)) {
@@ -472,9 +477,14 @@ export function computeBayesianThreatPosteriors(params: {
     } else if (/гербера|пародія|імітат|хибн|zala|supercam|орлан|розвід|reconnaissance|recon uav/i.test(txt)) {
       weights.decoy_recon_uav *= Math.pow(13.0, w);
       matchedWeapon = true;
-    } else if (/геран|італмас|молнія|ударн.*бпла|дрон|бпла|шахед|attack drone|\buav\b|drone|shahed|geran/i.test(txt)) {
+    } else if (/геран|італмас|молнія|ударн.*бпла|шахед|attack drone|shahed|geran/i.test(txt)) {
       weights.strike_uav *= Math.pow(10.0, w);
       weights.decoy_recon_uav *= Math.pow(3.2, w);
+      matchedWeapon = true;
+    } else if (/(?:^|[^а-яіїєґ'’])(?:дрон|бпла)(?=$|[^а-яіїєґ'’])|\buav\b|\bdrone\b/i.test(txt)) {
+      // Generic UAV mention without strike/Geran marker — spread mass softly instead of forcing strike_uav
+      weights.strike_uav *= Math.pow(3.8, w);
+      weights.decoy_recon_uav *= Math.pow(3.6, w);
       matchedWeapon = true;
     }
 
@@ -513,7 +523,11 @@ export function detectBlanketNationwideSiren(
   now: number
 ): boolean {
   const recentAir = alerts.filter(
-    (a) => a.alertType === "AIR" && now - a.freshestTs <= 35 * 60 * 1000
+    (a) =>
+      a.alertType === "AIR" &&
+      Number.isFinite(a.freshestTs) &&
+      a.freshestTs <= now + 120_000 &&
+      now - a.freshestTs <= 35 * 60 * 1000
   );
   if (recentAir.length < 12) return false;
 
@@ -653,7 +667,7 @@ export function classifyAirThreatSector(input: SectorClassificationInput): Secto
     (hasExplicitBulletinWeapon && top.id !== "unconfirmed_sector");
 
   const hasExplicitGlideBombBulletin = matchedChannels.some((m) =>
-    /каб|умпк|авіабомб|фаб|guided aerial bomb|glide bomb/i.test(m.bulletin.text)
+    /(?:^|[^а-яіїєґ'’])(?:каб(?:а|у|и|ів|ом|ами|ах)?|умпк|фаб)(?=$|[^а-яіїєґ'’])|авіабомб|guided aerial bomb|glide bomb/i.test(m.bulletin.text)
   );
   const factualTrackType: TrackType =
     alertType === "ARTILLERY"
@@ -684,11 +698,12 @@ export function classifyAirThreatSector(input: SectorClassificationInput): Secto
   // Mathematical 4-dimensional data quality score (R, F, C, P -> Q)
   const isOfficialSiren = sourceOrigin === "ukrainealarm_v3";
   const explicitHeadingMatch = matchedChannels.find(
-    (m) => typeof m.bulletin.heading === "number" && Number.isFinite(m.bulletin.heading)
+    (m) => typeof m.bulletin.heading === "number" && Number.isFinite(m.bulletin.heading) && m.bulletin.heading >= 0
   );
   const quality = evaluateMessageQuality({
     channel: isOfficialSiren ? "gov:ukrainealarm_v3" : (bestBulletin?.channel || "web:consensus"),
     corroboratingChannels: matchedChannels.map((m) => m.bulletin.channel),
+    corroboratingTexts: matchedChannels.map((m) => m.bulletin.text),
     text: bestBulletin?.text || `Офіційна тривога ДСНС/ОВА (${regionName})`,
     publishedAt: freshestTs,
     now,

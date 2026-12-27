@@ -52,8 +52,7 @@ function isHelicopterModel(text?: string): boolean {
     upper.includes("BELL") ||
     upper.includes("SIKORSKY") ||
     upper.includes("EUROCOPTER") ||
-    upper.includes("EC1") ||
-    upper.includes("EC2") ||
+    /\bEC1\d{2}\b|\bEC2\d{2}\b/.test(upper) ||
     upper.includes("H125") ||
     upper.includes("H135") ||
     upper.includes("H145") ||
@@ -85,7 +84,7 @@ function isVerifiedAircraftModel(text?: string): boolean {
     upper.includes("A350") ||
     upper.includes("EMBRAER") ||
     upper.includes("BOMBARDIER") ||
-    upper.includes("ATR") ||
+    /\bATR\b/.test(upper) ||
     upper.includes("SAAB") ||
     upper.includes("GULFSTREAM") ||
     upper.includes("DASSAULT") ||
@@ -147,21 +146,24 @@ export function classifyAerialObject(input: ClassificationInput): Classification
   };
 
   // Extract independent threat evidence from connected sensors (acoustic, optical, radar, air-defense OSINT)
+  const hasNegativeToken = (token: string) => /(?:^|[_:\-\s])(?:no|not|non|un|without)[_:\-\s]/i.test(token);
   const threatEvidenceList = uniqEv(
     input.threatEvidence,
     (input.evidence ?? []).filter(e =>
-      e.startsWith("acoustic_") ||
-      e.startsWith("optical_") ||
-      e.startsWith("radar_") ||
-      e.startsWith("threat_") ||
-      e.startsWith("osint_") ||
-      e.includes("air_force") ||
-      e.startsWith("citizen_") ||
-      e.startsWith("spotter_") ||
-      e.includes("shahed") ||
-      e.includes("missile") ||
-      e.includes("kab") ||
-      e.includes("ballistic")
+      !hasNegativeToken(e) && (
+        e.startsWith("acoustic_") ||
+        e.startsWith("optical_") ||
+        e.startsWith("radar_") ||
+        e.startsWith("threat_") ||
+        e.startsWith("osint_") ||
+        /\bair_force\b/i.test(e) ||
+        e.startsWith("citizen_") ||
+        e.startsWith("spotter_") ||
+        /\bshahed\b/i.test(e) ||
+        /\bmissile\b/i.test(e) ||
+        /\bkab\b/i.test(e) ||
+        /\bballistic\b/i.test(e)
+      )
     )
   );
 
@@ -316,14 +318,23 @@ export function classifyAerialObject(input: ClassificationInput): Classification
     input.claimedType === "bomb" ||
     input.claimedType === "fpv";
 
+  const isTextSource = (s: string): boolean => {
+    const low = s.toLowerCase();
+    return (
+      low.includes("osint") ||
+      low.startsWith("gov:") ||
+      low.startsWith("web:") ||
+      low === "manual" ||
+      low === "alerts" ||
+      low === "alert"
+    );
+  };
   const isTextOsintGlobal =
-    input.sources.some(
-      (s) => s.includes("osint") || s.startsWith("gov:") || s.startsWith("web:") || s === "manual"
-    ) &&
+    input.sources.some(isTextSource) &&
     !isMeasuredSpeed &&
     !isMeasuredAltitude;
 
-  if (hasCombatEvidence || isCombatClaimed) {
+  if (hasCombatEvidence || (isCombatClaimed && (input.sources.length > 0 || isSyntheticCombat))) {
     // 5A. Cruise Missiles / Ballistics
     if (
       input.claimedType === "munition" ||
@@ -344,7 +355,7 @@ export function classifyAerialObject(input: ClassificationInput): Classification
           isMeasuredSpeed: false,
           isMeasuredAltitude: false,
           speedKmh,
-          estimatedAltitudeM: alt
+          estimatedAltitudeM: undefined
         };
       }
       if (speedKmh > 1200 || threatEvidenceList.some(e => e.includes("ballistic"))) {
@@ -414,7 +425,7 @@ export function classifyAerialObject(input: ClassificationInput): Classification
           isMeasuredSpeed: false,
           isMeasuredAltitude: false,
           speedKmh,
-          estimatedAltitudeM: alt
+          estimatedAltitudeM: undefined
         };
       }
       const classEv = uniqEv(baseEvidence, threatEvidenceList, "aerodynamic_glide_umpk");
@@ -445,6 +456,24 @@ export function classifyAerialObject(input: ClassificationInput): Classification
       input.claimedType === "fpv" ||
       threatEvidenceList.some(e => e.includes("fpv") || e.includes("quad"))
     ) {
+      if (isTextOsintGlobal) {
+        const classEv = uniqEv(baseEvidence, threatEvidenceList, "osint_text_classification");
+        return {
+          resolvedType: "fpv",
+          resolvedModel: input.modelHint || "FPV-дрон (зведення)",
+          confidence: Math.min(posConf, 0.84),
+          positionConfidence: posConf,
+          classConfidence: 0.80,
+          classEvidence: classEv,
+          threatEvidence: threatEvidenceList,
+          evidence: classEv,
+          propulsion: "unknown",
+          isMeasuredSpeed: false,
+          isMeasuredAltitude: false,
+          speedKmh,
+          estimatedAltitudeM: undefined
+        };
+      }
       const classEv = uniqEv(baseEvidence, threatEvidenceList, "rotary_quad_low_level");
       return {
         resolvedType: "fpv",
@@ -488,12 +517,7 @@ export function classifyAerialObject(input: ClassificationInput): Classification
         hintLower.includes("розвід") ||
         hintLower.includes("shark");
 
-      const isTextOsint =
-        input.sources.some(
-          (s) => s.includes("osint") || s.startsWith("gov:") || s.startsWith("web:") || s === "manual"
-        ) &&
-        !isMeasuredSpeed &&
-        !isMeasuredAltitude;
+      const isTextOsint = isTextOsintGlobal;
 
       // For textual OSINT reports without physical radar speed/altitude measurements,
       // preserve the source-grounded model label instead of fabricating specific hardware variants.
@@ -512,12 +536,32 @@ export function classifyAerialObject(input: ClassificationInput): Classification
           isMeasuredSpeed: false,
           isMeasuredAltitude: false,
           speedKmh,
+          estimatedAltitudeM: undefined
+        };
+      }
+
+      // Unknown / zero speed with no explicit hardware hint: never silently upgrade to Supercam S350 or Shahed-136
+      if ((!Number.isFinite(speedKmh) || speedKmh <= 0) && !hasJetHint && !hasReconHint && !input.modelHint?.trim()) {
+        const classEv = uniqEv(baseEvidence, threatEvidenceList, "uav_unclassified_no_speed");
+        return {
+          resolvedType: "uav",
+          resolvedModel: "БпЛА (тип не уточнено)",
+          confidence: Math.min(posConf, 0.72),
+          positionConfidence: posConf,
+          classConfidence: 0.60,
+          classEvidence: classEv,
+          threatEvidence: threatEvidenceList,
+          evidence: classEv,
+          propulsion: "unknown",
+          isMeasuredSpeed,
+          isMeasuredAltitude,
+          speedKmh: 0,
           estimatedAltitudeM: alt
         };
       }
 
       // Reconnaissance UAV
-      if ((speedKmh < 135 && !hasJetHint) || hasReconHint) {
+      if ((speedKmh > 0 && speedKmh < 135 && !hasJetHint) || hasReconHint) {
         const classEv = uniqEv(baseEvidence, threatEvidenceList, "loitering_recon_velocity");
         return {
           resolvedType: "uav",

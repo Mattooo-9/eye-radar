@@ -72,16 +72,27 @@ export const TrackInspectorModal = ({ targetId, onClose }: TrackInspectorModalPr
 
   useEffect(() => {
     let active = true;
+    let inFlight = false;
+    setData(null);
+    setError(null);
+    setLoading(true);
+
+    const isTextualTarget = targetId.startsWith("osint-") || targetId.startsWith("citizen-") || targetId.startsWith("alert-");
 
     const fetchDiagnostic = async () => {
+      if (inFlight) return;
+      inFlight = true;
+      const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+      const timer = ctrl ? setTimeout(() => ctrl.abort(), 5_000) : null;
       try {
-        const res = await fetch(`/api/tracks/${encodeURIComponent(targetId)}/diagnostic`);
+        const res = await fetch(`/api/tracks/${encodeURIComponent(targetId)}/diagnostic`, ctrl ? { signal: ctrl.signal } : undefined);
         if (!res.ok) {
           throw new Error(`Діагностика треку недоступна (HTTP ${res.status})`);
         }
         const json = (await res.json()) as TrackDiagnosticData;
         if (active) {
           setData(json);
+          setError(null);
           setLoading(false);
         }
       } catch (err) {
@@ -89,11 +100,14 @@ export const TrackInspectorModal = ({ targetId, onClose }: TrackInspectorModalPr
           setError(err instanceof Error ? err.message : String(err));
           setLoading(false);
         }
+      } finally {
+        if (timer) clearTimeout(timer);
+        inFlight = false;
       }
     };
 
     void fetchDiagnostic();
-    const interval = setInterval(fetchDiagnostic, 2000);
+    const interval = setInterval(fetchDiagnostic, isTextualTarget ? 5000 : 2000);
     return () => {
       active = false;
       clearInterval(interval);
@@ -161,14 +175,18 @@ export const TrackInspectorModal = ({ targetId, onClose }: TrackInspectorModalPr
                 <div>
                   <span style={{ color: "#94a3b8" }}>Позиція (Оцінена):</span>
                   <div style={{ color: "#f8fafc", fontWeight: 700 }}>
-                    {data.kinematics.estimated.lat.toFixed(5)}°, {data.kinematics.estimated.lon.toFixed(5)}°
+                    {targetId.startsWith("osint-") || targetId.startsWith("citizen-")
+                      ? `~${data.kinematics.estimated.lat.toFixed(2)}°, ~${data.kinematics.estimated.lon.toFixed(2)}°`
+                      : `${data.kinematics.estimated.lat.toFixed(5)}°, ${data.kinematics.estimated.lon.toFixed(5)}°`}
                   </div>
                 </div>
                 <div>
                   <span style={{ color: "#94a3b8" }}>Сенсор (Виміряно):</span>
                   <div style={{ color: "#38bdf8", fontWeight: 700 }}>
                     {data.kinematics.measured.lat !== undefined
-                      ? `${data.kinematics.measured.lat.toFixed(5)}°, ${data.kinematics.measured.lon?.toFixed(5)}°`
+                      ? targetId.startsWith("osint-") || targetId.startsWith("citizen-")
+                        ? `~${data.kinematics.measured.lat.toFixed(2)}°, ~${data.kinematics.measured.lon?.toFixed(2)}°`
+                        : `${data.kinematics.measured.lat.toFixed(5)}°, ${data.kinematics.measured.lon?.toFixed(5)}°`
                       : "—"}
                   </div>
                 </div>

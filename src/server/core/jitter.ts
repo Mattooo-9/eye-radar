@@ -22,6 +22,17 @@ export const applyDynamicJitter = (
 
   return packets.map((packet) => {
     const [id, type, lat, lon, heading, speed, timestamp] = packet;
+    // Never jitter stationary/OSINT/eyewitness anchors or unknown-heading contacts
+    if (
+      speed <= 0 ||
+      !Number.isFinite(heading) ||
+      heading < 0 ||
+      id.startsWith("osint-") ||
+      id.startsWith("citizen-") ||
+      id.startsWith("alert-")
+    ) {
+      return packet;
+    }
     const distance = haversineMeters(location.lat, location.lon, lat, lon);
 
     if (distance <= LOCAL_RADIUS_METERS) {

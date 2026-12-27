@@ -84,8 +84,12 @@ export class TimeCalibrationService {
     const netLatency = Math.max(0, receivedAt - pubAt);
     const pubDelay = Math.max(0, pubAt - obsAt);
 
-    // Instantaneous clock offset estimate (subtracting one-way transport delay approximation)
-    const rawOffset = (receivedAt - obsAt) - (netLatency > 0 ? netLatency / 2 : totalLatency / 2);
+    // Instantaneous clock offset estimate ONLY when explicit publishedAt is provided,
+    // capped to ±5s so stale observations can never shift forward past freshness gates.
+    const rawOffset =
+      publishedAt !== undefined && Number.isFinite(publishedAt)
+        ? Math.max(-5_000, Math.min(5_000, (receivedAt - obsAt) - (netLatency > 0 ? netLatency / 2 : totalLatency / 2)))
+        : 0;
 
     // Exponential moving average for clock offset (alpha = 0.15)
     if (stat.sampleCount === 1) {

@@ -807,30 +807,56 @@ interface PrecomputedCityEntry {
   enRegex?: RegExp;
 }
 
+// Common Ukrainian/Russian nouns, adjectives, and foreign city stems that naive vowel stripping
+// or consonant alternation would otherwise falsely map onto small Ukrainian settlements.
+const AMBIGUOUS_CITY_TERM_STOPLIST = new Set([
+  "південн",
+  "південне",
+  "українці",
+  "окон",
+  "сарат",
+  "архангельськ",
+  "глибок",
+  "широк",
+  "солон",
+  "срібн",
+  "братськ",
+  "поділ",
+  "мен",
+  "полог",
+  "заток"
+]);
+
 function buildNormalizedCityTerms(point: GeoPoint): Array<{ len: number; needle: string }> {
   const termSet = new Set<string>();
   const nameLower = normalizeUkText(point.nameUk);
   if (nameLower) {
     termSet.add(nameLower);
     if (nameLower.length > 4 && /[аяеоиуію]$/.test(nameLower)) {
-      termSet.add(nameLower.slice(0, -1));
+      const stem = nameLower.slice(0, -1);
+      if (!AMBIGUOUS_CITY_TERM_STOPLIST.has(stem)) {
+        termSet.add(stem);
+      }
     }
     // Ukrainian locative/dative consonant alternation: -ка -> -ці, -га -> -зі, -ха -> -сі
     if (nameLower.length > 4 && nameLower.endsWith("ка")) {
-      termSet.add(`${nameLower.slice(0, -2)}ці`);
+      const alt = `${nameLower.slice(0, -2)}ці`;
+      if (!AMBIGUOUS_CITY_TERM_STOPLIST.has(alt)) termSet.add(alt);
     } else if (nameLower.length > 4 && nameLower.endsWith("га")) {
-      termSet.add(`${nameLower.slice(0, -2)}зі`);
+      const alt = `${nameLower.slice(0, -2)}зі`;
+      if (!AMBIGUOUS_CITY_TERM_STOPLIST.has(alt)) termSet.add(alt);
     } else if (nameLower.length > 4 && nameLower.endsWith("ха")) {
-      termSet.add(`${nameLower.slice(0, -2)}сі`);
+      const alt = `${nameLower.slice(0, -2)}сі`;
+      if (!AMBIGUOUS_CITY_TERM_STOPLIST.has(alt)) termSet.add(alt);
     }
   }
   for (const a of point.aliases ?? []) {
     const normA = normalizeUkText(a);
-    if (normA) termSet.add(normA);
+    if (normA && !AMBIGUOUS_CITY_TERM_STOPLIST.has(normA)) termSet.add(normA);
   }
   const compiled: Array<{ len: number; needle: string }> = [];
   for (const term of termSet) {
-    if (term.length >= 3) {
+    if (term.length >= 3 && !AMBIGUOUS_CITY_TERM_STOPLIST.has(term)) {
       compiled.push({ len: term.length, needle: ` ${term}` });
     }
   }

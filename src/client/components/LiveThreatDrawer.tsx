@@ -97,7 +97,21 @@ export const LiveThreatDrawer: React.FC<LiveThreatDrawerProps> = ({
           speedKmh,
           altM,
           uncertaintyStr: formatRadius(uncertaintyRadius),
-          model: model || (type === "uav" ? "БпЛА (тип не уточнено)" : "Повітряна тривога (тип не підтверджено)"),
+          model:
+            model ||
+            (type === "uav"
+              ? "БпЛА (тип не уточнено)"
+              : type === "munition"
+              ? "Ракета"
+              : type === "bomb"
+              ? "КАБ"
+              : type === "fpv"
+              ? "FPV-дрон"
+              : type === "helicopter"
+              ? "Гелікоптер"
+              : type === "aircraft"
+              ? "Повітряне судно"
+              : "Повітряна тривога (тип не підтверджено)"),
           callsign: callsign || "",
           shortPlace: shortPlace || landmark,
           distKm

@@ -285,6 +285,9 @@ async function fetchRssCorroborationCached(
           rssCache.ts = Date.now();
           rssCache.items = items.sort((a, b) => b.publishedAt - a.publishedAt).slice(0, 40);
           rssCache.okSources = okSources;
+        } else {
+          // Failure backoff: avoid re-hammering all 21 RSS feeds immediately on every request during an outage
+          rssCache.ts = Date.now() - 10_000;
         }
         return { items: rssCache.items, okSources: rssCache.okSources };
       } finally {
@@ -487,7 +490,7 @@ export async function computeFailoverAlerts(now = Date.now(), renderSuspended = 
       if (!st?.alert || !st.name) continue;
       const key = normalizeAlertKey(st.name);
       const changedTs = parseChangedTs(st.changed);
-      if (!STANDING_OCCUPIED_KEYS.has(key) && (!changedTs || now - changedTs > 72 * 3600 * 1000)) continue;
+      if (!STANDING_OCCUPIED_KEYS.has(key) && (!changedTs || now - changedTs > 24 * 3600 * 1000)) continue;
       regions.push({
         id: key,
         name: st.name,
@@ -595,7 +598,24 @@ export async function computeFailoverAlerts(now = Date.now(), renderSuspended = 
   return payload;
 }
 
+const adsbCache: { ts: number; backoffUntil: number; tracks: any[]; okSources: string[] } = {
+  ts: 0,
+  backoffUntil: 0,
+  tracks: [],
+  okSources: []
+};
+let adsbInFlight: Promise<{ tracks: any[]; okSources: string[] }> | null = null;
+
 async function fetchAdsbMilUkraine(now: number): Promise<{ tracks: any[]; okSources: string[] }> {
+  if (now < adsbCache.backoffUntil) {
+    return { tracks: adsbCache.tracks, okSources: adsbCache.okSources };
+  }
+  if (adsbCache.ts > 0 && now - adsbCache.ts < 12_000) {
+    return { tracks: adsbCache.tracks, okSources: adsbCache.okSources };
+  }
+  if (adsbInFlight) return adsbInFlight;
+  adsbInFlight = (async () => {
+    try {
   const v2Endpoints = [
     { url: "https://api.adsb.lol/v2/mil", source: "adsb.lol" },
     { url: "https://opendata.adsb.fi/api/v2/mil", source: "adsb.fi" },
@@ -711,7 +731,20 @@ async function fetchAdsbMilUkraine(now: number): Promise<{ tracks: any[]; okSour
       });
     }
   }
-  return { tracks: [...byHex.values()], okSources };
+  const result = { tracks: [...byHex.values()], okSources };
+  if (okSources.length > 0) {
+    adsbCache.ts = Date.now();
+    adsbCache.tracks = result.tracks;
+    adsbCache.okSources = okSources;
+  } else {
+    adsbCache.backoffUntil = Date.now() + 20_000;
+  }
+  return result;
+    } finally {
+      adsbInFlight = null;
+    }
+  })();
+  return adsbInFlight;
 }
 
 export async function computeFailoverTargets(now = Date.now(), renderSuspended = false): Promise<any> {
@@ -758,7 +791,7 @@ export async function computeFailoverTargets(now = Date.now(), renderSuspended =
     );
 
     const isJetThreat = (st: SitrepAirThreat) =>
-      /реактив|jet|герань-?3|герань-?5|shahed-?238/i.test(`${st.modelUk} ${st.rawText}`);
+      /реактив|jet|геран[ьі]?\s*-?\s*[35](?!\d)|geran\s*-?\s*[35](?!\d)|shahed-?\s*238/i.test(`${st.modelUk} ${st.rawText}`);
     const corridor = correlateCorridorSequence(
       candidates.map((st) => ({
         id: st.id,

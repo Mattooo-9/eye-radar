@@ -102,9 +102,8 @@ export function detectHardwareTier(): PerformanceTier {
         if (gl) {
           const debugInfo = (gl as WebGLRenderingContext).getExtension("WEBGL_debug_renderer_info");
           if (debugInfo) {
-            const renderer = (gl as WebGLRenderingContext)
-              .getParameter(debugInfo.UNMASKED_RENDERER_WEBGL)
-              .toLowerCase();
+            const rawRenderer = (gl as WebGLRenderingContext).getParameter(debugInfo.UNMASKED_RENDERER_WEBGL);
+            const renderer = String(rawRenderer || "").toLowerCase();
             // Lower-end GPUs common in budget budget phones
             if (
               renderer.includes("mali-400") ||

@@ -8,6 +8,7 @@ import { LOCATIONS } from "./CitySelector";
 import { TacticalIcon } from "./TacticalIcon";
 import { TACTICAL_SVG_ICONS, type TacticalIconKey } from "../lib/tacticalSvgIcons";
 import { fetchWithTimeout } from "../lib/compatFetch";
+import { isAlertActiveForRegion } from "../lib/locationIntel";
 
 const LEGEND_ICON_KEYS: TacticalIconKey[] = [
   "missile_aeroballistic",
@@ -463,8 +464,16 @@ export const TacticalMenuModal: React.FC<TacticalMenuModalProps> = ({
 
               <div className="vision-cards-grid">
                 <div
+                  role="button"
+                  tabIndex={0}
                   className={`vision-card ${visionMode === "satellite" ? "selected" : ""}`}
                   onClick={() => onSelectVision("satellite")}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      onSelectVision("satellite");
+                    }
+                  }}
                 >
                   <div className="vision-card-header">
                     <span className="vision-icon">🛰️</span>
@@ -476,8 +485,16 @@ export const TacticalMenuModal: React.FC<TacticalMenuModalProps> = ({
                 </div>
 
                 <div
+                  role="button"
+                  tabIndex={0}
                   className={`vision-card ${visionMode === "nvg" ? "selected" : ""}`}
                   onClick={() => onSelectVision("nvg")}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      onSelectVision("nvg");
+                    }
+                  }}
                 >
                   <div className="vision-card-header">
                     <span className="vision-icon">🟢</span>
@@ -489,8 +506,16 @@ export const TacticalMenuModal: React.FC<TacticalMenuModalProps> = ({
                 </div>
 
                 <div
+                  role="button"
+                  tabIndex={0}
                   className={`vision-card ${visionMode === "flir" ? "selected" : ""}`}
                   onClick={() => onSelectVision("flir")}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      onSelectVision("flir");
+                    }
+                  }}
                 >
                   <div className="vision-card-header">
                     <span className="vision-icon">🔥</span>
@@ -502,8 +527,16 @@ export const TacticalMenuModal: React.FC<TacticalMenuModalProps> = ({
                 </div>
 
                 <div
+                  role="button"
+                  tabIndex={0}
                   className={`vision-card ${visionMode === "tactical" ? "selected" : ""}`}
                   onClick={() => onSelectVision("tactical")}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      onSelectVision("tactical");
+                    }
+                  }}
                 >
                   <div className="vision-card-header">
                     <span className="vision-icon">🗺️</span>
@@ -560,6 +593,9 @@ export const TacticalMenuModal: React.FC<TacticalMenuModalProps> = ({
                 </div>
                 <button
                   type="button"
+                  role="switch"
+                  aria-checked={showAlerts}
+                  aria-label="Зони повітряних тривог"
                   className={`toggle-switch ${showAlerts ? "on" : "off"}`}
                   onClick={onToggleAlerts}
                 >
@@ -723,7 +759,9 @@ export const TacticalMenuModal: React.FC<TacticalMenuModalProps> = ({
 
               <div className="cities-chips-grid">
                 {LOCATIONS.map((loc) => {
-                  const isAlarmed = activeAlerts.some((a) => a.toLowerCase().includes(loc.region.toLowerCase().replace("обл.", "").replace("область", "").trim()));
+                  const isAlarmed =
+                    isAlertActiveForRegion(loc.region, activeAlerts) ||
+                    isAlertActiveForRegion(loc.name, activeAlerts);
                   return (
                     <button
                       key={loc.name}
@@ -763,10 +801,19 @@ export const TacticalMenuModal: React.FC<TacticalMenuModalProps> = ({
                     .map((evt) => (
                       <div
                         key={evt.id}
+                        role="button"
+                        tabIndex={0}
                         className="impact-item-card item-impact"
                         onClick={() => {
                           onFlyToCoord(evt.lat, evt.lon);
                           onClose();
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            onFlyToCoord(evt.lat, evt.lon);
+                            onClose();
+                          }
                         }}
                       >
                         <div className="impact-item-header">

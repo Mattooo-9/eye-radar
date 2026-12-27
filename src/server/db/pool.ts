@@ -186,13 +186,15 @@ export async function query<T extends pg.QueryResultRow = any>(
   if (!p) {
     throw new Error("PostgreSQL pool is not initialized (DATABASE_URL missing)");
   }
+  const isReadOrIdempotent =
+    /^\s*(SELECT|WITH|SHOW|EXPLAIN)\b/i.test(text) || /ON\s+CONFLICT/i.test(text);
   try {
     const res = await p.query<T>(text, params);
     isConnected = true;
     lastError = null;
     return res;
   } catch (err: any) {
-    if (isTransientDbError(err)) {
+    if (isTransientDbError(err) && isReadOrIdempotent) {
       isConnected = false;
       selfHealCount += 1;
       await resetPool();

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { LOCATIONS } from "./CitySelector";
 import { isControlledUkraineLocationClient } from "../lib/ukraineBorders";
 
@@ -62,6 +62,14 @@ export const LocationSetupModal: React.FC<LocationSetupModalProps> = ({
   );
   const [isLocating, setIsLocating] = useState(false);
   const [gpsError, setGpsError] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const controlledOblasts = useMemo(
     () => OBLASTS_OF_UKRAINE.filter((ob) => isControlledUkraineLocationClient(ob.center.lat, ob.center.lon)),
@@ -111,6 +119,7 @@ export const LocationSetupModal: React.FC<LocationSetupModalProps> = ({
 
     navigator.geolocation.getCurrentPosition(
       (pos) => {
+        if (!mountedRef.current) return;
         setIsLocating(false);
         const lat = Math.round(pos.coords.latitude * 10000) / 10000;
         const lon = Math.round(pos.coords.longitude * 10000) / 10000;
@@ -141,6 +150,7 @@ export const LocationSetupModal: React.FC<LocationSetupModalProps> = ({
         handleSelectAndApply(resolved);
       },
       () => {
+        if (!mountedRef.current) return;
         setIsLocating(false);
         setGpsError("Доступ до геопозиції відхилено. Оберіть місто на підконтрольній території України зі списку");
       },
@@ -267,7 +277,6 @@ export const LocationSetupModal: React.FC<LocationSetupModalProps> = ({
                 placeholder="Почніть вводити місто (наприклад, Київ, Одеса...)"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                autoFocus
               />
               {searchQuery && (
                 <button

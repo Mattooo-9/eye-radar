@@ -72,9 +72,13 @@ export const LocationCard = ({
       ? "АКТИВНА"
       : "ВІДБІЙ";
     const text = `📍 ${intel.landmarkDesc} [${lat.toFixed(5)}°N, ${lon.toFixed(5)}°E] | Тривога: ${alertLabel} | Цілей у секторі: ${intel.nearbyThreats.length}`;
-    void navigator.clipboard.writeText(text);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+    void navigator.clipboard
+      ?.writeText(text)
+      .then(() => {
+        setCopied(true);
+        setTimeout(() => setCopied(false), 2000);
+      })
+      .catch(() => {});
   };
 
   return (

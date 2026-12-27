@@ -81,9 +81,15 @@ export function isSafeExternalUrl(rawUrl: string): boolean {
     host.startsWith("169.254.") ||
     host.startsWith("fc") ||
     host.startsWith("fd") ||
-    host.startsWith("fe80:")
+    host.startsWith("fe80:") ||
+    host.startsWith("::ffff:")
   ) {
     return false;
+  }
+  const m100 = /^100\.(\d{1,3})\./.exec(host);
+  if (m100) {
+    const oct = Number(m100[1]);
+    if (oct >= 64 && oct <= 127) return false;
   }
   const m172 = /^172\.(\d{1,3})\./.exec(host);
   if (m172) {
@@ -261,6 +267,10 @@ export class PrivateIntelConnector implements Source {
    * Returns normalized observations ready for immediate TrackManager ingestion.
    */
   ingestPushBatch(records: PrivateIntelRecord[], sourceLabel = "push", now = Date.now()): UnifiedObservation[] {
+    // Prune expired push entries on ingest so push-only deployments stay strictly bounded
+    for (const [k, entry] of this.pushBuffer.entries()) {
+      if (entry.expiresAt <= now) this.pushBuffer.delete(k);
+    }
     const accepted: UnifiedObservation[] = [];
     for (const rec of records) {
       const obs = this.normalizeRecord(rec, sourceLabel, rec.sensorFamily ?? "radar", now);
@@ -268,6 +278,10 @@ export class PrivateIntelConnector implements Source {
       accepted.push(obs);
       const ttlMs = obs.source_family === "osint" ? 120_000 : 40_000;
       const key = obs.object_id || obs.event_id || `priv-${rec.id}`;
+      if (!this.pushBuffer.has(key) && this.pushBuffer.size >= 1_000) {
+        const oldest = this.pushBuffer.keys().next().value;
+        if (oldest !== undefined) this.pushBuffer.delete(oldest);
+      }
       this.pushBuffer.set(key, { obs, expiresAt: now + ttlMs });
     }
     if (accepted.length > 0) {
@@ -317,6 +331,7 @@ export class PrivateIntelConnector implements Source {
         try {
           const res = await fetch(feed.url, {
             headers,
+            redirect: "error",
             signal: AbortSignal.timeout(feed.timeoutMs ?? 6_000)
           });
           if (!res.ok) {

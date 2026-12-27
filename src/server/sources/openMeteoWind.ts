@@ -63,6 +63,8 @@ export function interpolateWindVectorIDW(
 export class OpenMeteoWindSource {
   private lastFetch = 0;
   private cache = new Map<string, WindSample>();
+  private inFlight: Promise<WindSample[]> | null = null;
+  private failureBackoffUntil = 0;
 
   getWindAt(lat: number, lon: number): WindSample | null {
     const samples = [...this.cache.values()];
@@ -91,7 +93,21 @@ export class OpenMeteoWindSource {
     if (now - this.lastFetch < 900_000 && this.cache.size > 0) {
       return [...this.cache.values()];
     }
+    if (now < this.failureBackoffUntil) {
+      if (this.cache.size > 0) return [...this.cache.values()];
+      throw new Error("Open-Meteo/MET Norway backoff active");
+    }
+    if (this.inFlight) {
+      return this.inFlight;
+    }
 
+    this.inFlight = this.doFetchWind(now).finally(() => {
+      this.inFlight = null;
+    });
+    return this.inFlight;
+  }
+
+  private async doFetchWind(now: number): Promise<WindSample[]> {
     const lats = UKRAINE_WIND_GRID.map((g) => g.lat.toFixed(2)).join(",");
     const lons = UKRAINE_WIND_GRID.map((g) => g.lon.toFixed(2)).join(",");
 
@@ -103,6 +119,10 @@ export class OpenMeteoWindSource {
       );
 
       if (res.ok) {
+        const ct = res.headers.get("content-type") || "";
+        if (ct && !ct.toLowerCase().includes("json")) {
+          throw new Error(`Open-Meteo unexpected content-type: ${ct}`);
+        }
         const raw = (await res.json()) as
           | Array<{
               current?: {
@@ -134,7 +154,17 @@ export class OpenMeteoWindSource {
             typeof cur?.wind_direction_120m === "number"
               ? cur.wind_direction_120m
               : cur?.wind_direction_10m;
-          if (!cur || typeof speed !== "number" || typeof dir !== "number") {
+          if (
+            !cur ||
+            typeof speed !== "number" ||
+            typeof dir !== "number" ||
+            !Number.isFinite(speed) ||
+            !Number.isFinite(dir) ||
+            speed < 0 ||
+            speed > 350 ||
+            dir < 0 ||
+            dir > 360
+          ) {
             continue;
           }
           const sample: WindSample = {
@@ -151,6 +181,7 @@ export class OpenMeteoWindSource {
 
         if (samples.length > 0) {
           this.lastFetch = now;
+          this.failureBackoffUntil = 0;
           return samples;
         }
         primaryError = "Open-Meteo: некоректна відповідь без поточних метеоданих";
@@ -175,6 +206,8 @@ export class OpenMeteoWindSource {
           }
         );
         if (!res.ok) return;
+        const ct = res.headers.get("content-type") || "";
+        if (ct && !ct.toLowerCase().includes("json")) return;
         const body = (await res.json()) as {
           properties?: {
             timeseries?: Array<{
@@ -190,17 +223,18 @@ export class OpenMeteoWindSource {
           };
         };
         const details = body?.properties?.timeseries?.[0]?.data?.instant?.details;
-        if (
-          details &&
-          typeof details.wind_speed === "number" &&
-          typeof details.wind_from_direction === "number"
-        ) {
+        if (details && typeof details.wind_speed === "number" && typeof details.wind_from_direction === "number") {
+          const speedKmh = Math.round(details.wind_speed * 3.6 * 10) / 10;
+          const dir = details.wind_from_direction;
+          if (!Number.isFinite(speedKmh) || !Number.isFinite(dir) || speedKmh < 0 || speedKmh > 350 || dir < 0 || dir > 360) {
+            return;
+          }
           const sample: WindSample = {
             city: g.city,
             lat: g.lat,
             lon: g.lon,
-            speedKmh: Math.round(details.wind_speed * 3.6 * 10) / 10,
-            directionDeg: Math.round(details.wind_from_direction),
+            speedKmh,
+            directionDeg: Math.round(dir),
             timestamp: now
           };
           this.cache.set(g.key, sample);
@@ -211,9 +245,11 @@ export class OpenMeteoWindSource {
 
     if (metSamples.length > 0) {
       this.lastFetch = now;
+      this.failureBackoffUntil = 0;
       return metSamples;
     }
 
+    this.failureBackoffUntil = Date.now() + 30_000;
     throw new Error(primaryError || "Open-Meteo & MET Norway unavailable");
   }
 }

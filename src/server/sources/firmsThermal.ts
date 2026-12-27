@@ -18,6 +18,8 @@ const PUBLIC_NASA_VIIRS_FEEDS: Array<{ name: string; url: string }> = [
 
 export class FirmsThermalSource {
   private lastFetch = 0;
+  private hasCachedResponse = false;
+  private inFlight: Promise<Observation[]> | null = null;
   private readonly mapKey?: string;
   private cachedObservations: Observation[] = [];
 
@@ -27,10 +29,18 @@ export class FirmsThermalSource {
 
   async fetchThermalObservations(): Promise<Observation[]> {
     const now = Date.now();
-    // Return cached observations within 60 seconds
-    if (now - this.lastFetch < 60_000 && this.cachedObservations.length > 0) {
+    // Return cached observations within 60 seconds (including legitimate empty airspace)
+    if (this.hasCachedResponse && now - this.lastFetch < 60_000) {
       return this.cachedObservations;
     }
+    if (this.inFlight) return this.inFlight;
+    this.inFlight = this._fetchThermalInner(now).finally(() => {
+      this.inFlight = null;
+    });
+    return this.inFlight;
+  }
+
+  private async _fetchThermalInner(now: number): Promise<Observation[]> {
 
     const csvPayloads: Array<{ satellite: string; text: string }> = [];
     const errors: string[] = [];
@@ -115,17 +125,20 @@ export class FirmsThermalSource {
           (bright >= 315 || frp >= 1.5 || confStr === "high" || confStr === "h") &&
           isInsideUkraineGeo(lat, lon)
         ) {
-          let observedAt = now;
+          let observedAt: number | null = null;
           try {
             if (dateStr && timeStr && dateStr.includes("-")) {
               const [y, m, d] = dateStr.split("-").map(Number);
               const paddedTime = timeStr.trim().padStart(4, "0");
-              const hh = parseInt(paddedTime.slice(0, 2), 10) || 0;
-              const mm = parseInt(paddedTime.slice(2, 4), 10) || 0;
-              const parsedTs = Date.UTC(y, m - 1, d, hh, mm);
-              if (Number.isFinite(parsedTs)) observedAt = parsedTs;
+              const hh = parseInt(paddedTime.slice(0, 2), 10);
+              const mm = parseInt(paddedTime.slice(2, 4), 10);
+              const parsedTs = Date.UTC(y, m - 1, d, Number.isFinite(hh) ? hh : 0, Number.isFinite(mm) ? mm : 0);
+              if (Number.isFinite(parsedTs) && parsedTs <= now + 3600_000 && now - parsedTs <= 26 * 3600_000) {
+                observedAt = parsedTs;
+              }
             }
           } catch {}
+          if (observedAt === null) continue;
 
           const conf = confStr === "high" || confStr === "h" ? 0.95 : confStr === "nominal" || confStr === "n" ? 0.85 : 0.72;
           const cellKey = `${lat.toFixed(2)}:${lon.toFixed(2)}`;
@@ -138,7 +151,7 @@ export class FirmsThermalSource {
             type: "thermal",
             lat,
             lon,
-            heading: 0,
+            heading: undefined,
             speed: 0,
             timestamp: observedAt,
             source: "firms",
@@ -162,6 +175,7 @@ export class FirmsThermalSource {
 
     const observations = Array.from(dedup.values());
     this.cachedObservations = observations;
+    this.hasCachedResponse = true;
     this.lastFetch = now;
     return observations;
   }

@@ -13,7 +13,7 @@ export const AiBriefingModal = ({ isOpen, onClose, cityName, userLat, userLon }:
   const [loading, setLoading] = useState(false);
   const [briefing, setBriefing] = useState<string>("");
 
-  const loadBriefing = useCallback(async () => {
+  const loadBriefing = useCallback(async (isCancelled: () => boolean = () => false) => {
     setLoading(true);
     try {
       const params = new URLSearchParams();
@@ -31,22 +31,28 @@ export const AiBriefingModal = ({ isOpen, onClose, cityName, userLat, userLon }:
       } catch {
         // fallback below
       }
-      if (!res) {
+      if (!res || !res.ok) {
         res = await fetchWithTimeout(`https://eye-radar.onrender.com/api/briefing${query}`, 8000);
       }
       if (!res.ok) throw new Error("Failed to load");
       const data = (await res.json()) as { briefing: string };
-      setBriefing(data.briefing);
+      if (!isCancelled()) setBriefing(data.briefing);
     } catch {
-      setBriefing("⚠️ Не вдалося отримати онлайн AI-зведення. Слідкуйте за картою та офіційними джерелами сповіщень.");
+      if (!isCancelled()) {
+        setBriefing("⚠️ Не вдалося отримати онлайн AI-зведення. Слідкуйте за картою та офіційними джерелами сповіщень.");
+      }
     } finally {
-      setLoading(false);
+      if (!isCancelled()) setLoading(false);
     }
   }, [cityName, userLat, userLon]);
 
   useEffect(() => {
     if (!isOpen) return;
-    void loadBriefing();
+    let cancelled = false;
+    void loadBriefing(() => cancelled);
+    return () => {
+      cancelled = true;
+    };
   }, [isOpen, loadBriefing]);
 
   if (!isOpen) return null;

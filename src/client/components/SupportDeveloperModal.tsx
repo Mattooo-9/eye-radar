@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { fetchWithTimeout } from "../lib/compatFetch";
 
 interface SupportDeveloperModalProps {
@@ -20,6 +20,14 @@ export const SupportDeveloperModal: React.FC<SupportDeveloperModalProps> = ({
     totalTransactions: number;
     totalStars: number;
   } | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -111,6 +119,7 @@ export const SupportDeveloperModal: React.FC<SupportDeveloperModalProps> = ({
         invoiceUrl?: string;
         error?: string;
       };
+      if (!mountedRef.current) return;
 
       if (!res.ok || !data.ok || !data.invoiceUrl) {
         throw new Error(data.error || "Не вдалося сформувати платіжний рахунок Telegram Stars.");
@@ -123,6 +132,7 @@ export const SupportDeveloperModal: React.FC<SupportDeveloperModalProps> = ({
       if (canOpenNativeInvoice) {
         awaitInvoiceCallback = true;
         tgApp.openInvoice(data.invoiceUrl, (invoiceStatus: string) => {
+          if (!mountedRef.current) return;
           setSubmitting(false);
           if (invoiceStatus === "paid") {
             setStatusMessage({
@@ -149,18 +159,23 @@ export const SupportDeveloperModal: React.FC<SupportDeveloperModalProps> = ({
       }
 
       setFallbackInvoiceUrl(data.invoiceUrl);
-      window.open(data.invoiceUrl, "_blank", "noopener,noreferrer");
+      if (typeof tgApp?.openTelegramLink === "function") {
+        tgApp.openTelegramLink(data.invoiceUrl);
+      } else {
+        window.open(data.invoiceUrl, "_blank", "noopener,noreferrer");
+      }
       setStatusMessage({
         kind: "info",
         text: "Рахунок відкрито у Telegram. Завершіть оплату у вікні @AppEye_bot."
       });
     } catch (err) {
+      if (!mountedRef.current) return;
       setStatusMessage({
         kind: "err",
         text: err instanceof Error ? err.message : "Помилка з'єднання із сервером платежів."
       });
     } finally {
-      if (!awaitInvoiceCallback) {
+      if (!awaitInvoiceCallback && mountedRef.current) {
         setSubmitting(false);
       }
     }

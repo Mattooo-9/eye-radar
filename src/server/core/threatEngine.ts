@@ -32,17 +32,19 @@ export class ThreatEngine {
       targetLocation.lon
     );
 
-    // Angular difference between object heading and line of sight to target
-    const headingDiff = Math.abs(track.heading - bearingToTarget);
-    const angularDiscrepancy = Math.min(headingDiff, 360 - headingDiff);
+    // Angular difference between object heading and line of sight to target (only when heading is known)
+    const hasKnownHeading = Number.isFinite(track.heading) && track.heading >= 0;
+    const angularDiscrepancy = hasKnownHeading
+      ? Math.abs(((((track.heading - bearingToTarget) % 360) + 540) % 360) - 180)
+      : 180;
 
-    // Is the target heading within a +/- 40 degree cone towards the user location?
-    const isHeadingTowards = angularDiscrepancy <= 45;
+    // Is the target heading within a +/- 45 degree cone towards the user location?
+    const isHeadingTowards = hasKnownHeading && angularDiscrepancy <= 45;
 
     let etaMinutes: number | null = null;
-    const speedMs = Math.max(track.speed, 20); // Fallback ~72 km/h for UAV if zero
+    const speedMs = Number.isFinite(track.speed) && track.speed > 3 ? track.speed : 0;
 
-    if (isHeadingTowards && speedMs > 0) {
+    if (isHeadingTowards && speedMs > 3) {
       // Effective approach velocity
       const radialVelocity = speedMs * Math.cos((angularDiscrepancy * Math.PI) / 180);
       if (radialVelocity > 5) {
@@ -72,19 +74,22 @@ export class ThreatEngine {
     const distanceKm = Math.round(distanceMeters / 1000);
 
     if (isHeadingTowards) {
+      const etaSuffix = etaMinutes !== null ? ` Орієнтовний час підльоту: ~${etaMinutes} хв.` : "";
+      const etaParen = etaMinutes !== null ? ` (ETA ~${etaMinutes} хв)` : "";
       if (distanceMeters <= 25_000) {
         threatLevel = "critical";
-        warningMessage = `🚨 КРИТИЧНА НЕБЕЗПЕКА! ${this.formatTypeName(track.type)} на відстані ~${distanceKm} км, курс у ваш сектор. Орієнтовний час підльоту: ~${etaMinutes ?? 5} хв. Негайно в укриття!`;
+        warningMessage = `🚨 КРИТИЧНА НЕБЕЗПЕКА! ${this.formatTypeName(track.type)} на відстані ~${distanceKm} км, курс у ваш сектор.${etaSuffix} Негайно в укриття!`;
       } else if (distanceMeters <= 50_000) {
         threatLevel = "high";
-        warningMessage = `⚠️ УВАГА: ${this.formatTypeName(track.type)} на відстані ~${distanceKm} км, вектор руху у напрямку вашого району (ETA ~${etaMinutes ?? 15} хв). Підготуйтесь до укриття!`;
+        warningMessage = `⚠️ УВАГА: ${this.formatTypeName(track.type)} на відстані ~${distanceKm} км, вектор руху у напрямку вашого району${etaParen}. Підготуйтесь до укриття!`;
       } else if (distanceMeters <= 75_000) {
         threatLevel = "medium";
         warningMessage = `🟡 СПОСТЕРЕЖЕННЯ: ${this.formatTypeName(track.type)} в радіусі ~${distanceKm} км курсом у бік вашого сектору. Стежте за оновленнями.`;
       }
     } else if (distanceMeters <= 8_000) {
       threatLevel = "medium";
-      warningMessage = `🟡 Поблизу виявлено ${this.formatTypeName(track.type)} (~${distanceKm} км), курс суміжний (${Math.round(track.heading)}°).`;
+      const coursePart = hasKnownHeading ? `, курс суміжний (${Math.round(track.heading)}°)` : "";
+      warningMessage = `🟡 Поблизу виявлено ${this.formatTypeName(track.type)} (~${distanceKm} км)${coursePart}.`;
     }
 
     return {

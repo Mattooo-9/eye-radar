@@ -52,6 +52,7 @@ export function validateOpenSkyPacket(payload: unknown): boolean {
   if (!payload || typeof payload !== "object") return false;
   const p = payload as OpenSkyLivePayload;
   if (typeof p.time !== "number" || p.time <= 0) return false;
+  if (p.states === null) return true; // valid empty airspace response
   if (!Array.isArray(p.states)) return false;
   if (p.states.length === 0) return true; // valid empty response
   
@@ -65,7 +66,9 @@ export function validateOpenSkyPacket(payload: unknown): boolean {
 export class OpenSkyLiveSource implements Source {
   name = "opensky.live";
   private lastFetch = 0;
+  private hasCachedResponse = false;
   private backoffUntil = 0;
+  private inFlight: Promise<UnifiedObservation[]> | null = null;
   private cache: UnifiedObservation[] = [];
   private readonly endpoint: string;
 
@@ -89,9 +92,17 @@ export class OpenSkyLiveSource implements Source {
       const remainSec = Math.ceil((this.backoffUntil - now) / 1000);
       throw new Error(`OpenSky HTTP 429: пауза ліміту запитів ще ${remainSec} с (потрібна авторизація OPENSKY_USERNAME/PASSWORD)`);
     }
-    if (now - this.lastFetch < 45_000 && this.cache.length > 0) {
+    if (this.hasCachedResponse && now - this.lastFetch < 45_000) {
       return this.cache;
     }
+    if (this.inFlight) return this.inFlight;
+    this.inFlight = this._fetchTracksInner(now).finally(() => {
+      this.inFlight = null;
+    });
+    return this.inFlight;
+  }
+
+  private async _fetchTracksInner(now: number): Promise<UnifiedObservation[]> {
 
     const headers: Record<string, string> = {
       "User-Agent": "EyeRadar/2.0 (Civil Airspace Monitor)",
@@ -144,14 +155,18 @@ export class OpenSkyLiveSource implements Source {
 
       if (
         hex &&
-        lat !== null &&
-        lon !== null &&
+        typeof lat === "number" &&
+        Number.isFinite(lat) &&
+        typeof lon === "number" &&
+        Number.isFinite(lon) &&
         !onGround &&
-        velocity !== null &&
+        typeof velocity === "number" &&
+        Number.isFinite(velocity) &&
         velocity > 20 &&
+        now - observedAt <= 25_000 &&
         lat >= 43 && lat <= 54 && lon >= 22 && lon <= 42
       ) {
-        const gate = shouldIngestAdsbContact(lat, lon, callsign);
+        const gate = shouldIngestAdsbContact(lat, lon, callsign, undefined, undefined, hex, st[2] ?? undefined);
         if (!gate.allowed) {
           continue;
         }
@@ -170,7 +185,7 @@ export class OpenSkyLiveSource implements Source {
             lat,
             lon,
             speed: velocity,
-            heading: track !== null ? Math.round(track) : 0,
+            heading: typeof track === "number" && Number.isFinite(track) && track >= 0 ? Math.round(track) % 360 : undefined,
             altitude: alt !== null ? Math.round(alt) : undefined,
             object_type: "aircraft",
             measurement_accuracy: 150,
@@ -186,6 +201,7 @@ export class OpenSkyLiveSource implements Source {
     }
 
     this.cache = observations;
+    this.hasCachedResponse = true;
     this.lastFetch = now;
     return observations;
   }

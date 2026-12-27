@@ -56,7 +56,9 @@ export class TrackManager {
 
   setActiveAlertOblasts(oblasts: string[]): void {
     this.activeAlertOblasts = new Set(
-      oblasts.map((o) => o.toLowerCase().replace("область", "").replace("обл.", "").trim())
+      oblasts
+        .map((o) => o.toLowerCase().replace("область", "").replace("обл.", "").trim())
+        .filter(Boolean)
     );
     this.runRegionalSanityCheck();
   }
@@ -66,9 +68,13 @@ export class TrackManager {
   }
 
   runRegionalSanityCheck(): void {
-    if (this.activeAlertOblasts.size === 0) return;
     for (const [id, entry] of this.tracks.entries()) {
       const track = entry.state;
+      if (track.isSynthetic && this.activeAlertOblasts.size === 0) {
+        this.removeTrack(id);
+        continue;
+      }
+      if (this.activeAlertOblasts.size === 0) continue;
       const nearest = findNearestOblast(track.lat, track.lon);
       const regionKey = nearest.oblast.toLowerCase().replace("область", "").replace("обл.", "").trim();
       const regionUkKey = nearest.nameUk.toLowerCase();
@@ -137,6 +143,7 @@ export class TrackManager {
     // Sanity check triggers: automatically reduce combat classConfidence to UNKNOWN
     if (!hasActiveAlert) {
       track.type = "unknown";
+      track.threatLevel = "low";
       if (!track.ewFlags?.includes("impossible_jump_rejected")) {
         track.model = "Невідома повітряна ціль (тривога відсутня)";
       }
@@ -160,22 +167,39 @@ export class TrackManager {
   }
 
   setSequence(seq: number): void {
-    this.seqNumber = Math.max(this.seqNumber, seq);
+    if (Number.isFinite(seq) && seq >= 0) {
+      this.seqNumber = Math.max(this.seqNumber, seq >>> 0);
+    }
   }
 
   getNextSequence(): number {
-    this.seqNumber += 1;
+    this.seqNumber = (this.seqNumber + 1) >>> 0;
     return this.seqNumber;
   }
 
   restoreFromCheckpoint(checkpoint: { sequenceId: number; tracks: TrackState[]; timestamp?: number }): number {
-    this.seqNumber = Math.max(this.seqNumber, checkpoint.sequenceId || 0);
+    this.setSequence(checkpoint.sequenceId || 0);
     const baseTime = checkpoint.timestamp || Date.now();
     let restoredCount = 0;
 
     for (const t of checkpoint.tracks) {
-      if (!t.id || typeof t.lat !== "number" || typeof t.lon !== "number" || t.isSynthetic) continue;
-      const trackAgeMs = Math.max(0, Date.now() - (t.timestamp || baseTime));
+      if (
+        !t.id ||
+        typeof t.lat !== "number" ||
+        !Number.isFinite(t.lat) ||
+        t.lat < -90 ||
+        t.lat > 90 ||
+        typeof t.lon !== "number" ||
+        !Number.isFinite(t.lon) ||
+        t.lon < -180 ||
+        t.lon > 180 ||
+        t.isSynthetic
+      ) {
+        continue;
+      }
+      const rawTs = typeof t.timestamp === "number" && Number.isFinite(t.timestamp) ? t.timestamp : baseTime;
+      if (rawTs > Date.now() + 10_000) continue;
+      const trackAgeMs = Math.max(0, Date.now() - rawTs);
       const hasTelegramProvenance =
         (typeof t.callsign === "string" && t.callsign.startsWith("@")) ||
         (Array.isArray(t.provenanceChain) &&
@@ -188,7 +212,9 @@ export class TrackManager {
         t.dataCategory === "osint_message" ||
         t.id.startsWith("osint-") ||
         t.id.startsWith("citizen-") ||
-        t.evidenceFamilies?.includes("osint");
+        t.evidenceFamilies?.includes("osint") ||
+        t.evidenceFamilies?.includes("manual") ||
+        t.evidenceFamilies?.includes("alert");
       const missingProdProvenance =
         process.env.NODE_ENV !== "test" &&
         (!Array.isArray(t.provenanceChain) || t.provenanceChain.length === 0);
@@ -224,6 +250,15 @@ export class TrackManager {
         }
       } else if (!t.dataCategory) {
         t.dataCategory = "sensor_observation";
+      }
+      // Coerce deserialized JSON sources array into Set and sanitize heading
+      if (!(t.sources instanceof Set)) {
+        t.sources = new Set(Array.isArray(t.sources) ? t.sources : []);
+      }
+      if (typeof t.heading !== "number" || !Number.isFinite(t.heading) || t.heading < 0) {
+        t.heading = -1;
+      } else {
+        t.heading = ((Math.round(t.heading * 10) / 10) % 360 + 360) % 360;
       }
       const filter = new ImmFilter2D();
       filter.update(t.timestamp || baseTime, t.lat, t.lon);
@@ -314,10 +349,31 @@ export class TrackManager {
       }
     }
 
+    // Reject non-finite/out-of-range coordinates or timestamps before time calibration
+    if (
+      !Number.isFinite(observation.lat) ||
+      !Number.isFinite(observation.lon) ||
+      observation.lat < -90 ||
+      observation.lat > 90 ||
+      observation.lon < -180 ||
+      observation.lon > 180 ||
+      !Number.isFinite(observation.timestamp) ||
+      observation.timestamp <= 0 ||
+      observation.timestamp > now + 10_000
+    ) {
+      productionObservability.recordObservationRejected("invalid_coordinates_or_time", 1);
+      return null;
+    }
+    if (now - observation.timestamp > 25_000) {
+      productionObservability.recordObservationRejected("outdated_timestamp", 1);
+      return this.tracks.get(observation.id)?.state ?? null;
+    }
+
     // Source Time Calibration: measure clock offset, jitter, latency, and adjust observedAt
     const srcId = (typeof observation.meta?.source_id === "string" ? observation.meta.source_id : observation.source) || "unknown";
-    const recAt = typeof observation.meta?.received_at === "number" ? (observation.meta.received_at as number) : now;
-    const pubAt = typeof (observation.meta as any)?.published_at === "number" ? ((observation.meta as any).published_at as number) : undefined;
+    const rawRecAt = typeof observation.meta?.received_at === "number" && Number.isFinite(observation.meta.received_at) ? (observation.meta.received_at as number) : now;
+    const recAt = Math.min(now, rawRecAt);
+    const pubAt = typeof (observation.meta as any)?.published_at === "number" && Number.isFinite((observation.meta as any).published_at) ? ((observation.meta as any).published_at as number) : undefined;
     const { calibratedTime, metrics: timeMetrics } = timeCalibrationService.recordAndCalibrate(srcId, observation.timestamp, recAt, pubAt);
     observation.timestamp = calibratedTime;
     if (observation.meta) {
@@ -325,20 +381,15 @@ export class TrackManager {
       (observation.meta as any).calibrated_latency_ms = timeMetrics.p50LatencyMs;
     }
 
-    // Drop outdated observations (older than 25s) to prevent ghost resurrection
-    if (now - observation.timestamp > 25_000) {
-      productionObservability.recordObservationRejected("outdated_timestamp", 1);
-      return this.tracks.get(observation.id)?.state ?? null;
-    }
-
-    // Pre-fusion observation deduplication
+    // Pre-fusion observation deduplication (evict oldest instead of full clear)
     const fingerprint = `${observation.source}:${observation.id}:${observation.timestamp}`;
     if (this.recentObsFingerprints.has(fingerprint)) {
       productionObservability.recordObservationRejected("deduplicated", 1);
       return this.tracks.get(observation.id)?.state ?? null;
     }
     if (this.recentObsFingerprints.size >= 3000) {
-      this.recentObsFingerprints.clear();
+      const oldestFp = this.recentObsFingerprints.values().next().value;
+      if (oldestFp !== undefined) this.recentObsFingerprints.delete(oldestFp);
     }
     this.recentObsFingerprints.add(fingerprint);
 
@@ -675,19 +726,23 @@ export class TrackManager {
     const distanceMeters = haversineMeters(previous.lat, previous.lon, imm.lat, imm.lon);
     const derivedHeading = distanceMeters > 40
       ? bearingDegrees(previous.lat, previous.lon, imm.lat, imm.lon)
-      : (imm.headingDeg || previous.heading);
+      : (Number.isFinite(imm.headingDeg) && imm.headingDeg >= 0 ? imm.headingDeg : previous.heading);
     const derivedSpeed = distanceMeters / elapsedSeconds;
     const isTextReportUpdate = sourceFamily === "osint" || sourceFamily === "manual" || sourceFamily === "alert";
     const effectiveLat = isTextReportUpdate ? observation.lat : (isImpossibleJump ? previous.lat : imm.lat);
     const effectiveLon = isTextReportUpdate ? observation.lon : (isImpossibleJump ? previous.lon : imm.lon);
     const updatedSpeed = isTextReportUpdate
-      ? (typeof observation.speed === "number" ? observation.speed : previous.speed)
+      ? (typeof observation.speed === "number" && Number.isFinite(observation.speed) && observation.speed >= 0 ? observation.speed : previous.speed)
       : isImpossibleJump
       ? previous.speed
-      : (observation.speed ?? (derivedSpeed > 10 && derivedSpeed < 1100 ? derivedSpeed : (imm.speedMs || previous.speed)));
-    const updatedHeading = isTextReportUpdate
-      ? (typeof observation.heading === "number" ? observation.heading : -1)
-      : (isImpossibleJump ? previous.heading : (observation.heading ?? derivedHeading));
+      : (typeof observation.speed === "number" && Number.isFinite(observation.speed) ? observation.speed : (derivedSpeed > 10 && derivedSpeed < 1100 ? derivedSpeed : (imm.speedMs > 0 ? imm.speedMs : previous.speed)));
+    const rawUpdatedHeading = isTextReportUpdate
+      ? (typeof observation.heading === "number" && Number.isFinite(observation.heading) && observation.heading >= 0 ? observation.heading : -1)
+      : (isImpossibleJump ? previous.heading : (typeof observation.heading === "number" && Number.isFinite(observation.heading) && observation.heading >= 0 ? observation.heading : derivedHeading));
+    const updatedHeading =
+      Number.isFinite(rawUpdatedHeading) && rawUpdatedHeading >= 0
+        ? ((Math.round(rawUpdatedHeading * 10) / 10) % 360 + 360) % 360
+        : -1;
 
     const mergedSources = new Set([...previous.sources, observation.source]);
     const mergedFamilies = new Set([...(previous.evidenceFamilies || []), sourceFamily]);
@@ -769,7 +824,7 @@ export class TrackManager {
       modelHint: typeof observation.meta?.model === "string" ? observation.meta.model : previous.model,
       callsign: typeof observation.meta?.callsign === "string" ? observation.meta.callsign : previous.callsign,
       sources: Array.from(mergedSources),
-      evidence: isTextReportUpdate ? obsEvTokens : previous.evidence,
+      evidence: isTextReportUpdate ? obsEvTokens : [...(previous.evidence || []), ...obsEvTokens],
       threatEvidence: isTextReportUpdate ? obsThreatEvidence : mergedThreatEvidence,
       isSynthetic: previous.isSynthetic || isSynthetic,
       positionConfidence: updatedConfidence,
@@ -810,7 +865,7 @@ export class TrackManager {
       dataCategory: updatedDataCategory,
       lat: effectiveLat,
       lon: effectiveLon,
-      heading: Math.round(updatedHeading * 10) / 10,
+      heading: updatedHeading,
       speed: Math.round(updatedSpeed * 10) / 10,
       altitude: classification.estimatedAltitudeM,
       timestamp: observation.timestamp,
@@ -835,14 +890,18 @@ export class TrackManager {
       measuredLat: observation.lat,
       measuredLon: observation.lon,
       measuredHeading: isTextReportUpdate
-        ? (obsEvTokens.includes("explicit_air_force_heading") ||
-            obsEvTokens.includes("explicit_osint_heading") ||
-            obsEvTokens.includes("corridor_sequence_verified") ||
-            obsEvTokens.includes("ukrainealarm_wave_corroborated") ||
-            obsEvTokens.includes("inferred_frontline_approach")
-            ? observation.heading
+        ? (typeof observation.heading === "number" &&
+            Number.isFinite(observation.heading) &&
+            observation.heading >= 0 &&
+            (obsEvTokens.includes("explicit_air_force_heading") ||
+              obsEvTokens.includes("explicit_osint_heading") ||
+              obsEvTokens.includes("corridor_sequence_verified") ||
+              obsEvTokens.includes("ukrainealarm_wave_corroborated"))
+            ? ((Math.round(observation.heading * 10) / 10) % 360 + 360) % 360
             : undefined)
-        : (observation.heading ?? previous.measuredHeading),
+        : (typeof observation.heading === "number" && Number.isFinite(observation.heading) && observation.heading >= 0
+            ? ((Math.round(observation.heading * 10) / 10) % 360 + 360) % 360
+            : previous.measuredHeading),
       measuredHistory: updatedHistory,
       evidence: classification.evidence,
       evidenceFamilies: Array.from(mergedFamilies),
@@ -854,7 +913,7 @@ export class TrackManager {
         : imm.turnRateDegPerSec,
       immActiveModel: imm.activeModel,
       isSynthetic: previous.isSynthetic || isSynthetic,
-      isDegraded: isImpossibleJump || previous.isDegraded || false,
+      isDegraded: isImpossibleJump,
       ewFlags: isImpossibleJump ? Array.from(new Set([...(previous.ewFlags || []), "impossible_jump_rejected"])) : previous.ewFlags,
       syntheticScenario: previous.syntheticScenario || syntheticScenario,
       provenanceChain: updatedProvenance
@@ -867,8 +926,15 @@ export class TrackManager {
   }
 
   removeTrack(id: string): boolean {
-    this.recentlyRemovedIds.add(id);
-    return this.tracks.delete(id);
+    const deleted = this.tracks.delete(id);
+    if (deleted) {
+      if (this.recentlyRemovedIds.size > 2000) {
+        const first = this.recentlyRemovedIds.values().next().value;
+        if (first !== undefined) this.recentlyRemovedIds.delete(first);
+      }
+      this.recentlyRemovedIds.add(id);
+    }
+    return deleted;
   }
 
   tick(now = Date.now()): void {
@@ -894,14 +960,15 @@ export class TrackManager {
         continue;
       }
 
-      // Kinematic dead-reckoning extrapolation (skip blind drift for non-directional OSINT/manual spotters)
+      // Kinematic dead-reckoning extrapolation (skip blind drift for non-directional OSINT/manual spotters or unknown -1 heading)
+      const hasKnownHeading = Number.isFinite(entry.state.heading) && entry.state.heading >= 0;
       const hasDirectionalVector =
-        typeof entry.state.measuredHeading === "number" ||
+        (typeof entry.state.measuredHeading === "number" && entry.state.measuredHeading >= 0) ||
         (!entry.state.evidenceFamilies?.includes("osint") && !entry.state.evidenceFamilies?.includes("manual"));
-      if (entry.state.speed > 2 && entry.state.heading !== undefined && hasDirectionalVector) {
+      if (entry.state.speed > 2 && hasKnownHeading && hasDirectionalVector) {
         if (typeof entry.state.turnRateDegPerSec === "number" && Math.abs(entry.state.turnRateDegPerSec) > 0.05) {
           entry.state.heading =
-            Math.round(((entry.state.heading + entry.state.turnRateDegPerSec * dt + 360) % 360) * 10) / 10;
+            ((Math.round((entry.state.heading + entry.state.turnRateDegPerSec * dt) * 10) / 10) % 360 + 360) % 360;
           entry.state.turnRateDegPerSec *= Math.exp(-dt / 12);
         }
         const dist = entry.state.speed * dt;
@@ -910,15 +977,14 @@ export class TrackManager {
           entry.state.lat = Math.round(nextPos.lat * 1_000_000) / 1_000_000;
           entry.state.lon = Math.round(nextPos.lon * 1_000_000) / 1_000_000;
         }
-        entry.state.timestamp = now;
+        entry.state.lastUpdated = now;
 
-        // Coasting targets slightly increase uncertainty radius
-        if (entry.state.lifecycle === "COASTING" && entry.state.uncertaintyRadius) {
+        // Coasting targets slightly increase uncertainty radius (never shrink existing radii > 8000 m)
+        if (entry.state.lifecycle === "COASTING" && entry.state.uncertaintyRadius && entry.state.uncertaintyRadius < 8000) {
           entry.state.uncertaintyRadius = Math.min(8000, entry.state.uncertaintyRadius + Math.round(dt * 15));
         }
       } else {
-        // Keep fresh timestamp on stationary / converged / unoriented active targets so clients never treat them as expired
-        entry.state.timestamp = now;
+        entry.state.lastUpdated = now;
       }
     }
   }
@@ -975,9 +1041,12 @@ export class TrackManager {
         continue;
       }
 
-      // 4. Stationary target detection: applies ONLY to physical sensor tracks (area-only OSINT reports intentionally have speed=0)
-      const isTextAreaReport = entry.state.dataCategory === "osint_message" || entry.state.evidenceFamilies?.includes("osint");
-      const isStationary = !isTextAreaReport && entry.state.speed < 4.0; // < 14 km/h
+      // 4. Stationary target detection: applies ONLY to physical sensor tracks (area-only OSINT/manual reports intentionally have speed=0)
+      const isTextAreaReport =
+        entry.state.dataCategory === "osint_message" ||
+        entry.state.evidenceFamilies?.includes("osint") ||
+        entry.state.evidenceFamilies?.includes("manual");
+      const isStationary = !isTextAreaReport && (!Number.isFinite(entry.state.speed) || entry.state.speed < 4.0); // < 14 km/h
       if (isStationary) {
         if (!entry.lastStationarySince) {
           entry.lastStationarySince = now;
@@ -1061,7 +1130,7 @@ export class TrackManager {
   } {
     const seq = this.getNextSequence();
     const allTracks = this.toPackets(includeSynthetic);
-    const removedIds = Array.from(this.recentlyRemovedIds);
+    const removedIds = Array.from(this.recentlyRemovedIds).filter((id) => !this.tracks.has(id));
     this.recentlyRemovedIds.clear();
 
     for (const rid of removedIds) {

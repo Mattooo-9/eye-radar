@@ -98,7 +98,12 @@ export default async function handler(req: any, res: any) {
 
   if (route === "frontline") {
     const render = await tryRenderJson("/api/frontline", 1_800);
-    if (render.ok && render.data) {
+    if (
+      render.ok &&
+      render.data &&
+      typeof render.data === "object" &&
+      (Array.isArray((render.data as any).features) || Boolean((render.data as any).geojson))
+    ) {
       return sendJson(res, 200, render.data, "public, s-maxage=300, stale-while-revalidate=600");
     }
     try {
@@ -142,6 +147,9 @@ export default async function handler(req: any, res: any) {
     if (method === "POST") {
       try {
         const bodyStr = typeof req.body === "string" ? req.body : JSON.stringify(req.body ?? {});
+        if (Buffer.byteLength(bodyStr, "utf8") > 16 * 1024) {
+          return sendJson(res, 413, { ok: false, error: "Payload too large" }, "no-store");
+        }
         const r = await fetch("https://eye-radar.onrender.com/api/location", {
           method: "POST",
           headers: { ...forwardHeaders, "Content-Type": "application/json" },

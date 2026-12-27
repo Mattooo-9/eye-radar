@@ -68,7 +68,14 @@ const codeToThreatLevel = (code: number): ThreatLevel => {
 };
 
 const textEncoder = new TextEncoder();
-const textDecoder = new TextDecoder();
+const textDecoder = new TextDecoder("utf-8", { fatal: true });
+const BINARY_ALTITUDE_UNKNOWN = -32768;
+const MAX_BINARY_TRACKS = 20_000;
+const MAX_BINARY_REMOVED = 20_000;
+const MAX_BINARY_IMPACTS = 5_000;
+const MIN_SNAPSHOT_TRACK_BYTES = 24;
+const MIN_DELTA_TRACK_BYTES = 3;
+const MIN_IMPACT_BYTES = 22;
 
 export interface DecodedDeltaPacket {
   kind: typeof MSG_DELTA | typeof MSG_SNAPSHOT;
@@ -232,11 +239,14 @@ export const encodeBinarySnapshot = (
   seq: number,
   timestamp = Date.now()
 ): Uint8Array => {
+  if (tracks.length > 0xffff) {
+    throw new RangeError(`Too many tracks to encode: ${tracks.length}`);
+  }
   const w = new BinaryWriter(128 + tracks.length * 32);
   w.writeUint16(BINARY_MAGIC);
   w.writeUint8(PROTOCOL_VERSION);
   w.writeUint8(MSG_SNAPSHOT);
-  w.writeUint32(seq);
+  w.writeUint32(seq >>> 0);
   w.writeFloat64(timestamp);
   w.writeUint16(tracks.length);
 
@@ -252,7 +262,7 @@ export const encodeBinarySnapshot = (
       confidence = 0.8,
       uncertaintyRadius = 0,
       threatLevel = "low",
-      altitude = 0,
+      altitude,
       model = "",
       callsign = ""
     ] = t;
@@ -274,8 +284,12 @@ export const encodeBinarySnapshot = (
     // Speed: Uint16 (0.1 m/s, clamped to 0–6553.5 m/s)
     w.writeUint16(Math.round(clamp(speed, 0, 6553.5) * 10));
 
-    // Altitude: Int16 meters (clamped to -1000..32767m)
-    w.writeInt16(Math.round(clamp(altitude, -1000, 32767)));
+    // Altitude: Int16 meters (-1000..32767m; -32768 encodes unknown/undefined altitude)
+    w.writeInt16(
+      typeof altitude === "number" && Number.isFinite(altitude)
+        ? Math.round(clamp(altitude, -1000, 32767))
+        : BINARY_ALTITUDE_UNKNOWN
+    );
 
     // Confidence: Uint8 (0..100)
     w.writeUint8(Math.round(clamp(confidence, 0, 1) * 100));
@@ -307,11 +321,14 @@ export const encodeBinaryDelta = (
   timestamp = Date.now(),
   previousTracksMap?: Map<string, CompactTrackPacket>
 ): Uint8Array => {
+  if (tracks.length > 0xffff || removedIds.length > 0xffff) {
+    throw new RangeError(`Too many delta records to encode: tracks=${tracks.length}, removed=${removedIds.length}`);
+  }
   const w = new BinaryWriter(128 + tracks.length * 24 + removedIds.length * 16);
   w.writeUint16(BINARY_MAGIC);
   w.writeUint8(PROTOCOL_VERSION);
   w.writeUint8(MSG_DELTA);
-  w.writeUint32(seq);
+  w.writeUint32(seq >>> 0);
   w.writeFloat64(timestamp);
 
   // Tracks count
@@ -329,7 +346,7 @@ export const encodeBinaryDelta = (
       confidence = 0.8,
       uncertaintyRadius = 0,
       threatLevel = "low",
-      altitude = 0,
+      altitude,
       model = "",
       callsign = ""
     ] = t;
@@ -340,8 +357,8 @@ export const encodeBinaryDelta = (
     let bitmask = 0;
 
     if (!prev) {
-      // All fields present for new track
-      bitmask = 0xffff;
+      // All defined fields present for new track
+      bitmask = 0x07ff;
     } else {
       const latChanged = Math.abs(prev[2] - lat) > 0.000001;
       const lonChanged = Math.abs(prev[3] - lon) > 0.000001;
@@ -353,12 +370,16 @@ export const encodeBinaryDelta = (
         bitmask |= FLAG_HEADING;
       }
       if (Math.abs(prev[5] - speed) > 0.1) bitmask |= FLAG_SPEED;
-      if (Math.abs((prev[10] ?? 0) - altitude) > 1) bitmask |= FLAG_ALTITUDE;
+      const prevAltKnown = typeof prev[10] === "number" && Number.isFinite(prev[10]);
+      const nextAltKnown = typeof altitude === "number" && Number.isFinite(altitude);
+      if (prevAltKnown !== nextAltKnown || (nextAltKnown && Math.abs((prev[10] as number) - (altitude as number)) > 1)) {
+        bitmask |= FLAG_ALTITUDE;
+      }
       if (Math.abs((prev[7] ?? 0.8) - confidence) > 0.02) bitmask |= FLAG_CONFIDENCE;
       if (Math.abs((prev[8] ?? 0) - uncertaintyRadius) > 5) bitmask |= FLAG_UNCERTAINTY;
       if (prev[9] !== threatLevel) bitmask |= FLAG_THREAT;
-      if (prev[11] !== model) bitmask |= FLAG_MODEL;
-      if (prev[12] !== callsign) bitmask |= FLAG_CALLSIGN;
+      if ((prev[11] ?? "") !== model) bitmask |= FLAG_MODEL;
+      if ((prev[12] ?? "") !== callsign) bitmask |= FLAG_CALLSIGN;
       if (prev[1] !== type) bitmask |= FLAG_TYPE;
       if (Math.abs(prev[6] - tStamp) > 200) bitmask |= FLAG_TIMESTAMP;
 
@@ -390,7 +411,11 @@ export const encodeBinaryDelta = (
     }
 
     if (bitmask & FLAG_ALTITUDE) {
-      w.writeInt16(Math.round(clamp(altitude, -1000, 32767)));
+      w.writeInt16(
+        typeof altitude === "number" && Number.isFinite(altitude)
+          ? Math.round(clamp(altitude, -1000, 32767))
+          : BINARY_ALTITUDE_UNKNOWN
+      );
     }
 
     if (bitmask & FLAG_CONFIDENCE) {
@@ -453,26 +478,47 @@ export const decodeBinaryTracks = (
   const kind = rawKind as typeof MSG_DELTA | typeof MSG_SNAPSHOT;
   const seq = r.readUint32();
   const baseTimestamp = r.readFloat64();
+  if (!Number.isFinite(baseTimestamp) || baseTimestamp <= 0) {
+    throw new Error("Invalid binary packet timestamp");
+  }
   const trackCount = r.readUint16();
+  const minPerTrack = kind === MSG_SNAPSHOT ? MIN_SNAPSHOT_TRACK_BYTES : MIN_DELTA_TRACK_BYTES;
+  if (trackCount > MAX_BINARY_TRACKS || trackCount * minPerTrack > r.remaining) {
+    throw new Error(`Invalid binary packet track count: ${trackCount}`);
+  }
 
   const tracks: CompactTrackPacket[] = [];
 
   if (kind === MSG_SNAPSHOT) {
     for (let i = 0; i < trackCount; i++) {
       const id = r.readString();
-      const type = codeToTrackType(r.readUint8());
-      const lat = clamp(r.readInt32() / 1_000_000, -90, 90);
-      const lon = clamp(r.readInt32() / 1_000_000, -180, 180);
+      if (!id) throw new Error("Invalid binary packet: empty track id");
+      const rawType = r.readUint8();
+      if (rawType >= TRACK_TYPES.length) throw new Error(`Invalid binary track type: ${rawType}`);
+      const type = codeToTrackType(rawType);
+      const rawLat = r.readInt32() / 1_000_000;
+      const rawLon = r.readInt32() / 1_000_000;
+      if (rawLat < -90 || rawLat > 90 || rawLon < -180 || rawLon > 180) {
+        throw new Error("Invalid binary packet coordinates");
+      }
+      const lat = rawLat;
+      const lon = rawLon;
       const rawHeading = r.readUint16();
+      if (rawHeading !== BINARY_HEADING_UNKNOWN && rawHeading >= 3600) {
+        throw new Error(`Invalid binary heading: ${rawHeading}`);
+      }
       const heading =
         rawHeading === BINARY_HEADING_UNKNOWN
           ? UNKNOWN_HEADING_SENTINEL
           : sanitizeHeading(rawHeading / 10);
       const speed = clamp(r.readUint16() / 10, 0, 6553.5);
-      const altitude = clamp(r.readInt16(), -1000, 32767);
+      const rawAltitude = r.readInt16();
+      const altitude = rawAltitude === BINARY_ALTITUDE_UNKNOWN ? undefined : clamp(rawAltitude, -1000, 32767);
       const confidence = clamp(r.readUint8() / 100, 0, 1);
       const uncertaintyRadius = clamp(r.readUint16(), 0, 65535);
-      const threatLevel = codeToThreatLevel(r.readUint8());
+      const rawThreat = r.readUint8();
+      if (rawThreat >= THREAT_LEVELS.length) throw new Error(`Invalid binary threat level: ${rawThreat}`);
+      const threatLevel = codeToThreatLevel(rawThreat);
       const dt = r.readInt16();
       const timestamp = baseTimestamp + dt;
       const model = r.readString();
@@ -520,21 +566,31 @@ export const decodeBinaryTracks = (
     let confidence = existing ? existing[7] : 0.8;
     let uncertaintyRadius = existing ? existing[8] : 0;
     let threatLevel = existing ? existing[9] : "low";
-    let altitude = existing ? existing[10] : 0;
+    let altitude = existing ? existing[10] : undefined;
     let model = existing ? existing[11] : "";
     let callsign = existing ? existing[12] : "";
 
     if (bitmask & FLAG_TYPE) {
-      type = codeToTrackType(r.readUint8());
+      const rawType = r.readUint8();
+      if (rawType >= TRACK_TYPES.length) throw new Error(`Invalid binary track type: ${rawType}`);
+      type = codeToTrackType(rawType);
     }
 
     if (bitmask & FLAG_COORDS) {
-      lat = clamp(r.readInt32() / 1_000_000, -90, 90);
-      lon = clamp(r.readInt32() / 1_000_000, -180, 180);
+      const rawLat = r.readInt32() / 1_000_000;
+      const rawLon = r.readInt32() / 1_000_000;
+      if (rawLat < -90 || rawLat > 90 || rawLon < -180 || rawLon > 180) {
+        throw new Error("Invalid binary packet coordinates");
+      }
+      lat = rawLat;
+      lon = rawLon;
     }
 
     if (bitmask & FLAG_HEADING) {
       const rawHeading = r.readUint16();
+      if (rawHeading !== BINARY_HEADING_UNKNOWN && rawHeading >= 3600) {
+        throw new Error(`Invalid binary heading: ${rawHeading}`);
+      }
       heading =
         rawHeading === BINARY_HEADING_UNKNOWN
           ? UNKNOWN_HEADING_SENTINEL
@@ -546,7 +602,8 @@ export const decodeBinaryTracks = (
     }
 
     if (bitmask & FLAG_ALTITUDE) {
-      altitude = clamp(r.readInt16(), -1000, 32767);
+      const rawAltitude = r.readInt16();
+      altitude = rawAltitude === BINARY_ALTITUDE_UNKNOWN ? undefined : clamp(rawAltitude, -1000, 32767);
     }
 
     if (bitmask & FLAG_CONFIDENCE) {
@@ -558,13 +615,15 @@ export const decodeBinaryTracks = (
     }
 
     if (bitmask & FLAG_THREAT) {
-      threatLevel = codeToThreatLevel(r.readUint8());
+      const rawThreat = r.readUint8();
+      if (rawThreat >= THREAT_LEVELS.length) throw new Error(`Invalid binary threat level: ${rawThreat}`);
+      threatLevel = codeToThreatLevel(rawThreat);
     }
 
     if (bitmask & FLAG_TIMESTAMP) {
       const dt = r.readInt16();
       timestamp = baseTimestamp + dt;
-    } else {
+    } else if (!existing) {
       timestamp = baseTimestamp;
     }
 
@@ -594,6 +653,9 @@ export const decodeBinaryTracks = (
   }
 
   const removedCount = r.readUint16();
+  if (removedCount > MAX_BINARY_REMOVED || removedCount > r.remaining) {
+    throw new Error(`Invalid binary packet removed count: ${removedCount}`);
+  }
   const removedIds: string[] = [];
   for (let i = 0; i < removedCount; i++) {
     removedIds.push(r.readString());
@@ -615,6 +677,9 @@ export const encodeBinaryImpacts = (
   events: ImpactEvent[],
   timestamp = Date.now()
 ): Uint8Array => {
+  if (events.length > 0xffff) {
+    throw new RangeError(`Too many impact events to encode: ${events.length}`);
+  }
   const w = new BinaryWriter(64 + events.length * 48);
   w.writeUint16(BINARY_MAGIC);
   w.writeUint8(PROTOCOL_VERSION);
@@ -660,17 +725,35 @@ export const decodeBinaryImpacts = (
   }
   const kind = rawKind as typeof MSG_IMPACTS;
   const timestamp = r.readFloat64();
+  if (!Number.isFinite(timestamp) || timestamp <= 0) {
+    throw new Error("Invalid binary impacts timestamp");
+  }
   const count = r.readUint16();
+  if (count > MAX_BINARY_IMPACTS || count * MIN_IMPACT_BYTES > r.remaining) {
+    throw new Error(`Invalid binary packet impact count: ${count}`);
+  }
 
   const events: ImpactEvent[] = [];
   for (let i = 0; i < count; i++) {
     const id = r.readString();
-    const type = r.readUint8() === 1 ? "intercept" : "impact";
-    const lat = clamp(r.readInt32() / 1_000_000, -90, 90);
-    const lon = clamp(r.readInt32() / 1_000_000, -180, 180);
+    const rawImpactType = r.readUint8();
+    if (rawImpactType > 1) throw new Error(`Invalid binary impact type: ${rawImpactType}`);
+    const type = rawImpactType === 1 ? "intercept" : "impact";
+    const rawLat = r.readInt32() / 1_000_000;
+    const rawLon = r.readInt32() / 1_000_000;
+    if (rawLat < -90 || rawLat > 90 || rawLon < -180 || rawLon > 180) {
+      throw new Error("Invalid binary impact coordinates");
+    }
+    const lat = rawLat;
+    const lon = rawLon;
     const eventTime = r.readFloat64();
+    if (!Number.isFinite(eventTime) || eventTime <= 0) {
+      throw new Error("Invalid binary impact event timestamp");
+    }
     const targetModel = r.readString();
-    const targetType = codeToTrackType(r.readUint8());
+    const rawTargetType = r.readUint8();
+    if (rawTargetType >= TRACK_TYPES.length) throw new Error(`Invalid binary impact target type: ${rawTargetType}`);
+    const targetType = codeToTrackType(rawTargetType);
     const region = r.readString();
     const details = r.readString();
 

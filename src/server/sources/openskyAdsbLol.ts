@@ -36,7 +36,9 @@ interface AdsbResponse {
  */
 export class OpenskyAdsbLolSource {
   private lastFetch = 0;
+  private hasCachedResponse = false;
   private backoffUntil = 0;
+  private inFlight: Promise<UnifiedObservation[]> | null = null;
   private cache: UnifiedObservation[] = [];
 
   async fetchFlightObservations(): Promise<UnifiedObservation[]> {
@@ -45,21 +47,26 @@ export class OpenskyAdsbLolSource {
       const remainSec = Math.ceil((this.backoffUntil - now) / 1000);
       throw new Error(`adsb.lol HTTP 429 (пауза ліміту ${remainSec} с)`);
     }
-    if (now - this.lastFetch < 55_000 && this.cache.length > 0) {
+    if (this.hasCachedResponse && now - this.lastFetch < 55_000) {
       return this.cache;
     }
+    if (this.inFlight) return this.inFlight;
+    this.inFlight = this._fetchFlightObservationsInner(now).finally(() => {
+      this.inFlight = null;
+    });
+    return this.inFlight;
+  }
 
+  private async _fetchFlightObservationsInner(now: number): Promise<UnifiedObservation[]> {
     const obsMap = new Map<string, UnifiedObservation>();
 
-    // On Render (where shared cloud egress IPs are rate-limited 429 by api.adsb.lol),
-    // query our fast 30s edge-cached Vercel ADS-B relay FIRST, with direct api.adsb.lol fallback.
-    const relayUrl =
-      (process.env.ADSB_RELAY_URL || "https://eye-radar.vercel.app/api/adsb/mil").trim();
+    // Only use an explicit ADSB_RELAY_URL if configured (avoid hitting non-existent SPA fallback route).
+    const relayUrl = (process.env.ADSB_RELAY_URL || "").trim();
     const isRenderCloud = Boolean(process.env.RENDER || process.env.RENDER_SERVICE_ID);
     const endpoints = (
-      isRenderCloud
+      isRenderCloud && relayUrl
         ? [relayUrl, "https://api.adsb.lol/v2/mil", "https://api.adsb.lol/v2/lat/49.0/lon/31.5/dist/250"]
-        : ["https://api.adsb.lol/v2/mil", relayUrl, "https://api.adsb.lol/v2/lat/49.0/lon/31.5/dist/250"]
+        : ["https://api.adsb.lol/v2/mil", ...(relayUrl ? [relayUrl] : []), "https://api.adsb.lol/v2/lat/49.0/lon/31.5/dist/250"]
     ).filter(Boolean);
 
     let data: AdsbResponse | null = null;
@@ -75,6 +82,11 @@ export class OpenskyAdsbLolSource {
           signal: AbortSignal.timeout(10_000)
         });
         if (res.ok) {
+          const ct = res.headers.get("content-type") || "";
+          if (!ct.toLowerCase().includes("json")) {
+            lastErrorMsg = `adsb.lol unexpected content-type (${ct || "none"})`;
+            continue;
+          }
           data = (await res.json()) as AdsbResponse;
           break;
         }
@@ -101,25 +113,28 @@ export class OpenskyAdsbLolSource {
 
     const aircraftList = [...(data.aircraft ?? data.ac ?? [])];
 
-    // Supplemental best-effort concurrent fetch of LADD + PIA restricted/privacy transponders on adsb.lol.
-    // Never blocks or fails primary /v2/mil observations if rate-limited or unreachable.
-    const extraOutcomes = await Promise.allSettled(
-      ["https://api.adsb.lol/v2/ladd", "https://api.adsb.lol/v2/pia"].map(async (extraUrl) => {
-        const res = await fetch(extraUrl, {
-          headers: {
-            "User-Agent": "EyeRadar/2.0 (Civil Airspace Monitor)",
-            Accept: "application/json"
-          },
-          signal: AbortSignal.timeout(4_000)
-        });
-        if (!res.ok) return [] as AdsbAircraft[];
-        const j = (await res.json()) as AdsbResponse;
-        return j.aircraft ?? j.ac ?? [];
-      })
-    );
-    for (const outcome of extraOutcomes) {
-      if (outcome.status === "fulfilled" && outcome.value.length > 0) {
-        aircraftList.push(...outcome.value);
+    // Supplemental best-effort fetch of LADD + PIA only off Render cloud (avoids doubling 429 pressure on shared egress)
+    if (!isRenderCloud) {
+      const extraOutcomes = await Promise.allSettled(
+        ["https://api.adsb.lol/v2/ladd", "https://api.adsb.lol/v2/pia"].map(async (extraUrl) => {
+          const res = await fetch(extraUrl, {
+            headers: {
+              "User-Agent": "EyeRadar/2.0 (Civil Airspace Monitor)",
+              Accept: "application/json"
+            },
+            signal: AbortSignal.timeout(4_000)
+          });
+          if (!res.ok) return [] as AdsbAircraft[];
+          const ct = res.headers.get("content-type") || "";
+          if (!ct.toLowerCase().includes("json")) return [] as AdsbAircraft[];
+          const j = (await res.json()) as AdsbResponse;
+          return j.aircraft ?? j.ac ?? [];
+        })
+      );
+      for (const outcome of extraOutcomes) {
+        if (outcome.status === "fulfilled" && outcome.value.length > 0) {
+          aircraftList.push(...outcome.value);
+        }
       }
     }
     for (const a of aircraftList) {
@@ -129,18 +144,19 @@ export class OpenskyAdsbLolSource {
         !a.hex.trim() ||
         a.alt_baro === "ground" ||
         typeof a.lat !== "number" ||
+        !Number.isFinite(a.lat) ||
         typeof a.lon !== "number" ||
+        !Number.isFinite(a.lon) ||
         typeof a.gs !== "number" ||
+        !Number.isFinite(a.gs) ||
         a.gs <= 20
       ) {
         continue;
       }
-      const seenAgeSec =
-        typeof a.seen_pos === "number" && Number.isFinite(a.seen_pos)
-          ? a.seen_pos
-          : typeof (a as any).seen === "number" && Number.isFinite((a as any).seen)
-          ? (a as any).seen
-          : 0;
+      const hasSeenPos = typeof a.seen_pos === "number" && Number.isFinite(a.seen_pos);
+      const hasSeen = typeof (a as any).seen === "number" && Number.isFinite((a as any).seen);
+      if (!hasSeenPos && !hasSeen) continue;
+      const seenAgeSec = Math.max(0, hasSeenPos ? a.seen_pos! : (a as any).seen);
       if (seenAgeSec > 25) {
         continue;
       }
@@ -151,7 +167,7 @@ export class OpenskyAdsbLolSource {
       const hex = a.hex.trim().toLowerCase();
       const flight = (a.flight ?? "").trim().replace(/\s+/g, "");
       const callsign = flight || a.t || a.hex.toUpperCase();
-      const gate = shouldIngestAdsbContact(a.lat, a.lon, callsign, a.desc, a.t);
+      const gate = shouldIngestAdsbContact(a.lat, a.lon, callsign, a.desc, a.t, hex);
       if (!gate.allowed) continue;
 
       const speedMs = a.gs * 0.514444;
@@ -197,6 +213,7 @@ export class OpenskyAdsbLolSource {
     }
 
     this.cache = Array.from(obsMap.values());
+    this.hasCachedResponse = true;
     this.lastFetch = now;
     return this.cache;
   }

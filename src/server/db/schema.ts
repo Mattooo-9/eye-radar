@@ -34,6 +34,7 @@ CREATE TABLE IF NOT EXISTS bot_message_deletion_queue (
   category VARCHAR(32) DEFAULT 'standard',
   dedup_key VARCHAR(128),
   hold_until_clear BOOLEAN DEFAULT false,
+  locked_until BIGINT,
   last_error TEXT,
   PRIMARY KEY (chat_id, message_id)
 );

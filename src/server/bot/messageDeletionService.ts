@@ -250,7 +250,7 @@ export class MessageDeletionService {
           ALTER TABLE bot_message_deletion_queue ADD COLUMN IF NOT EXISTS hold_until_clear BOOLEAN DEFAULT false;
           ALTER TABLE bot_message_deletion_queue ADD COLUMN IF NOT EXISTS locked_until BIGINT;
           CREATE INDEX IF NOT EXISTS idx_bmdq_delete_at ON bot_message_deletion_queue (delete_at) WHERE status = 'pending';
-          CREATE INDEX IF NOT EXISTS idx_bmdq_status ON bot_message_deletion_queue (status);
+          CREATE INDEX IF NOT EXISTS idx_bmdq_status ON bot_message_deletion_queue (status, created_at DESC);
           CREATE INDEX IF NOT EXISTS idx_bmdq_chat_dedup ON bot_message_deletion_queue (chat_id, dedup_key) WHERE status = 'pending';
           CREATE INDEX IF NOT EXISTS idx_bmdq_hold_active ON bot_message_deletion_queue (chat_id, hold_until_clear) WHERE status = 'pending' AND hold_until_clear = true;
         `);

@@ -36,12 +36,14 @@ function getFirstPoint(coords: any): [number, number] | null {
 }
 
 function isInUkraineBox(lon: number, lat: number): boolean {
-  return lat >= 44.0 && lat <= 52.8 && lon >= 22.0 && lon <= 40.6;
+  return Number.isFinite(lon) && Number.isFinite(lat) && lat >= 44.0 && lat <= 52.8 && lon >= 22.0 && lon <= 40.6;
 }
 
 export class DeepStateFrontlineSource {
   private lastFetch = 0;
   private cache: FrontlineSnapshot | null = null;
+  private inFlight: Promise<FrontlineSnapshot> | null = null;
+  private failureBackoffUntil = 0;
 
   getCached(): FrontlineSnapshot | null {
     return this.cache;
@@ -114,75 +116,99 @@ export class DeepStateFrontlineSource {
     if (!force && this.cache && now - this.lastFetch < CACHE_TTL_MS) {
       return this.cache;
     }
+    if (!force && now < this.failureBackoffUntil) {
+      if (this.cache) return this.cache;
+      throw new Error("DeepStateMap backoff active");
+    }
+    if (this.inFlight) {
+      return this.inFlight;
+    }
 
-    const res = await fetch(DEEPSTATE_LAST_URL, {
-      headers: {
-        "User-Agent": "EyeRadar/2.0 (Civil Airspace & Frontline Awareness)",
-        Accept: "application/json"
-      },
-      signal: AbortSignal.timeout(12_000)
+    this.inFlight = this.doFetchFrontline(now).finally(() => {
+      this.inFlight = null;
     });
+    return this.inFlight;
+  }
 
-    if (!res.ok) {
-      throw new Error(`DeepStateMap HTTP ${res.status}`);
-    }
-
-    const raw = (await res.json()) as {
-      id?: number;
-      map?: { features?: Array<{ geometry?: { type?: string; coordinates?: any }; properties?: { fill?: string; name?: string } }> };
-    };
-
-    const rawFeatures = raw?.map?.features;
-    if (!Array.isArray(rawFeatures) || rawFeatures.length === 0) {
-      throw new Error("DeepStateMap: порожній або некоректний GeoJSON");
-    }
-
-    const compactFeatures: FrontlineSnapshot["geojson"]["features"] = [];
-
-    for (const f of rawFeatures) {
-      const gType = f?.geometry?.type;
-      if (gType !== "Polygon" && gType !== "MultiPolygon") continue;
-
-      const fill = String(f?.properties?.fill || "").toLowerCase();
-      let zone: "occupied" | "cadlr_crimea" | "contested" | null = null;
-      if (fill === "#a52714") zone = "occupied";
-      else if (fill === "#880e4f") zone = "cadlr_crimea";
-      else if (fill === "#bcaaa4") zone = "contested";
-      if (!zone) continue;
-
-      const pt = getFirstPoint(f.geometry?.coordinates);
-      if (!pt || !isInUkraineBox(pt[0], pt[1])) continue;
-
-      const rawName = String(f?.properties?.name || "");
-      const ukName = rawName.split("///")[0].trim() || (zone === "contested" ? "Сіра зона" : "Окупована територія");
-
-      compactFeatures.push({
-        type: "Feature",
-        properties: { zone, name: ukName },
-        geometry: {
-          type: gType,
-          coordinates: roundCoords(f.geometry?.coordinates)
-        }
+  private async doFetchFrontline(now: number): Promise<FrontlineSnapshot> {
+    try {
+      const res = await fetch(DEEPSTATE_LAST_URL, {
+        headers: {
+          "User-Agent": "EyeRadar/2.0 (Civil Airspace & Frontline Awareness)",
+          Accept: "application/json"
+        },
+        signal: AbortSignal.timeout(12_000)
       });
-    }
 
-    if (compactFeatures.length === 0) {
-      throw new Error("DeepStateMap: не знайдено полігонів лінії фронту в межах України");
-    }
-
-    const snapshot: FrontlineSnapshot = {
-      source: "deepstatemap.live",
-      updatedAt: now,
-      revisionId: typeof raw.id === "number" ? raw.id : null,
-      featureCount: compactFeatures.length,
-      geojson: {
-        type: "FeatureCollection",
-        features: compactFeatures
+      if (!res.ok) {
+        throw new Error(`DeepStateMap HTTP ${res.status}`);
       }
-    };
+      const ct = res.headers.get("content-type") || "";
+      if (ct && !ct.toLowerCase().includes("json")) {
+        throw new Error(`DeepStateMap unexpected content-type: ${ct}`);
+      }
 
-    this.cache = snapshot;
-    this.lastFetch = now;
-    return snapshot;
+      const raw = (await res.json()) as {
+        id?: number;
+        map?: { features?: Array<{ geometry?: { type?: string; coordinates?: any }; properties?: { fill?: string; name?: string } }> };
+      };
+
+      const rawFeatures = raw?.map?.features;
+      if (!Array.isArray(rawFeatures) || rawFeatures.length === 0) {
+        throw new Error("DeepStateMap: порожній або некоректний GeoJSON");
+      }
+
+      const compactFeatures: FrontlineSnapshot["geojson"]["features"] = [];
+
+      for (const f of rawFeatures) {
+        const gType = f?.geometry?.type;
+        if (gType !== "Polygon" && gType !== "MultiPolygon") continue;
+
+        const fill = String(f?.properties?.fill || "").toLowerCase();
+        let zone: "occupied" | "cadlr_crimea" | "contested" | null = null;
+        if (fill === "#a52714") zone = "occupied";
+        else if (fill === "#880e4f") zone = "cadlr_crimea";
+        else if (fill === "#bcaaa4") zone = "contested";
+        if (!zone) continue;
+
+        const pt = getFirstPoint(f.geometry?.coordinates);
+        if (!pt || !isInUkraineBox(pt[0], pt[1])) continue;
+
+        const rawName = String(f?.properties?.name || "");
+        const ukName = rawName.split("///")[0].trim() || (zone === "contested" ? "Сіра зона" : "Окупована територія");
+
+        compactFeatures.push({
+          type: "Feature",
+          properties: { zone, name: ukName },
+          geometry: {
+            type: gType,
+            coordinates: roundCoords(f.geometry?.coordinates)
+          }
+        });
+      }
+
+      if (compactFeatures.length === 0) {
+        throw new Error("DeepStateMap: не знайдено полігонів лінії фронту в межах України");
+      }
+
+      const snapshot: FrontlineSnapshot = {
+        source: "deepstatemap.live",
+        updatedAt: now,
+        revisionId: typeof raw.id === "number" ? raw.id : null,
+        featureCount: compactFeatures.length,
+        geojson: {
+          type: "FeatureCollection",
+          features: compactFeatures
+        }
+      };
+
+      this.cache = snapshot;
+      this.lastFetch = now;
+      this.failureBackoffUntil = 0;
+      return snapshot;
+    } catch (err) {
+      this.failureBackoffUntil = Date.now() + 30_000;
+      throw err;
+    }
   }
 }
