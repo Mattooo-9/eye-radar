@@ -49,6 +49,7 @@ interface TrackDiagnosticData {
     uncertaintyRadiusMeters?: number;
   };
   filter: {
+    filterAvailable?: boolean;
     immActiveModel: "CV" | "CT";
     cvProbability: number;
     ctProbability: number;
@@ -58,6 +59,7 @@ interface TrackDiagnosticData {
   };
   measuredHistory: Array<[lat: number, lon: number, timestamp: number]>;
   provenanceChain: ProvenanceEntry[];
+  failoverActive?: boolean;
 }
 
 interface TrackInspectorModalProps {
@@ -153,7 +155,7 @@ export const TrackInspectorModal = ({ targetId, onClose }: TrackInspectorModalPr
                   : "СУПРОВІД"}
               </span>
             </div>
-            <h3 className="target-model-title">{data?.classification.model ?? targetId}</h3>
+            <h3 className="target-model-title">{data?.classification?.model ?? targetId}</h3>
             <span className="target-category-sub">
               ID: {targetId} • Вік треку: {typeof data?.ageSec === "number" ? `${data.ageSec} с` : "Невідомо"} • Замірів: {typeof data?.hitsCount === "number" ? data.hitsCount : "Невідомо"}
             </span>
@@ -164,7 +166,7 @@ export const TrackInspectorModal = ({ targetId, onClose }: TrackInspectorModalPr
         {loading && <div style={{ padding: "24px", textAlign: "center", color: "#94a3b8" }}>Завантаження телеметрії...</div>}
         {error && <div style={{ padding: "24px", textAlign: "center", color: "#f87171" }}>{error}</div>}
 
-        {data && (
+        {data && data.kinematics && (
           <div style={{ display: "flex", flexDirection: "column", gap: "14px", marginTop: "12px" }}>
             {/* Kinematic Measurement vs Estimation */}
             <div style={{ background: "rgba(15, 23, 42, 0.7)", border: "1px solid rgba(56, 189, 248, 0.2)", borderRadius: "8px", padding: "12px" }}>
@@ -175,25 +177,27 @@ export const TrackInspectorModal = ({ targetId, onClose }: TrackInspectorModalPr
                 <div>
                   <span style={{ color: "#94a3b8" }}>Позиція (Оцінена):</span>
                   <div style={{ color: "#f8fafc", fontWeight: 700 }}>
-                    {targetId.startsWith("osint-") || targetId.startsWith("citizen-")
-                      ? `~${data.kinematics.estimated.lat.toFixed(2)}°, ~${data.kinematics.estimated.lon.toFixed(2)}°`
-                      : `${data.kinematics.estimated.lat.toFixed(5)}°, ${data.kinematics.estimated.lon.toFixed(5)}°`}
+                    {typeof data.kinematics.estimated?.lat === "number" && typeof data.kinematics.estimated?.lon === "number"
+                      ? targetId.startsWith("osint-") || targetId.startsWith("citizen-")
+                        ? `~${data.kinematics.estimated.lat.toFixed(2)}°, ~${data.kinematics.estimated.lon.toFixed(2)}°`
+                        : `${data.kinematics.estimated.lat.toFixed(5)}°, ${data.kinematics.estimated.lon.toFixed(5)}°`
+                      : "Невідомо"}
                   </div>
                 </div>
                 <div>
                   <span style={{ color: "#94a3b8" }}>Сенсор (Виміряно):</span>
                   <div style={{ color: "#38bdf8", fontWeight: 700 }}>
-                    {data.kinematics.measured.lat !== undefined
+                    {typeof data.kinematics.measured?.lat === "number" && typeof data.kinematics.measured?.lon === "number"
                       ? targetId.startsWith("osint-") || targetId.startsWith("citizen-")
-                        ? `~${data.kinematics.measured.lat.toFixed(2)}°, ~${data.kinematics.measured.lon?.toFixed(2)}°`
-                        : `${data.kinematics.measured.lat.toFixed(5)}°, ${data.kinematics.measured.lon?.toFixed(5)}°`
+                        ? `~${data.kinematics.measured.lat.toFixed(2)}°, ~${data.kinematics.measured.lon.toFixed(2)}°`
+                        : `${data.kinematics.measured.lat.toFixed(5)}°, ${data.kinematics.measured.lon.toFixed(5)}°`
                       : "—"}
                   </div>
                 </div>
                 <div>
                   <span style={{ color: "#94a3b8" }}>Швидкість:</span>
                   <div style={{ color: "#f8fafc", fontWeight: 700 }}>
-                    {typeof data.kinematics.measured.speedKmh === "number" && data.kinematics.measured.speedKmh > 0
+                    {typeof data.kinematics.measured?.speedKmh === "number" && data.kinematics.measured.speedKmh > 0
                       ? `${data.kinematics.measured.speedKmh} км/год (сенсор)`
                       : "Невідомо"}
                   </div>
@@ -204,7 +208,7 @@ export const TrackInspectorModal = ({ targetId, onClose }: TrackInspectorModalPr
                     {typeof data.kinematics.uncertaintyRadiusMeters === "number"
                       ? `±${Math.round(data.kinematics.uncertaintyRadiusMeters)} м`
                       : "Невідомо"}
-                    {typeof data.kinematics.measured.deltaFromEstimatedMeters === "number" &&
+                    {typeof data.kinematics.measured?.deltaFromEstimatedMeters === "number" &&
                       ` (дельта: ${Math.round(data.kinematics.measured.deltaFromEstimatedMeters)} м)`}
                   </div>
                 </div>
@@ -213,45 +217,54 @@ export const TrackInspectorModal = ({ targetId, onClose }: TrackInspectorModalPr
 
             {/* IMM Filter Mode Probabilities */}
             <div style={{ background: "rgba(15, 23, 42, 0.7)", border: "1px solid rgba(56, 189, 248, 0.2)", borderRadius: "8px", padding: "12px" }}>
-              <div style={{ fontSize: "11px", fontWeight: 800, color: "#38bdf8", marginBottom: "8px", textTransform: "uppercase" }}>
-                🔄 IMM-Фільтр кінематики (Активна модель: {data.filter.immActiveModel})
-              </div>
-              <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
-                <div>
-                  <div style={{ display: "flex", justifyContent: "space-between", fontSize: "10.5px", color: "#cbd5e1" }}>
-                    <span>Рівномірний прямолінійний політ (CV):</span>
-                    <strong>{Math.round(data.filter.cvProbability * 100)}%</strong>
+              {data.filter && data.filter.filterAvailable !== false ? (
+                <>
+                  <div style={{ fontSize: "11px", fontWeight: 800, color: "#38bdf8", marginBottom: "8px", textTransform: "uppercase" }}>
+                    🔄 IMM-Фільтр кінематики (Активна модель: {data.filter.immActiveModel})
                   </div>
-                  <div style={{ height: "4px", background: "rgba(255,255,255,0.1)", borderRadius: "2px", overflow: "hidden", marginTop: "2px" }}>
-                    <div style={{ width: `${data.filter.cvProbability * 100}%`, height: "100%", background: "#38bdf8" }} />
-                  </div>
-                </div>
+                  <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
+                    <div>
+                      <div style={{ display: "flex", justifyContent: "space-between", fontSize: "10.5px", color: "#cbd5e1" }}>
+                        <span>Рівномірний прямолінійний політ (CV):</span>
+                        <strong>{Math.round(data.filter.cvProbability * 100)}%</strong>
+                      </div>
+                      <div style={{ height: "4px", background: "rgba(255,255,255,0.1)", borderRadius: "2px", overflow: "hidden", marginTop: "2px" }}>
+                        <div style={{ width: `${data.filter.cvProbability * 100}%`, height: "100%", background: "#38bdf8" }} />
+                      </div>
+                    </div>
 
-                <div>
-                  <div style={{ display: "flex", justifyContent: "space-between", fontSize: "10.5px", color: "#cbd5e1" }}>
-                    <span>Маневр / Розворот (CT):</span>
-                    <strong>{Math.round(data.filter.ctProbability * 100)}%</strong>
-                  </div>
-                  <div style={{ height: "4px", background: "rgba(255,255,255,0.1)", borderRadius: "2px", overflow: "hidden", marginTop: "2px" }}>
-                    <div style={{ width: `${data.filter.ctProbability * 100}%`, height: "100%", background: "#f59e0b" }} />
-                  </div>
-                </div>
+                    <div>
+                      <div style={{ display: "flex", justifyContent: "space-between", fontSize: "10.5px", color: "#cbd5e1" }}>
+                        <span>Маневр / Розворот (CT):</span>
+                        <strong>{Math.round(data.filter.ctProbability * 100)}%</strong>
+                      </div>
+                      <div style={{ height: "4px", background: "rgba(255,255,255,0.1)", borderRadius: "2px", overflow: "hidden", marginTop: "2px" }}>
+                        <div style={{ width: `${data.filter.ctProbability * 100}%`, height: "100%", background: "#f59e0b" }} />
+                      </div>
+                    </div>
 
-                {data.filter.lastMahalanobisDistance !== undefined && (
-                  <div style={{ fontSize: "10.5px", color: "#94a3b8", marginTop: "4px" }}>
-                    Відстань Махаланобіса (Gating): <strong style={{ color: "#38bdf8" }}>{data.filter.lastMahalanobisDistance.toFixed(2)}</strong> (поріг χ²: 9.21)
+                    {data.filter.lastMahalanobisDistance !== undefined && (
+                      <div style={{ fontSize: "10.5px", color: "#94a3b8", marginTop: "4px" }}>
+                        Відстань Махаланобіса (Gating): <strong style={{ color: "#38bdf8" }}>{data.filter.lastMahalanobisDistance.toFixed(2)}</strong> (поріг χ²: 9.21)
+                      </div>
+                    )}
                   </div>
-                )}
-              </div>
+                </>
+              ) : (
+                <div style={{ fontSize: "11px", color: "#cbd5e1", lineHeight: 1.4 }}>
+                  <strong style={{ color: "#38bdf8" }}>ℹ️ Резервний HTTP-контур (консенсус):</strong>{" "}
+                  координати, курс і невизначеність об’єднано напряму з незалежних джерел (inverse-variance + circular-mean + Noisy-OR). Стан IMM-фільтра недоступний, доки основний WebSocket-воркер у паузі.
+                </div>
+              )}
             </div>
 
             {/* Provenance Chain */}
             <div style={{ background: "rgba(15, 23, 42, 0.7)", border: "1px solid rgba(56, 189, 248, 0.2)", borderRadius: "8px", padding: "12px" }}>
               <div style={{ fontSize: "11px", fontWeight: 800, color: "#38bdf8", marginBottom: "8px", textTransform: "uppercase" }}>
-                🔗 Ланцюг походження (Provenance Chain)
+                🔗 Ланцюг походження (Provenance Chain · {(data.provenanceChain ?? []).length})
               </div>
               <div style={{ display: "flex", flexDirection: "column", gap: "6px", maxHeight: "180px", overflowY: "auto" }}>
-                {data.provenanceChain.map((entry, idx) => {
+                {(data.provenanceChain ?? []).map((entry, idx) => {
                   const timeStr = new Date(entry.observedAt).toLocaleTimeString("uk-UA", { hour12: false });
                   return (
                     <div
@@ -266,9 +279,14 @@ export const TrackInspectorModal = ({ targetId, onClose }: TrackInspectorModalPr
                     >
                       <div style={{ display: "flex", justifyContent: "space-between", color: "#f8fafc", fontWeight: 700 }}>
                         <span>Джерело: {entry.source} ({entry.sourceFamily})</span>
-                        <span style={{ color: "#94a3b8" }}>{timeStr} • Лаг: {entry.latencyMs}мс</span>
+                        <span style={{ color: "#94a3b8" }}>{timeStr} • Лаг: {Math.round((entry.latencyMs || 0) / 1000)}с</span>
                       </div>
-                      {entry.evidence.length > 0 && (
+                      {entry.provenanceStr && (
+                        <div style={{ color: "#e2e8f0", marginTop: "2px", lineHeight: 1.3 }}>
+                          «{entry.provenanceStr}»
+                        </div>
+                      )}
+                      {Array.isArray(entry.evidence) && entry.evidence.length > 0 && (
                         <div style={{ color: "#94a3b8", marginTop: "2px" }}>
                           Ознаки: {entry.evidence.join(", ")}
                         </div>

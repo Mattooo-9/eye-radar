@@ -8,7 +8,7 @@
 
 import { isCitizenAirDefenseOrMilitaryReport, isProtectedDefenseInfrastructureText } from "../domain/opsecGuard.js";
 import type { TrackType } from "../domain/types.js";
-import type { ConsensusCandidate } from "../core/dataQualityEngine.js";
+import { getMaxThreatAgeMs, type ConsensusCandidate } from "../core/dataQualityEngine.js";
 import { findCityInText, isControlledUkraineLocation, isInsideUkraineGeo } from "./ukraineGeo.js";
 
 const USER_AGENT = "EyeRadar/2.0 (Civil Airspace Awareness; Public Relay Consensus)";
@@ -172,6 +172,7 @@ export async function fetchNeptunRelays(now = Date.now()): Promise<{ items: Cons
       const opsecProbe = `${rawText} ${t.locality ?? ""} ${t.district ?? ""} ${t.region ?? ""}`;
       if (isProtectedDefenseInfrastructureText(opsecProbe) || isCitizenAirDefenseOrMilitaryReport("", opsecProbe)) continue;
       const mapped = mapRelayType(t.type, "", `${t.title ?? ""} ${t.explanationShort ?? ""}`);
+      if (now - ts > getMaxThreatAgeMs(mapped.trackType)) continue;
       const hasHeading = typeof t.heading === "number" && Number.isFinite(t.heading) && t.heading >= 0 && t.heading <= 360;
       const uncM =
         typeof t.uncertaintyKm === "number" && Number.isFinite(t.uncertaintyKm) && t.uncertaintyKm > 0
@@ -236,6 +237,7 @@ export async function fetchMapaUaRelays(now = Date.now()): Promise<{ items: Cons
       const opsecProbe = `${cleanTitle} ${o.to_city ?? ""}`;
       if (isProtectedDefenseInfrastructureText(opsecProbe) || isCitizenAirDefenseOrMilitaryReport("", opsecProbe)) continue;
       const mapped = mapRelayType(o.kind, o.subkind, cleanTitle);
+      if (now - lastSeenMs > getMaxThreatAgeMs(mapped.trackType)) continue;
       const hasHeading = typeof o.heading === "number" && Number.isFinite(o.heading) && o.heading >= 0 && o.heading <= 360;
       const trail: Array<[number, number, number]> = [];
       if (Array.isArray(o.trail)) {
@@ -325,6 +327,7 @@ export async function fetchUaAlertRelays(now = Date.now()): Promise<{ items: Con
         : hasExplicitNameInText
         ? mapRelayType(t.threat_class === "drone" ? "uav" : t.threat_class, "", cleanText)
         : mapRelayType(t.threat_class === "drone" ? "uav" : t.threat_class, "", "");
+      if (now - ts > getMaxThreatAgeMs(mapped.trackType)) continue;
       const explicitHdg = typeof t.heading_deg === "number" && Number.isFinite(t.heading_deg) && t.heading_deg >= 0 && t.heading_deg <= 360;
       const motionHdg = typeof t.motion_heading_deg === "number" && Number.isFinite(t.motion_heading_deg) && t.motion_heading_deg >= 0 && t.motion_heading_deg <= 360;
       const uncKm = typeof t.position_radius_km === "number" && t.position_radius_km > 0

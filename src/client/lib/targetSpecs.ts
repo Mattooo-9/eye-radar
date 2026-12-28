@@ -341,22 +341,30 @@ export function getTargetDisplayMeta(
   }
 
   if (type === "uav") {
-    const isJet = iconKey === "uav_jet";
-    const isRecon = iconKey === "uav_recon";
+    const isJet = iconKey === "uav_jet" || iconKey === "uav_geran5";
+    const isDecoy = /гербер|пароді|імітат/i.test(cleanModel);
+    const isStrikeStraightWing = /молні|молния|molniya|ланцет|lancet/i.test(cleanModel);
+    const isRecon = iconKey === "uav_recon" && !isDecoy && !isStrikeStraightWing;
     return {
       modelName: cleanModel || "БпЛА (тип не уточнено)",
       categoryLabel: isJet
         ? "Реактивний ударний БпЛА"
+        : isDecoy
+        ? "БпЛА-імітатор / хибна ціль"
+        : isStrikeStraightWing
+        ? "Ударний БпЛА / баражуючий боєприпас"
         : isRecon
         ? "Розвідувальний БпЛА"
         : "Ударний БпЛА",
       dataCategory,
       dataCategoryBadge,
-      threatLevel: isRecon ? "MEDIUM" : "HIGH",
-      color: isJet ? "#f43f5e" : isRecon ? "#f59e0b" : "#ef4444",
+      threatLevel: isDecoy || isRecon ? "MEDIUM" : "HIGH",
+      color: isJet ? "#f43f5e" : isDecoy ? "#94a3b8" : isRecon ? "#f59e0b" : "#ef4444",
       iconKey,
       referenceProfileUk,
-      safetyNote: isRecon
+      safetyNote: isDecoy
+        ? "Хибна ціль може застосовуватися разом з ударними БпЛА або мати невелику БЧ. Слідкуйте за тривогами."
+        : isRecon
         ? "Можлива дорозвідка цілей перед ударом. Слідкуйте за офіційними сповіщеннями."
         : "Слідкуйте за офіційними сповіщеннями та тримайтесь подалі від вікон."
     };

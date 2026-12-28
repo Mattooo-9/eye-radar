@@ -150,10 +150,23 @@ export const LiveThreatDrawer: React.FC<LiveThreatDrawerProps> = ({
     const baseBadge = TYPE_BADGE[item.type] ?? TYPE_BADGE.unknown;
     const iconKey = resolveTargetIconKey(item.type, item.model);
     const iconMeta = getTacticalIconMeta(iconKey);
-    const badge =
-      iconKey === "missile_aeroballistic" || iconKey === "missile_ballistic" || iconKey === "missile_cruise" || iconKey === "uav_jet" || iconKey === "uav_recon"
-        ? { label: iconMeta.shortBadgeUk, cls: iconKey === "uav_recon" ? "type-bomb" : iconKey.startsWith("missile") ? "type-munition" : "type-uav" }
-        : baseBadge;
+    const isGeran5Named = /геран[ьі]?\s*[_-]?\s*5(?!\d)|geran\s*[_-]?\s*5(?!\d)/i.test(item.model);
+    const isDecoyNamed = /гербер|пароді|імітат/i.test(item.model);
+    const isMolniyaNamed = /молні|молния|molniya/i.test(item.model);
+    const isLancetNamed = /ланцет|lancet/i.test(item.model);
+    const badge = isGeran5Named
+      ? { label: "ГЕРАНЬ-5", cls: "type-uav" }
+      : iconKey === "uav_geran5"
+      ? { label: "РЕАКТ.", cls: "type-uav" }
+      : isDecoyNamed
+      ? { label: "ІМІТ.", cls: "type-unknown" }
+      : isMolniyaNamed
+      ? { label: "МОЛНІЯ", cls: "type-uav" }
+      : isLancetNamed
+      ? { label: "ЛАНЦЕТ", cls: "type-uav" }
+      : iconKey === "missile_aeroballistic" || iconKey === "missile_ballistic" || iconKey === "missile_cruise" || iconKey === "uav_jet" || iconKey === "uav_recon"
+      ? { label: iconMeta.shortBadgeUk, cls: iconKey === "uav_recon" ? "type-bomb" : iconKey.startsWith("missile") ? "type-munition" : "type-uav" }
+      : baseBadge;
     const isSelected = selectedTargetId === item.id;
     return (
       <button

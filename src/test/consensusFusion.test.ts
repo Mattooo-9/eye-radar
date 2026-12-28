@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { fuseConsensusThreats, type ConsensusCandidate } from "../server/core/dataQualityEngine.js";
+import { fuseConsensusThreats, getMaxThreatAgeMs, type ConsensusCandidate } from "../server/core/dataQualityEngine.js";
 import { resolveGlyphVariant } from "../client/lib/tacticalGlyphs.js";
 import { resolveTargetIconKey } from "../client/lib/tacticalSvgIcons.js";
+import { getTargetDisplayMeta } from "../client/lib/targetSpecs.js";
 
 describe("Probabilistic Multi-Source Consensus Fusion", () => {
   const now = 1_760_000_000_000;
@@ -501,5 +502,65 @@ describe("Probabilistic Multi-Source Consensus Fusion", () => {
     expect(wide).toHaveLength(1);
     expect(wide[0].lat).toBeLessThan(49.515);
     expect(wide[0].sources).toHaveLength(2);
+  });
+
+  it("enforces per-type freshness TTLs and truthful category labels for Geran-5, Molniya, Lancet, and Gerbera", () => {
+    expect(getMaxThreatAgeMs("bomb")).toBe(10 * 60_000);
+    expect(getMaxThreatAgeMs("fpv")).toBe(12 * 60_000);
+    expect(getMaxThreatAgeMs("munition")).toBe(14 * 60_000);
+    expect(getMaxThreatAgeMs("uav")).toBe(25 * 60_000);
+
+    const ttlFiltered = fuseConsensusThreats(
+      [
+        {
+          id: "stale-kab",
+          source: "mapa.ua",
+          lineage: "relay:mapa.ua",
+          lat: 48.5,
+          lon: 35.0,
+          trackType: "bomb",
+          modelUk: "КАБ / УМПК",
+          typeExplicit: true,
+          uncertaintyMeters: 5_000,
+          reliability: 0.78,
+          publishedAt: now - 11 * 60_000
+        },
+        {
+          id: "stale-msl",
+          source: "neptun.in.ua",
+          lineage: "relay:neptun.in.ua",
+          lat: 49.0,
+          lon: 32.0,
+          trackType: "munition",
+          modelUk: "Крилата ракета",
+          typeExplicit: true,
+          uncertaintyMeters: 5_000,
+          reliability: 0.80,
+          publishedAt: now - 15 * 60_000
+        },
+        {
+          id: "fresh-uav",
+          source: "neptun.in.ua",
+          lineage: "relay:neptun.in.ua",
+          lat: 50.0,
+          lon: 30.0,
+          trackType: "uav",
+          modelUk: "Реактивний БпЛА",
+          typeExplicit: true,
+          uncertaintyMeters: 4_500,
+          reliability: 0.76,
+          publishedAt: now - 20 * 60_000
+        }
+      ],
+      now
+    );
+    expect(ttlFiltered).toHaveLength(1);
+    expect(ttlFiltered[0].trackType).toBe("uav");
+
+    expect(getTargetDisplayMeta("uav", "osint-1", "Герань-5 (реактивний БпЛА)").categoryLabel).toBe("Реактивний ударний БпЛА");
+    expect(getTargetDisplayMeta("uav", "osint-2", "Реактивний БпЛА").categoryLabel).toBe("Реактивний ударний БпЛА");
+    expect(getTargetDisplayMeta("uav", "osint-3", "Гербера (імітатор)").categoryLabel).toBe("БпЛА-імітатор / хибна ціль");
+    expect(getTargetDisplayMeta("uav", "osint-4", "Молнія (ударний БпЛА)").categoryLabel).toBe("Ударний БпЛА / баражуючий боєприпас");
+    expect(getTargetDisplayMeta("uav", "osint-5", "Орлан-10").categoryLabel).toBe("Розвідувальний БпЛА");
   });
 });

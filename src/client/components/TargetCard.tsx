@@ -38,6 +38,7 @@ interface LiveDiagnosticSnippet {
   measuredAltitude?: number;
   measuredHeading?: number;
   evidence?: string[];
+  sourcesList?: string[];
 }
 
 function formatUncertainty(meters?: number): string {
@@ -119,6 +120,9 @@ export const TargetCard = ({
         .then((diag) => {
           if (cancelled || !diag) return;
           const latest = Array.isArray(diag.provenanceChain) ? diag.provenanceChain[0] : null;
+          const sourcesList = Array.isArray(diag.provenanceChain)
+            ? Array.from(new Set(diag.provenanceChain.map((p: any) => String(p?.source || "")).filter(Boolean)))
+            : undefined;
           setLiveDiag({
             provenanceStr: latest?.provenanceStr,
             source: latest?.source,
@@ -128,7 +132,8 @@ export const TargetCard = ({
             measuredSpeed: typeof diag.measuredSpeed === "number" ? diag.measuredSpeed : undefined,
             measuredAltitude: typeof diag.measuredAltitude === "number" ? diag.measuredAltitude : undefined,
             measuredHeading: typeof diag.measuredHeading === "number" ? diag.measuredHeading : undefined,
-            evidence: Array.isArray(diag.evidence) ? diag.evidence.map(String) : undefined
+            evidence: Array.isArray(diag.evidence) ? diag.evidence.map(String) : undefined,
+            sourcesList: sourcesList as string[] | undefined
           });
         })
         .catch(() => {})
@@ -305,6 +310,11 @@ export const TargetCard = ({
                 : id.startsWith("osint-dsns-")
                 ? `Офіційна тривога району ДСНС/ОВА · сектор: ${nearestLandmark}`
                 : `Публічне повідомлення моніторингу · сектор: ${nearestLandmark}`)}
+            {liveDiag?.sourcesList && liveDiag.sourcesList.length > 1 && (
+              <div style={{ marginTop: 4, fontSize: 10.5, color: "#93c5fd" }}>
+                Підтверджено джерелами ({liveDiag.sourcesList.length}): {liveDiag.sourcesList.join(", ")}
+              </div>
+            )}
           </div>
         </div>
 
@@ -330,6 +340,8 @@ export const TargetCard = ({
                     ? headingDesc.forwardSummary
                     : liveDiag?.evidence?.includes("inferred_frontline_approach")
                     ? `Орієнтовний вектор підльоту (з лінії фронту): ${headingDesc.forwardSummary}`
+                    : liveDiag?.evidence?.includes("heading_dominant_mode_conflict")
+                    ? `Напрямок за більшістю джерел (є розбіжність курсу): ${headingDesc.forwardSummary}`
                     : `Напрямок за зведенням: ${headingDesc.forwardSummary}`
                   : isSensor
                     ? "Транспондер ADS-B активний (вектор оновлюється)"

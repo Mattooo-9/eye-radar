@@ -1094,19 +1094,73 @@ export async function computeFailoverTrackDiagnostic(trackId: string, now = Date
   const track = Array.isArray(data?.tracks) ? data.tracks.find((t: any) => t?.id === trackId) : null;
   if (!track) return null;
   const isSensor = track.dataCategory === "sensor_observation";
+  const provenanceChain = Array.isArray(track.provenanceChain) ? track.provenanceChain : [];
+  const evidence = Array.isArray(track.evidence) ? track.evidence : [];
+  const observedTimes = provenanceChain
+    .map((p: any) => (typeof p?.observedAt === "number" ? p.observedAt : NaN))
+    .filter((n: number) => Number.isFinite(n) && n > 0);
+  const firstSeen = observedTimes.length > 0 ? Math.min(...observedTimes) : track.timestamp;
+  const lastMeasurementTime = typeof track.timestamp === "number" && Number.isFinite(track.timestamp) ? track.timestamp : now;
+  const ageSec = Math.max(0, Math.round((now - lastMeasurementTime) / 1000));
+  const measuredSpeedMs = typeof track.measuredSpeed === "number" && Number.isFinite(track.measuredSpeed) ? track.measuredSpeed : undefined;
+  const measuredSpeedKmh = measuredSpeedMs !== undefined ? Math.round(measuredSpeedMs * 3.6) : null;
+  const measuredAltM = typeof track.measuredAltitude === "number" && Number.isFinite(track.measuredAltitude) ? track.measuredAltitude : undefined;
+  const measuredHeading = typeof track.measuredHeading === "number" && Number.isFinite(track.measuredHeading) && track.measuredHeading >= 0 ? track.measuredHeading : undefined;
+  const estHeading = typeof track.heading === "number" && Number.isFinite(track.heading) ? track.heading : -1;
+  const estSpeedMs = typeof track.speed === "number" && Number.isFinite(track.speed) ? track.speed : 0;
+  const uncM = typeof track.uncertaintyRadius === "number" && Number.isFinite(track.uncertaintyRadius) ? track.uncertaintyRadius : undefined;
+
   return {
     id: track.id,
     lifecycle: isSensor ? "CONFIRMED" : "UNVERIFIED_OSINT_CONSENSUS",
+    hitsCount: Math.max(1, provenanceChain.length),
+    firstSeen,
+    lastMeasurementTime,
+    ageSec,
     isSynthetic: false,
     failoverActive: true,
     renderStatus: lastRenderSuspended ? "suspended" : "unreachable",
+    // Flat compatibility fields read by TargetCard.tsx
     confidence: track.confidence,
-    uncertaintyRadius: track.uncertaintyRadius,
-    measuredSpeed: typeof track.measuredSpeed === "number" ? track.measuredSpeed : undefined,
-    measuredAltitude: typeof track.measuredAltitude === "number" ? track.measuredAltitude : undefined,
-    measuredHeading: typeof track.measuredHeading === "number" ? track.measuredHeading : undefined,
-    evidence: Array.isArray(track.evidence) ? track.evidence : [],
-    provenanceChain: Array.isArray(track.provenanceChain) ? track.provenanceChain : []
+    uncertaintyRadius: uncM,
+    measuredSpeed: measuredSpeedMs,
+    measuredAltitude: measuredAltM,
+    measuredHeading,
+    evidence,
+    // Structured TrackDiagnosticData schema read by TrackInspectorModal.tsx
+    classification: {
+      type: track.type,
+      model: track.model,
+      confidence: typeof track.confidence === "number" ? track.confidence : 0,
+      evidence,
+      evidenceFamilies: Array.isArray(track.evidenceFamilies) ? track.evidenceFamilies : [isSensor ? "adsb" : "osint"]
+    },
+    kinematics: {
+      estimated: {
+        lat: track.lat,
+        lon: track.lon,
+        speedKmh: Math.round(estSpeedMs * 3.6),
+        speedMs: estSpeedMs,
+        heading: estHeading,
+        altitudeM: measuredAltM
+      },
+      measured: {
+        ...(isSensor ? { lat: track.lat, lon: track.lon } : {}),
+        speedKmh: measuredSpeedKmh,
+        altitudeM: measuredAltM,
+        heading: measuredHeading,
+        deltaFromEstimatedMeters: null
+      },
+      uncertaintyRadiusMeters: uncM
+    },
+    filter: {
+      filterAvailable: false,
+      immActiveModel: "CV",
+      cvProbability: 0,
+      ctProbability: 0
+    },
+    measuredHistory: Array.isArray(track.measuredHistory) ? track.measuredHistory : [],
+    provenanceChain
   };
 }
 

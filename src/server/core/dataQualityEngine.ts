@@ -957,6 +957,14 @@ export interface FusedConsensusThreat {
  * - Weighted circular-mean heading with agreement concentration R (contradicting angles fall back to -1 unknown)
  * - Lineage-aware Noisy-OR reliability (mirror copies take max, never inflate certainty)
  */
+export function getMaxThreatAgeMs(trackType: TrackType): number {
+  if (trackType === "bomb") return 10 * 60_000;
+  if (trackType === "fpv") return 12 * 60_000;
+  if (trackType === "munition") return 14 * 60_000;
+  if (trackType === "uav") return 25 * 60_000;
+  return 20 * 60_000;
+}
+
 export function fuseConsensusThreats(
   candidates: ConsensusCandidate[],
   now = Date.now()
@@ -967,7 +975,7 @@ export function fuseConsensusThreats(
       Number.isFinite(c.lon) &&
       Number.isFinite(c.publishedAt) &&
       c.publishedAt > 0 &&
-      now - c.publishedAt <= 25 * 60_000
+      now - c.publishedAt <= getMaxThreatAgeMs(c.trackType)
   );
   if (valid.length === 0) return [];
 
