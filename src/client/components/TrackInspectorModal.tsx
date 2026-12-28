@@ -97,7 +97,7 @@ export const TrackInspectorModal = ({ targetId, onClose }: TrackInspectorModalPr
       if (inFlight) return;
       inFlight = true;
       const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
-      const timer = ctrl ? setTimeout(() => ctrl.abort(), 5_000) : null;
+      const timer = ctrl ? setTimeout(() => ctrl.abort(), 9_000) : null;
       try {
         const res = await fetch(`/api/tracks/${encodeURIComponent(targetId)}/diagnostic`, ctrl ? { signal: ctrl.signal } : undefined);
         if (!res.ok) {
@@ -111,7 +111,14 @@ export const TrackInspectorModal = ({ targetId, onClose }: TrackInspectorModalPr
         }
       } catch (err) {
         if (active) {
-          setError(err instanceof Error ? err.message : String(err));
+          const isAbort = err instanceof Error && err.name === "AbortError";
+          setError(
+            isAbort
+              ? "Перевищено час очікування діагностики — повторюємо спробу…"
+              : err instanceof Error
+              ? err.message
+              : String(err)
+          );
           setLoading(false);
         }
       } finally {
@@ -121,7 +128,7 @@ export const TrackInspectorModal = ({ targetId, onClose }: TrackInspectorModalPr
     };
 
     void fetchDiagnostic();
-    const interval = setInterval(fetchDiagnostic, isTextualTarget ? 5000 : 2000);
+    const interval = setInterval(fetchDiagnostic, isTextualTarget ? 8000 : 2500);
     return () => {
       active = false;
       clearInterval(interval);
@@ -178,7 +185,12 @@ export const TrackInspectorModal = ({ targetId, onClose }: TrackInspectorModalPr
         </div>
 
         {loading && <div style={{ padding: "24px", textAlign: "center", color: "#94a3b8" }}>Завантаження телеметрії...</div>}
-        {error && <div style={{ padding: "24px", textAlign: "center", color: "#f87171" }}>{error}</div>}
+        {error && !data && <div style={{ padding: "24px", textAlign: "center", color: "#f87171" }}>{error}</div>}
+        {error && data && (
+          <div style={{ marginTop: "8px", padding: "6px 10px", borderRadius: "6px", fontSize: "10.5px", color: "#fde68a", background: "rgba(217, 119, 6, 0.16)" }}>
+            ⚠️ {error}
+          </div>
+        )}
 
         {data && data.kinematics && (
           <div style={{ display: "flex", flexDirection: "column", gap: "14px", marginTop: "12px" }}>

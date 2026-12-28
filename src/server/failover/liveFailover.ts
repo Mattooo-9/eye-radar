@@ -1102,8 +1102,16 @@ export async function computeFailoverImpacts(now = Date.now()): Promise<any> {
 
 export async function computeFailoverTrackDiagnostic(trackId: string, now = Date.now()): Promise<any | null> {
   if (!trackId) return null;
-  const data = await computeFailoverTargets(now, false);
-  const track = Array.isArray(data?.tracks) ? data.tracks.find((t: any) => t?.id === trackId) : null;
+  const cachedTracks =
+    targetsCache.payload && now - targetsCache.ts < 12_000 && Array.isArray(targetsCache.payload.tracks)
+      ? targetsCache.payload.tracks
+      : null;
+  const cachedMatch = cachedTracks ? cachedTracks.find((t: any) => t?.id === trackId) : null;
+  const track = cachedMatch
+    ? cachedMatch
+    : await computeFailoverTargets(now, false).then((data) =>
+        Array.isArray(data?.tracks) ? data.tracks.find((t: any) => t?.id === trackId) : null
+      );
   if (!track) return null;
   const isSensor = track.dataCategory === "sensor_observation";
   const provenanceChain = Array.isArray(track.provenanceChain) ? track.provenanceChain : [];
