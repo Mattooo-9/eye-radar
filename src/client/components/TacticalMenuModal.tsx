@@ -14,6 +14,7 @@ const LEGEND_ICON_KEYS: TacticalIconKey[] = [
   "missile_aeroballistic",
   "missile_ballistic",
   "missile_cruise",
+  "uav_geran5",
   "uav_jet",
   "shahed_prop",
   "uav_recon",

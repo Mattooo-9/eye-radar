@@ -433,9 +433,12 @@ export function resolveTargetIconKey(type: string, model = ""): TacticalIconKey 
   if (type === "fpv") return "fpv_quad";
   if (type === "helicopter") return "helicopter";
   if (type === "unknown") return "unknown_contact";
-  if (/розвід|recon|orlan|zala|supercam|орлан|суперкам|гербер|пароді|імітат/i.test(m)) return "uav_recon";
-  if (/геран[ьі]?\s*-?\s*5|geran\s*-?\s*5/i.test(m)) return "uav_geran5";
-  if (/реактив|jet|238|герань-?3|geran-?3/i.test(m)) return "uav_jet";
+  if (/молні|молния|molniya|ланцет|lancet|розвід|recon|orlan|zala|supercam|орлан|суперкам|гербер|пароді|імітат/i.test(m)) {
+    return "uav_recon";
+  }
+  if (/геран[ьі]?\s*[_-]?\s*5(?!\d)|geran\s*[_-]?\s*5(?!\d)/i.test(m)) return "uav_geran5";
+  if (/238|геран[ьі]?\s*[_-]?\s*3(?!\d)|geran\s*[_-]?\s*3(?!\d)/i.test(m)) return "uav_jet";
+  if (/реактив|\bjet\b|drone_jet|shahed_jet/i.test(m)) return "uav_geran5";
   if (type === "uav") return "shahed_prop";
   return "unknown_contact";
 }

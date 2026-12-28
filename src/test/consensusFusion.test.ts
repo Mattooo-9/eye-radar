@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { fuseConsensusThreats, type ConsensusCandidate } from "../server/core/dataQualityEngine.js";
+import { resolveGlyphVariant } from "../client/lib/tacticalGlyphs.js";
+import { resolveTargetIconKey } from "../client/lib/tacticalSvgIcons.js";
 
 describe("Probabilistic Multi-Source Consensus Fusion", () => {
   const now = 1_760_000_000_000;
@@ -350,5 +352,154 @@ describe("Probabilistic Multi-Source Consensus Fusion", () => {
     expect(staleAndPair).toHaveLength(3);
     const ids = new Set(staleAndPair.map((t) => t.id));
     expect(ids.size).toBe(staleAndPair.length);
+  });
+
+  it("routes Geran-5 & generic jet UAVs to cruise-missile silhouette and preserves straight-wing Molniya", () => {
+    expect(resolveGlyphVariant("uav", "Герань-5 (реактивний БпЛА)")).toBe("uav_geran5");
+    expect(resolveGlyphVariant("uav", "Реактивний БпЛА")).toBe("uav_geran5");
+    expect(resolveGlyphVariant("uav", "Shahed-238 (реактивний)")).toBe("uav_jet");
+    expect(resolveGlyphVariant("uav", "Молнія (ударний БпЛА)")).toBe("uav_recon");
+    expect(resolveGlyphVariant("uav", "Гербера (імітатор)")).toBe("uav_decoy");
+    expect(resolveGlyphVariant("uav", "Герань-4 (ударний БпЛА)")).toBe("uav_geran4");
+    expect(resolveGlyphVariant("uav", "Shahed-136")).toBe("shahed_prop");
+    expect(resolveTargetIconKey("uav", "Реактивний БпЛА")).toBe("uav_geran5");
+    expect(resolveTargetIconKey("uav", "Shahed-238 реактивний (Jet)")).toBe("uav_jet");
+  });
+
+  it("prefers specific airframes & Cyrillic labels, preserves agreed heading, merges wide uncertainty, and splits opposing tracks", () => {
+    // 1. Specific "Герань-5" from mapa.ua beats generic "Ударний БпЛА" from alerts.in.ua; Cyrillic beats ASCII slug
+    const merged = fuseConsensusThreats(
+      [
+        {
+          id: "af1",
+          source: "alerts.in.ua",
+          lineage: "origin:air_force_ps_zsu",
+          lat: 48.32,
+          lon: 35.51,
+          placeLabel: "Синельникове",
+          trackType: "uav",
+          modelUk: "Ударний БпЛА",
+          typeExplicit: true,
+          heading: 260,
+          headingExplicit: true,
+          uncertaintyMeters: 4_500,
+          reliability: 0.84,
+          publishedAt: now - 30_000
+        },
+        {
+          id: "mp1",
+          source: "mapa.ua",
+          lineage: "relay:mapa.ua",
+          lat: 48.321,
+          lon: 35.512,
+          placeLabel: "synelnykove(dnipropetrovska)",
+          trackType: "uav",
+          modelUk: "Герань-5 (реактивний БпЛА)",
+          typeExplicit: true,
+          heading: 262,
+          headingExplicit: true,
+          uncertaintyMeters: 5_000,
+          reliability: 0.74,
+          publishedAt: now - 40_000
+        },
+        {
+          id: "np1",
+          source: "neptun.in.ua",
+          lineage: "relay:neptun.in.ua",
+          lat: 48.325,
+          lon: 35.52,
+          trackType: "uav",
+          modelUk: "БпЛА (тип не уточнено)",
+          typeExplicit: false,
+          heading: 258,
+          headingExplicit: false,
+          uncertaintyMeters: 4_000,
+          reliability: 0.70,
+          publishedAt: now - 45_000
+        }
+      ],
+      now
+    );
+    expect(merged).toHaveLength(1);
+    expect(merged[0].modelUk).toBe("Герань-5 (реактивний БпЛА)");
+    expect(merged[0].placeLabel).toBe("Синельникове");
+    expect(merged[0].hasExplicitHeading).toBe(true);
+    expect(merged[0].sources).toHaveLength(3);
+
+    // 2. Two opposing explicit headings 12 km apart MUST stay separate
+    const opposing = fuseConsensusThreats(
+      [
+        {
+          id: "op1",
+          source: "mapa.ua",
+          lineage: "relay:mapa.ua",
+          lat: 49.0,
+          lon: 32.0,
+          trackType: "uav",
+          modelUk: "Реактивний БпЛА",
+          typeExplicit: true,
+          heading: 90,
+          headingExplicit: true,
+          uncertaintyMeters: 5_000,
+          reliability: 0.75,
+          publishedAt: now - 20_000
+        },
+        {
+          id: "op2",
+          source: "ua-alert.online",
+          lineage: "relay:ua-alert.online",
+          lat: 49.0,
+          lon: 32.165, // ~12 km east
+          trackType: "uav",
+          modelUk: "Реактивний БпЛА",
+          typeExplicit: true,
+          heading: 270,
+          headingExplicit: true,
+          uncertaintyMeters: 5_000,
+          reliability: 0.75,
+          publishedAt: now - 20_000
+        }
+      ],
+      now
+    );
+    expect(opposing).toHaveLength(2);
+
+    // 3. Wide 25 km report ~21 km away merges onto crisp 4 km point via inverse-variance weighting
+    const wide = fuseConsensusThreats(
+      [
+        {
+          id: "crisp",
+          source: "mapa.ua",
+          lineage: "relay:mapa.ua",
+          lat: 49.5,
+          lon: 31.0,
+          trackType: "uav",
+          modelUk: "Реактивний БпЛА",
+          typeExplicit: true,
+          heading: 270,
+          headingExplicit: true,
+          uncertaintyMeters: 4_000,
+          reliability: 0.78,
+          publishedAt: now - 20_000
+        },
+        {
+          id: "blurry",
+          source: "neptun.in.ua",
+          lineage: "relay:neptun.in.ua",
+          lat: 49.69, // ~21 km north
+          lon: 31.0,
+          trackType: "uav",
+          modelUk: "БпЛА (тип не уточнено)",
+          typeExplicit: false,
+          uncertaintyMeters: 25_000,
+          reliability: 0.66,
+          publishedAt: now - 30_000
+        }
+      ],
+      now
+    );
+    expect(wide).toHaveLength(1);
+    expect(wide[0].lat).toBeLessThan(49.515);
+    expect(wide[0].sources).toHaveLength(2);
   });
 });

@@ -9,7 +9,7 @@
 import { isCitizenAirDefenseOrMilitaryReport, isProtectedDefenseInfrastructureText } from "../domain/opsecGuard.js";
 import type { TrackType } from "../domain/types.js";
 import type { ConsensusCandidate } from "../core/dataQualityEngine.js";
-import { isControlledUkraineLocation, isInsideUkraineGeo } from "./ukraineGeo.js";
+import { findCityInText, isControlledUkraineLocation, isInsideUkraineGeo } from "./ukraineGeo.js";
 
 const USER_AGENT = "EyeRadar/2.0 (Civil Airspace Awareness; Public Relay Consensus)";
 const MAX_RELAY_AGE_MS = 25 * 60_000;
@@ -67,17 +67,32 @@ function mapRelayType(rawType?: string | null, rawSub?: string | null, text = ""
   if (/гербер|пароді|імітат|decoy/.test(combined)) {
     return { trackType: "uav", modelUk: "БпЛА (імітатор / Гербера)", explicit: true };
   }
-  if (/геран[ьі]?\s*-?\s*5(?!\d)|geran\s*-?\s*5(?!\d)/.test(combined)) {
+  if (/геран[ьі]?\s*[_-]?\s*5(?!\d)|geran\s*[_-]?\s*5(?!\d)/.test(combined)) {
     return { trackType: "uav", modelUk: "Герань-5 (реактивний БпЛА)", explicit: true };
   }
-  if (/геран[ьі]?\s*-?\s*4(?!\d)|geran\s*-?\s*4(?!\d)/.test(combined)) {
+  if (/геран[ьі]?\s*[_-]?\s*4(?!\d)|geran\s*[_-]?\s*4(?!\d)/.test(combined)) {
     return { trackType: "uav", modelUk: "Герань-4 (ударний БпЛА)", explicit: true };
   }
-  if (/геран[ьі]?\s*-?\s*3(?!\d)|geran\s*-?\s*3(?!\d)/.test(combined)) {
-    return { trackType: "uav", modelUk: "Герань-3 (реактивний БпЛА)", explicit: true };
+  if (/геран[ьі]?\s*[_-]?\s*3(?!\d)|geran\s*[_-]?\s*3(?!\d)|shahed\s*[_-]?\s*238|шахед\s*[_-]?\s*238/.test(combined)) {
+    return { trackType: "uav", modelUk: "Герань-3 / Shahed-238 (реактивний БпЛА)", explicit: true };
   }
-  if (/shahed_jet|drone_jet|shahed-?\s*238|реактив/.test(combined)) {
+  if (/молні|молния|molniya/.test(combined)) {
+    return { trackType: "uav", modelUk: "Молнія (ударний БпЛА)", explicit: true };
+  }
+  if (/італмас|italmas/.test(combined)) {
+    return { trackType: "uav", modelUk: "Італмас (ударний БпЛА)", explicit: true };
+  }
+  if (/ланцет|lancet/.test(combined)) {
+    return { trackType: "uav", modelUk: "Ланцет (баражуючий боєприпас)", explicit: true };
+  }
+  if (/бм-?35|bm-?35/.test(combined)) {
+    return { trackType: "uav", modelUk: "БМ-35 (ударний БпЛА)", explicit: true };
+  }
+  if (/shahed_jet|drone_jet|реактив/.test(combined)) {
     return { trackType: "uav", modelUk: "Реактивний БпЛА", explicit: true };
+  }
+  if (/drone_piston/.test(combined)) {
+    return { trackType: "uav", modelUk: "БпЛА (гвинтовий)", explicit: false };
   }
   if (/uav|drone|бпла|дрон|shahed|шахед|геран/.test(combined)) {
     const namedShahed = /shahed|шахед|геран/.test(`${rawType ?? ""} ${rawSub ?? ""} ${text}`.toLowerCase());
@@ -156,7 +171,7 @@ export async function fetchNeptunRelays(now = Date.now()): Promise<{ items: Cons
       const rawText = sanitizeSnippet(`${t.title ?? ""} ${t.explanationShort ?? ""}`);
       const opsecProbe = `${rawText} ${t.locality ?? ""} ${t.district ?? ""} ${t.region ?? ""}`;
       if (isProtectedDefenseInfrastructureText(opsecProbe) || isCitizenAirDefenseOrMilitaryReport("", opsecProbe)) continue;
-      const mapped = mapRelayType(t.type, "", t.title ?? "");
+      const mapped = mapRelayType(t.type, "", `${t.title ?? ""} ${t.explanationShort ?? ""}`);
       const hasHeading = typeof t.heading === "number" && Number.isFinite(t.heading) && t.heading >= 0 && t.heading <= 360;
       const uncM =
         typeof t.uncertaintyKm === "number" && Number.isFinite(t.uncertaintyKm) && t.uncertaintyKm > 0
@@ -231,13 +246,18 @@ export async function fetchMapaUaRelays(now = Date.now()): Promise<{ items: Cons
           }
         }
       }
+      const placeUk =
+        findCityInText(cleanTitle)?.nameUk ||
+        findCityInText(o.to_city || "")?.nameUk ||
+        sanitizeSnippet(o.to_city) ||
+        undefined;
       out.push({
         id: `mapa-${o.id ?? out.length}`,
         source: "mapa.ua",
         lineage: "relay:mapa.ua",
         lat: o.lat,
         lon: o.lon,
-        placeLabel: sanitizeSnippet(o.to_city) || undefined,
+        placeLabel: placeUk,
         trackType: mapped.trackType,
         modelUk: mapped.modelUk,
         typeExplicit: mapped.explicit,
@@ -296,8 +316,14 @@ export async function fetchUaAlertRelays(now = Date.now()): Promise<{ items: Con
       if (isProtectedDefenseInfrastructureText(opsecProbe) || isCitizenAirDefenseOrMilitaryReport("", opsecProbe)) continue;
 
       // Never upgrade generic drone to Shahed-136/238 unless upstream marks type_explicit === true
+      // or explicitly names the airframe/weapon in the raw text.
+      const hasExplicitNameInText = /геран[ьі]?\s*[_-]?\s*[345](?!\d)|geran\s*[_-]?\s*[345](?!\d)|shahed\s*[_-]?\s*238|шахед\s*[_-]?\s*238|гербер|молні|молния|італмас|ланцет|бм-?35|орлан|zala|supercam|реактив|каб|умпк|кинджал|циркон|іскандер|калібр|х-101|х-59|х-69|баліст|ракет/i.test(
+        cleanText
+      );
       const mapped = t.type_explicit
         ? mapRelayType(t.threat_type, t.threat_class, cleanText)
+        : hasExplicitNameInText
+        ? mapRelayType(t.threat_class === "drone" ? "uav" : t.threat_class, "", cleanText)
         : mapRelayType(t.threat_class === "drone" ? "uav" : t.threat_class, "", "");
       const explicitHdg = typeof t.heading_deg === "number" && Number.isFinite(t.heading_deg) && t.heading_deg >= 0 && t.heading_deg <= 360;
       const motionHdg = typeof t.motion_heading_deg === "number" && Number.isFinite(t.motion_heading_deg) && t.motion_heading_deg >= 0 && t.motion_heading_deg <= 360;
@@ -326,7 +352,7 @@ export async function fetchUaAlertRelays(now = Date.now()): Promise<{ items: Con
         placeLabel: sanitizeSnippet(route) || undefined,
         trackType: mapped.trackType,
         modelUk: mapped.modelUk,
-        typeExplicit: Boolean(t.type_explicit && mapped.explicit),
+        typeExplicit: Boolean((t.type_explicit || hasExplicitNameInText) && mapped.explicit),
         heading: explicitHdg
           ? ((t.heading_deg! % 360) + 360) % 360
           : motionHdg

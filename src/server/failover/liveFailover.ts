@@ -713,6 +713,7 @@ async function fetchAdsbMilUkraine(now: number): Promise<{ tracks: any[]; okSour
         threatLevel: gate.isMil ? "high" : "medium",
         model: desc || model || (type === "helicopter" ? "Гелікоптер" : "Повітряний борт"),
         callsign: callsign || hex.toUpperCase(),
+        sources: [res.value.source],
         evidence: ["adsb_transponder_live", "failover_relay"],
         evidenceFamilies: ["adsb"],
         provenanceChain: [
@@ -873,6 +874,7 @@ export async function computeFailoverTargets(now = Date.now(), renderSuspended =
       threatLevel: ft.trackType === "munition" ? "critical" : "high",
       model: modelLabel,
       callsign: ft.sources.length > 1 ? `Консенсус (${ft.sources.length}): ${ft.sources.join("+")}` : ft.sources[0],
+      sources: ft.sources,
       measuredHistory: ft.trail.slice(-5),
       evidence: [
         "multi_source_probabilistic_consensus",

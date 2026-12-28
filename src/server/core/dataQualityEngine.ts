@@ -989,7 +989,25 @@ export function fuseConsensusThreats(
       if (!typesCompatible) continue;
       if (Math.abs(cand.publishedAt - seed.publishedAt) > 15 * 60_000) continue;
       const dist = haversineMeters(cand.lat, cand.lon, seed.lat, seed.lon);
-      const gateM = Math.max(18_000, Math.min(32_000, Math.min(cand.uncertaintyMeters, seed.uncertaintyMeters) * 1.4));
+      // Do not merge two targets with strongly opposing explicit headings (>110 deg) when clearly separated (>8 km)
+      if (
+        cand.headingExplicit &&
+        seed.headingExplicit &&
+        typeof cand.heading === "number" &&
+        typeof seed.heading === "number" &&
+        Number.isFinite(cand.heading) &&
+        Number.isFinite(seed.heading) &&
+        cand.heading >= 0 &&
+        seed.heading >= 0 &&
+        dist > 8_000 &&
+        angularDiffDeg(cand.heading, seed.heading) > 110
+      ) {
+        continue;
+      }
+      const gateM = Math.max(
+        18_000,
+        Math.min(34_000, Math.hypot(cand.uncertaintyMeters, seed.uncertaintyMeters) * 1.15)
+      );
       if (dist <= gateM && dist < bestDist) {
         bestDist = dist;
         bestCluster = cluster;
@@ -1087,7 +1105,9 @@ export function fuseConsensusThreats(
     } else if (hSamples.length >= 2) {
       if (!conflictDetected) {
         fusedHeading = Math.round((((Math.atan2(sinSum, cosSum) * 180) / Math.PI) + 360) % 360) % 360;
-        hasExplicitHeading = hSamples.every((s) => s.explicit);
+        hasExplicitHeading =
+          hSamples.some((s) => s.explicit) &&
+          (hSamples.every((s) => s.explicit) || headingAgreement >= 0.75);
       } else {
         // Select winning directional mode within ±55° angular support; break ties by freshest explicit weight
         const angularDiff = (a: number, b: number) => {
@@ -1119,17 +1139,43 @@ export function fuseConsensusThreats(
       }
     }
 
-    // 3. Explicit type & model consensus (never upgrade generic UAV to unconfirmed Shahed-136)
+    // 3. Explicit type & model consensus (never upgrade generic UAV to unconfirmed Shahed-136,
+    // while preferring named airframes / propulsion subtypes over generic "БпЛА")
+    const getModelSpecificityMultiplier = (modelUk: string): number => {
+      const m = (modelUk || "").toLowerCase();
+      if (/герань-?[2345]|geran[_ -]?[2345]|shahed[_ -]?(?:136|238)|гербер|пароді|італмас|молні|ланцет|бм-?35|орлан|zala|supercam|кинджал|циркон|іскандер|калібр|х-101|х-59|х-69|kn-23/.test(m)) {
+        return 1.65;
+      }
+      if (/реактив|розвід|крилат|аеробаліст|баліст|каб|умпк|fpv/.test(m)) {
+        return 1.35;
+      }
+      if (/shahed|шахед|геран|ракетн/.test(m)) {
+        return 1.0;
+      }
+      if (/тип не уточнено|невідома|^бпла$|гвинтовий/.test(m)) {
+        return 0.45;
+      }
+      return 0.85;
+    };
     const explicitTypeWeights = new Map<TrackType, number>();
     let bestModel = cluster[0].modelUk;
-    let bestModelScore = -1;
+    let bestModelScore =
+      cluster[0].reliability *
+      (cluster[0].typeExplicit ? 1.4 : 0.6) *
+      getModelSpecificityMultiplier(cluster[0].modelUk) *
+      Math.exp(-Math.max(0, now - cluster[0].publishedAt) / 600_000);
     for (const c of independent) {
       if (c.trackType !== "unknown") {
         const w = c.reliability * (c.typeExplicit ? 1.4 : 0.7);
         explicitTypeWeights.set(c.trackType, (explicitTypeWeights.get(c.trackType) ?? 0) + w);
       }
-      const mScore = c.reliability * (c.typeExplicit ? 1.4 : 0.6) * Math.exp(-Math.max(0, now - c.publishedAt) / 600_000);
-      if (c.typeExplicit && mScore > bestModelScore) {
+      const specMult = getModelSpecificityMultiplier(c.modelUk);
+      const mScore =
+        c.reliability *
+        (c.typeExplicit ? 1.4 : 0.6) *
+        specMult *
+        Math.exp(-Math.max(0, now - c.publishedAt) / 600_000);
+      if ((c.typeExplicit || specMult > 1.0) && mScore > bestModelScore) {
         bestModelScore = mScore;
         bestModel = c.modelUk;
       }
@@ -1143,7 +1189,12 @@ export function fuseConsensusThreats(
       }
     }
 
-    const bestPlace = independent.find((c) => Boolean(c.placeLabel))?.placeLabel;
+    const withPlace = independent.filter((c) => Boolean(c.placeLabel));
+    const cyrillicPlaces = withPlace.filter((c) => /[А-ЯІЇЄҐа-яіїєґ]/.test(c.placeLabel || ""));
+    const placePool = cyrillicPlaces.length > 0 ? cyrillicPlaces : withPlace;
+    const bestPlace =
+      placePool.find((c) => (c.placeLabel || "").includes("→"))?.placeLabel ??
+      placePool[0]?.placeLabel;
     const longestTrail =
       [...cluster]
         .filter((c) => Array.isArray(c.trail) && c.trail.length >= 2)

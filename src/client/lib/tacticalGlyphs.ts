@@ -121,7 +121,7 @@ function ensurePhotoSpritesPreloaded(): void {
   }
 }
 
-function resolveGlyphVariant(type: string, model: string): GlyphVariant {
+export function resolveGlyphVariant(type: string, model: string): GlyphVariant {
   if (type === "aircraft") {
     return /E-3|E-7|SENTRY|AWACS|ДРЛВ/i.test(model) ? "aircraft_awacs" : "aircraft_fighter";
   }
@@ -137,11 +137,16 @@ function resolveGlyphVariant(type: string, model: string): GlyphVariant {
   if (type === "fpv") return "fpv_quad";
   if (type === "helicopter") return "helicopter";
   if (type === "unknown") return "unknown_contact";
-  if (/геран[ьі]?\s*-?\s*5|geran\s*-?\s*5/i.test(model)) return "uav_geran5";
-  if (/геран[ьі]?\s*-?\s*4|geran\s*-?\s*4/i.test(model)) return "uav_geran4";
-  if (/гербер|пароді|імітат|молні|молния/i.test(model)) return "uav_decoy";
-  if (/розвід|recon|orlan|zala|supercam|орлан|суперкам/i.test(model)) return "uav_recon";
-  if (/реактив|jet|238|герань-3|geran-3/i.test(model)) return "uav_jet";
+  if (/геран[ьі]?\s*[_-]?\s*5(?!\d)|geran\s*[_-]?\s*5(?!\d)/i.test(model)) return "uav_geran5";
+  if (/геран[ьі]?\s*[_-]?\s*4(?!\d)|geran\s*[_-]?\s*4(?!\d)/i.test(model)) return "uav_geran4";
+  if (/shahed\s*[_-]?\s*238|шахед\s*[_-]?\s*238|\b238\b|геран[ьі]?\s*[_-]?\s*3(?!\d)|geran\s*[_-]?\s*3(?!\d)/i.test(model)) {
+    return "uav_jet";
+  }
+  if (/реактив|\bjet\b|drone_jet|shahed_jet/i.test(model)) return "uav_geran5";
+  if (/гербер|пароді|імітат/i.test(model)) return "uav_decoy";
+  if (/молні|молния|molniya|ланцет|lancet|розвід|recon|orlan|zala|supercam|орлан|суперкам/i.test(model)) {
+    return "uav_recon";
+  }
   return "shahed_prop";
 }
 
