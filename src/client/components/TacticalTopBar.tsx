@@ -87,7 +87,11 @@ export const TacticalTopBar: React.FC<TacticalTopBarProps> = ({
             title={`Втрачено зв'язок із джерелом тривог — це НЕ відбій. Останній підтверджений стан${timeLabel ? ` о ${timeLabel}` : ""}.`}
           >
             <span className="alert-pill-text">
-              ⚠ {activeAlertsCount > 0 ? `НЕ ОНОВЛЕНО (${activeAlertsCount} ОБЛ.)` : "СТАН НЕВІДОМИЙ"}
+              {activeAlertsCount > 0 ? (
+                <>⚠ ЗАСТАРІЛО · {activeAlertsCount}<span className="alert-pill-unit"> ОБЛ.</span></>
+              ) : (
+                "⚠ НЕВІДОМО"
+              )}
               <span className="alert-pill-chevron"> ▼</span>
             </span>
           </button>

@@ -278,16 +278,27 @@ export const App = () => {
     } catch {}
   }, [visionMode, threatOnly, showFrontline, showFirms, showAviation, showAlerts, showUncertainty, filters]);
 
-  // Monitor browser online/offline state & data freshness tick
+  // Monitor browser online/offline state, data freshness tick & Escape key modal dismissal
   useEffect(() => {
     const handleOnline = () => setIsOffline(false);
     const handleOffline = () => setIsOffline(true);
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      setAlertsModalOpen(false);
+      setTacticalMenuOpen(false);
+      setBriefingOpen(false);
+      setReportOpen(false);
+      setSupportOpen(false);
+      setLocationSetupOpen(false);
+    };
     window.addEventListener("online", handleOnline);
     window.addEventListener("offline", handleOffline);
+    window.addEventListener("keydown", handleKeyDown);
     const timer = setInterval(() => setNowTick(Date.now()), 15_000);
     return () => {
       window.removeEventListener("online", handleOnline);
       window.removeEventListener("offline", handleOffline);
+      window.removeEventListener("keydown", handleKeyDown);
       clearInterval(timer);
     };
   }, []);
@@ -1056,7 +1067,13 @@ export const App = () => {
 
       {/* 7. Official Alerts Modal (fresh, stale last-confirmed, or unavailable — never misrepresents outage as all-clear) */}
       {alertsModalOpen && (
-        <div className="alerts-modal-overlay" onClick={() => setAlertsModalOpen(false)}>
+        <div
+          className="alerts-modal-overlay"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Повітряні тривоги"
+          onClick={() => setAlertsModalOpen(false)}
+        >
           <div
             className={`alerts-modal-card ${
               alertState.status !== "fresh" ? "alerts-modal-stale" : activeAlerts.length === 0 ? "alerts-modal-calm" : ""

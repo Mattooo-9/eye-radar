@@ -67,6 +67,18 @@ interface TrackInspectorModalProps {
   onClose: () => void;
 }
 
+function formatElapsedUk(seconds?: number): string {
+  if (typeof seconds !== "number" || !Number.isFinite(seconds) || seconds < 0) return "Невідомо";
+  const s = Math.round(seconds);
+  if (s < 60) return `${s} с`;
+  const m = Math.floor(s / 60);
+  const remS = s % 60;
+  if (m < 60) return remS > 0 ? `${m} хв ${remS} с` : `${m} хв`;
+  const h = Math.floor(m / 60);
+  const remM = m % 60;
+  return remM > 0 ? `${h} год ${remM} хв` : `${h} год`;
+}
+
 export const TrackInspectorModal = ({ targetId, onClose }: TrackInspectorModalProps) => {
   const [data, setData] = useState<TrackDiagnosticData | null>(null);
   const [loading, setLoading] = useState(true);
@@ -148,6 +160,8 @@ export const TrackInspectorModal = ({ targetId, onClose }: TrackInspectorModalPr
               >
                 {data?.lifecycle === "CONFIRMED"
                   ? "ПІДТВЕРДЖЕНО"
+                  : data?.lifecycle === "UNVERIFIED_OSINT_CONSENSUS"
+                  ? "КОНСЕНСУС OSINT"
                   : data?.lifecycle === "COASTING"
                   ? "ІНЕРЦІЙНИЙ ХІД"
                   : data?.lifecycle === "STALE"
@@ -157,7 +171,7 @@ export const TrackInspectorModal = ({ targetId, onClose }: TrackInspectorModalPr
             </div>
             <h3 className="target-model-title">{data?.classification?.model ?? targetId}</h3>
             <span className="target-category-sub">
-              ID: {targetId} • Вік треку: {typeof data?.ageSec === "number" ? `${data.ageSec} с` : "Невідомо"} • Замірів: {typeof data?.hitsCount === "number" ? data.hitsCount : "Невідомо"}
+              ID: {targetId} • Вік треку: {formatElapsedUk(data?.ageSec)} • Замірів: {typeof data?.hitsCount === "number" ? data.hitsCount : "Невідомо"}
             </span>
           </div>
           <button type="button" className="close-btn" onClick={onClose} aria-label="Закрити діагностику" title="Закрити">✕</button>
@@ -279,7 +293,7 @@ export const TrackInspectorModal = ({ targetId, onClose }: TrackInspectorModalPr
                     >
                       <div style={{ display: "flex", justifyContent: "space-between", color: "#f8fafc", fontWeight: 700 }}>
                         <span>Джерело: {entry.source} ({entry.sourceFamily})</span>
-                        <span style={{ color: "#94a3b8" }}>{timeStr} • Лаг: {Math.round((entry.latencyMs || 0) / 1000)}с</span>
+                        <span style={{ color: "#94a3b8" }}>{timeStr} • Лаг: {formatElapsedUk((entry.latencyMs || 0) / 1000)}</span>
                       </div>
                       {entry.provenanceStr && (
                         <div style={{ color: "#e2e8f0", marginTop: "2px", lineHeight: 1.3 }}>

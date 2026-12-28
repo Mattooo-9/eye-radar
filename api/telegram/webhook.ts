@@ -218,7 +218,7 @@ async function sendFullAccessLaunchMessage(chatId: number, token: string, webApp
     `• Офіційні сигнали тривог ДСНС / ОВА та хвилі руху по районах у реальному часі\n` +
     `• Класифіковані спостереження військової авіації ADS-B (AWACS, ISR, танкери, транспорт)\n` +
     `• Жива лінія фронту DeepStateMap, супутникові термоточки NASA FIRMS та автоочищення повідомлень\n\n` +
-    `_🔓 Доступ для території України активний. Натисніть кнопку нижче або «📡 Радар» у меню (повідомлення видаляються автоматично через 30 хв)._`;
+    `_🔓 Доступ для території України активний. Натисніть кнопку нижче або «📡 Радар» у меню (службові відповіді видаляються через ${Math.round(EPHEMERAL_TTL_MS / 60_000)} хв, сповіщення — через ${Math.round(SIX_HOURS_MS / 3_600_000)} год)._`;
 
   const primaryBtn = {
     text: "🛰️ ВІДКРИТИ EYE RADAR",
@@ -265,6 +265,9 @@ function releaseFailedUpdate(id: number): void {
   inFlightUpdates.delete(id);
 }
 
+const escapeMd = (value: unknown): string =>
+  String(value ?? "").replace(/([_*`\[\]])/g, "\\$1");
+
 function formatLiveAlertsMessage(data: any): string {
   const alerts: Array<{
     name: string;
@@ -277,14 +280,14 @@ function formatLiveAlertsMessage(data: any): string {
     : [];
   const missileSet = new Set<string>(Array.isArray(data?.missileThreatOblasts) ? data.missileThreatOblasts : []);
   if (alerts.length === 0 && data?.status === "fresh") {
-    return `🟢 *Офіційні повітряні тривоги відсутні*\n_Джерело: ${data?.source || "alerts.in.ua"}_`;
+    return `🟢 *Офіційні повітряні тривоги відсутні*\n_Джерело: ${escapeMd(data?.source || "alerts.in.ua")}_`;
   }
   if (alerts.length === 0) {
     return "⚠️ *Стан офіційних тривог тимчасово недоступний* (це НЕ відбій — перевіряйте офіційні канали ДСНС).";
   }
   const formatDistrictSuffix = (a: { activeDistricts?: string[] }) =>
     Array.isArray(a.activeDistricts) && a.activeDistricts.length > 0
-      ? ` _[${a.activeDistricts.slice(0, 2).join(", ")}${a.activeDistricts.length > 2 ? ` +${a.activeDistricts.length - 2}` : ""}]_`
+      ? ` _[${a.activeDistricts.slice(0, 2).map(escapeMd).join(", ")}${a.activeDistricts.length > 2 ? ` +${a.activeDistricts.length - 2}` : ""}]_`
       : "";
   const missileOblasts = alerts.filter((a) => missileSet.has(a.name) || a.alertLevel === "red" || a.threatKind === "missile");
   const standardAlerts = alerts.filter((a) => !missileOblasts.some((m) => m.name === a.name));
@@ -292,7 +295,7 @@ function formatLiveAlertsMessage(data: any): string {
   if (missileOblasts.length > 0) {
     blocks.push(
       `🔴 *Ракетна небезпека (${missileOblasts.length})* _(регіон / непідтверджені координати)_:\n` +
-        missileOblasts.slice(0, 12).map((a) => `• ${a.name}${formatDistrictSuffix(a)}`).join("\n")
+        missileOblasts.slice(0, 12).map((a) => `• ${escapeMd(a.name)}${formatDistrictSuffix(a)}`).join("\n")
     );
   }
   if (standardAlerts.length > 0) {
@@ -302,15 +305,119 @@ function formatLiveAlertsMessage(data: any): string {
           .slice(0, 18)
           .map((a) =>
             a.threatKind === "drone" || a.alertLevel === "yellow"
-              ? `• ${a.name}${formatDistrictSuffix(a)} _(БпЛА)_`
+              ? `• ${escapeMd(a.name)}${formatDistrictSuffix(a)} _(БпЛА)_`
               : a.threatKind === "artillery"
-                ? `• ${a.name}${formatDistrictSuffix(a)} _(артилерія)_`
-                : `• ${a.name}${formatDistrictSuffix(a)}`
+                ? `• ${escapeMd(a.name)}${formatDistrictSuffix(a)} _(артилерія)_`
+                : `• ${escapeMd(a.name)}${formatDistrictSuffix(a)}`
           )
           .join("\n")
     );
   }
-  return `${blocks.join("\n\n")}\n\n_Джерело: ${data?.source || "alerts.in.ua"} · статус: ${data?.status || "fresh"}_`;
+  return `${blocks.join("\n\n")}\n\n_Джерело: ${escapeMd(data?.source || "alerts.in.ua")} · статус: ${escapeMd(data?.status || "fresh")}_`;
+}
+
+async function buildLiveStatusText(compact = false): Promise<string> {
+  const ttlNote = `автовидалення ${Math.round(SIX_HOURS_MS / 3_600_000)} год · службові ${Math.round(EPHEMERAL_TTL_MS / 60_000)} хв · тривоги: ${Math.round(THIRTY_MINUTES_MS / 60_000)} хв після відбою`;
+  try {
+    const resH = await fetch("https://eye-radar.onrender.com/health", {
+      signal: AbortSignal.timeout(2_500)
+    });
+    if (resH.ok) {
+      const h = (await resH.json()) as any;
+      if (compact) {
+        return (
+          `⚙️ *Статус Eye Radar*\n` +
+          `📡 Цілей/секторів: *${h.tracks ?? 0}*\n` +
+          `🟢 Живих сканерів: *${h.summary?.liveSources ?? 0}* (${escapeMd(h.summary?.overallHealth ?? "OK")})\n` +
+          `🗑️ ${ttlNote}`
+        );
+      }
+      const configured = Array.isArray(h.sources) ? h.sources.filter((s: any) => s.configured) : [];
+      const lines = configured.map((s: any) => {
+        const icon = s.state === "LIVE" ? "🟢" : s.state === "AVAILABLE" ? "🔵" : s.state === "DEGRADED" ? "🟡" : "🔴";
+        return `• \`${s.name}\`: ${icon} ${s.state} (${s.lastRecordsCount ?? 0} зап. · ${s.lastLatencyMs ?? 0} мс)`;
+      });
+      return (
+        `⚙️ *Фактичний статус ядра Eye Radar*\n\n` +
+        `📡 Активних записів на карті: *${h.tracks ?? 0}*\n` +
+        `🟢 Живих сканерів: *${h.summary?.liveSources ?? 0}* · Стан: *${escapeMd(h.summary?.overallHealth ?? "UNKNOWN")}*\n` +
+        `🐘 Neon PostgreSQL: *${h.database?.ok ? `OK (${h.database.latencyMs} мс)` : "OFFLINE"}*\n` +
+        `💾 Пам'ять ядра: *${h.watchdog?.memoryMb ?? "?"} MB*\n` +
+        `🗑️ ${ttlNote}\n\n` +
+        `*Підключені сканери:*\n` +
+        (lines.join("\n") || "• немає даних")
+      );
+    }
+  } catch {}
+
+  // Failover status directly from Vercel live consensus endpoints (zero fake green)
+  try {
+    const [tRes, aRes] = await Promise.all([
+      fetch("https://eye-radar.vercel.app/api/targets", { signal: AbortSignal.timeout(3_500) }).catch(() => null),
+      fetch("https://eye-radar.vercel.app/api/alerts", { signal: AbortSignal.timeout(3_500) }).catch(() => null)
+    ]);
+    if (tRes?.ok || aRes?.ok) {
+      const t = tRes?.ok ? ((await tRes.json().catch(() => null)) as any) : null;
+      const a = aRes?.ok ? ((await aRes.json().catch(() => null)) as any) : null;
+      return (
+        `⚙️ *Статус Eye Radar (резервний HTTP-контур)*\n\n` +
+        `📡 Активних записів: *${t?.count ?? "невідомо"}*\n` +
+        `🟢 Джерел консенсусу: *${t ? `${t.activeSourcesCount ?? 0}/${t.totalConfiguredSources ?? 0}` : "невідомо"}*\n` +
+        `🚨 Активних тривог: *${a?.status === "fresh" ? `${a.count ?? 0} обл.` : "невідомо"}*\n` +
+        `⚠️ Основний WS-воркер тимчасово недоступний — дані йдуть через резервний консенсус.\n` +
+        `🗑️ ${ttlNote}`
+      );
+    }
+  } catch {}
+
+  return "⚠️ *Не вдалося отримати актуальну телеметрію* — спробуйте за кілька секунд.";
+}
+
+async function buildLiveBriefingText(chatId: number): Promise<string> {
+  try {
+    let bUrl = "https://eye-radar.onrender.com/api/briefing";
+    const pool = getPool();
+    if (pool) {
+      const pr = await query(`SELECT lat, lon, city_name FROM user_preferences WHERE chat_id = $1 LIMIT 1`, [chatId]).catch(() => null);
+      const row = pr?.rows?.[0];
+      if (row && Number.isFinite(Number(row.lat)) && Number.isFinite(Number(row.lon))) {
+        bUrl += `?lat=${encodeURIComponent(String(row.lat))}&lon=${encodeURIComponent(String(row.lon))}&city=${encodeURIComponent(String(row.city_name || ""))}`;
+      }
+    }
+    const resB = await fetch(bUrl, { signal: AbortSignal.timeout(3_000) });
+    if (resB.ok) {
+      const data = (await resB.json()) as any;
+      if (typeof data.briefing === "string" && data.briefing.trim().length > 20) {
+        return data.briefing.slice(0, 3500);
+      }
+    }
+  } catch {}
+
+  try {
+    const [aRes, tRes] = await Promise.all([
+      fetch("https://eye-radar.vercel.app/api/alerts", { signal: AbortSignal.timeout(3_500) }).catch(() => null),
+      fetch("https://eye-radar.vercel.app/api/targets", { signal: AbortSignal.timeout(3_500) }).catch(() => null)
+    ]);
+    const a = aRes?.ok ? ((await aRes.json().catch(() => null)) as any) : null;
+    const t = tRes?.ok ? ((await tRes.json().catch(() => null)) as any) : null;
+    if (a || t) {
+      const alertsCount = Array.isArray(a?.alerts) ? a.alerts.length : 0;
+      const missileCount = Array.isArray(a?.missileThreatOblasts) ? a.missileThreatOblasts.length : 0;
+      const tracks = Array.isArray(t?.tracks) ? t.tracks : [];
+      const uavCount = tracks.filter((x: any) => x?.type === "uav").length;
+      const mslCount = tracks.filter((x: any) => x?.type === "munition").length;
+      const bombCount = tracks.filter((x: any) => x?.type === "bomb").length;
+      return (
+        `📊 *Оперативне зведення (резервний консенсус)*\n\n` +
+        `🚨 Тривоги: *${a?.status === "fresh" ? `${alertsCount} обл.` : "невідомо"}*${missileCount > 0 ? ` _(ракетна небезпека: ${missileCount})_` : ""}\n` +
+        `📡 Активних записів у зведеннях: *${tracks.length}* (БпЛА: ${uavCount}, ракети: ${mslCount}, КАБ: ${bombCount})\n` +
+        `🔗 Джерел у роботі: *${t ? `${t.activeSourcesCount ?? 0}/${t.totalConfiguredSources ?? 0}` : "невідомо"}*\n\n` +
+        `_Відкрийте Eye Radar для карти та деталей по кожній цілі._`
+      );
+    }
+  } catch {}
+
+  return "⚠️ *Оперативне зведення тимчасово недоступне.* Відкрийте радар або офіційні канали ДСНС.";
 }
 
 export default async function handler(req: IncomingMessage, res: ServerResponse) {
@@ -573,36 +680,13 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
             }
           }
 
-          // Command: /status (real live /health telemetry — zero hardcoded fake green)
+          // Command: /status (real live /health telemetry with Vercel failover fallback — zero fake green)
           else if (text.startsWith("/status")) {
             const verified = await isChatVerifiedInUkraine(chatId);
             if (!verified) {
               await sendUkraineVerificationPrompt(chatId);
             } else {
-              let statusText = "⚠️ *Не вдалося отримати телеметрію ядра* — спробуйте за кілька секунд.";
-              try {
-                const resH = await fetch("https://eye-radar.onrender.com/health", {
-                  signal: AbortSignal.timeout(4500)
-                });
-                if (resH.ok) {
-                  const h = (await resH.json()) as any;
-                  const configured = Array.isArray(h.sources) ? h.sources.filter((s: any) => s.configured) : [];
-                  const lines = configured.map((s: any) => {
-                    const icon = s.state === "LIVE" ? "🟢" : s.state === "AVAILABLE" ? "🔵" : s.state === "DEGRADED" ? "🟡" : "🔴";
-                    return `• \`${s.name}\`: ${icon} ${s.state} (${s.lastRecordsCount ?? 0} зап. · ${s.lastLatencyMs ?? 0} мс)`;
-                  });
-                  statusText =
-                    `⚙️ *Фактичний статус ядра Eye Radar*\n\n` +
-                    `📡 Активних записів на карті: *${h.tracks ?? 0}*\n` +
-                    `🟢 Живих сканерів: *${h.summary?.liveSources ?? 0}* · Стан: *${h.summary?.overallHealth ?? "UNKNOWN"}*\n` +
-                    `🐘 Neon PostgreSQL: *${h.database?.ok ? `OK (${h.database.latencyMs} мс)` : "OFFLINE"}*\n` +
-                    `💾 Пам'ять ядра: *${h.watchdog?.memoryMb ?? "?"} MB*\n` +
-                    `🗑️ Автовидалення: *30 хв · тривоги: 30 хв після відбою*\n\n` +
-                    `*Підключені сканери:*\n` +
-                    (lines.join("\n") || "• немає даних");
-                }
-              } catch {}
-
+              const statusText = await buildLiveStatusText(false);
               await sendBotMessage(chatId, statusText, {
                 parse_mode: "Markdown",
                 reply_markup: {
@@ -686,34 +770,13 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
             }
           }
 
-          // Command: /briefing (live situational briefing localized to verified user sector)
+          // Command: /briefing (live situational briefing with Vercel failover fallback)
           else if (matchesBotCommand(text, "briefing")) {
             const verified = await isChatVerifiedInUkraine(chatId);
             if (!verified) {
               await sendUkraineVerificationPrompt(chatId);
             } else {
-              let briefingText =
-                `📊 *Оперативне тактичне зведення*\n\n` +
-                `Постійний моніторинг повітряного простору активний. Відкрийте радар для перегляду актуальної обстановки.`;
-              try {
-                let bUrl = "https://eye-radar.onrender.com/api/briefing";
-                const pool = getPool();
-                if (pool) {
-                  const pr = await query(`SELECT lat, lon, city_name FROM user_preferences WHERE chat_id = $1 LIMIT 1`, [chatId]).catch(() => null);
-                  const row = pr?.rows?.[0];
-                  if (row && Number.isFinite(Number(row.lat)) && Number.isFinite(Number(row.lon))) {
-                    bUrl += `?lat=${encodeURIComponent(String(row.lat))}&lon=${encodeURIComponent(String(row.lon))}&city=${encodeURIComponent(String(row.city_name || ""))}`;
-                  }
-                }
-                const resB = await fetch(bUrl, { signal: AbortSignal.timeout(6000) });
-                if (resB.ok) {
-                  const data = (await resB.json()) as any;
-                  if (typeof data.briefing === "string" && data.briefing.trim().length > 20) {
-                    briefingText = data.briefing.slice(0, 3500);
-                  }
-                }
-              } catch {}
-
+              const briefingText = await buildLiveBriefingText(chatId);
               await sendBotMessage(chatId, briefingText, {
                 parse_mode: "Markdown",
                 reply_markup: {
@@ -755,7 +818,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
           } else {
             let alertsText = "⚠️ *Стан офіційних тривог тимчасово недоступний* (це НЕ відбій).";
             try {
-              const resA = await fetch("https://eye-radar.onrender.com/api/alerts", { signal: AbortSignal.timeout(4500) });
+              const resA = await fetch("https://eye-radar.vercel.app/api/alerts", { signal: AbortSignal.timeout(4500) });
               if (resA.ok) {
                 alertsText = formatLiveAlertsMessage(await resA.json());
               }
@@ -786,18 +849,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
           if (!verified) {
             await sendUkraineVerificationPrompt(chatId);
           } else {
-            let statusText = "⚙️ *Ядро Eye Radar активне.*";
-            try {
-              const resH = await fetch("https://eye-radar.onrender.com/health", { signal: AbortSignal.timeout(4500) });
-              if (resH.ok) {
-                const h = (await resH.json()) as any;
-                statusText =
-                  `⚙️ *Статус Eye Radar*\n` +
-                  `📡 Цілей/секторів: *${h.tracks ?? 0}*\n` +
-                  `🟢 Живих сканерів: *${h.summary?.liveSources ?? 0}* (${h.summary?.overallHealth ?? "OK"})\n` +
-                  `🗑️ Автовидалення: *6 год · тривоги: 30 хв після відбою*`;
-              }
-            } catch {}
+            const statusText = await buildLiveStatusText(true);
             await sendBotMessage(chatId, statusText, {
               parse_mode: "Markdown",
               ttlMs: EPHEMERAL_TTL_MS,

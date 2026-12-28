@@ -138,6 +138,7 @@ const targetsCache: { ts: number; payload: any } = { ts: 0, payload: null };
 const rssCache: { ts: number; items: FailoverRssItem[]; okSources: string[] } = { ts: 0, items: [], okSources: [] };
 const windCache: { ts: number; wind: { speedKmh: number; directionDeg: number } | null } = { ts: 0, wind: null };
 let sitrepInFlight: Promise<string> | null = null;
+let alertsInFlight: Promise<any> | null = null;
 let rssInFlight: Promise<{ items: FailoverRssItem[]; okSources: string[] }> | null = null;
 let windInFlight: Promise<{ speedKmh: number; directionDeg: number } | null> | null = null;
 let targetsInFlight: Promise<any> | null = null;
@@ -314,6 +315,11 @@ export async function computeFailoverAlerts(now = Date.now(), renderSuspended = 
   if (alertsCache.payload && now - alertsCache.ts < 2_000) {
     return alertsCache.payload;
   }
+  if (alertsInFlight) {
+    return alertsInFlight;
+  }
+
+  alertsInFlight = (async () => {
 
   const pollUbilling = async (): Promise<{ source: string; regions: AlertRegion[] }> => {
     const r = await fetch("https://ubilling.net.ua/aerialalerts/", {
@@ -596,6 +602,12 @@ export async function computeFailoverAlerts(now = Date.now(), renderSuspended = 
     alertsCache.payload = payload;
   }
   return payload;
+  })();
+  try {
+    return await alertsInFlight;
+  } finally {
+    alertsInFlight = null;
+  }
 }
 
 const adsbCache: { ts: number; backoffUntil: number; tracks: any[]; okSources: string[] } = {
@@ -720,10 +732,10 @@ async function fetchAdsbMilUkraine(now: number): Promise<{ tracks: any[]; okSour
           {
             source: res.value.source,
             sourceFamily: "adsb",
-            observedAt: now,
+            observedAt: contactTs,
             receivedAt: now,
             processedAt: now,
-            latencyMs: 0,
+            latencyMs: Math.max(0, now - contactTs),
             confidence: 0.94,
             evidence: ["adsb_transponder_live"],
             provenanceStr: `${res.value.source}: ${callsign || hex.toUpperCase()}`
