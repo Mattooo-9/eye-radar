@@ -666,7 +666,22 @@ NSTR.`;
     const adsb = [
       "adsb-NATO08", "aircraft", 49.84, 24.03, 90, 200, Date.now(), 0.95, 200, "low", 9000, "Boeing E-3A Sentry", "NATO08"
     ] as any;
+    const genericUav = [
+      "osint-fused-959_718_uav", "uav", 47.95, 35.9, 260, 0, Date.now(), 0.62, 4000, "high", undefined,
+      "БпЛА (тип не уточнено)", "neptun.in.ua"
+    ] as any;
+    const genericCruise = [
+      "osint-fused-960_720_munition", "munition", 48.0, 36.0, 270, 0, Date.now(), 0.75, 4500, "critical", undefined,
+      "Крилата ракета (тип не уточнено)", "alerts.in.ua"
+    ] as any;
+    const sirenUnknown = [
+      "osint-dsns-sumy-2", "unknown", 50.9, 34.8, -1, 0, Date.now(), 0.5, 6000, "medium", undefined,
+      "Повітряна тривога (тип не уточнено)", "siren.pp.ua"
+    ] as any;
     expect(isConfirmedAirTargetPacket(siren)).toBe(false);
+    expect(isConfirmedAirTargetPacket(sirenUnknown)).toBe(false);
+    expect(isConfirmedAirTargetPacket(genericUav)).toBe(true);
+    expect(isConfirmedAirTargetPacket(genericCruise)).toBe(true);
     expect(isConfirmedAirTargetPacket(jet)).toBe(true);
     expect(isConfirmedAirTargetPacket(adsb)).toBe(true);
   });

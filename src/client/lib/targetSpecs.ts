@@ -285,7 +285,7 @@ export function getTargetDisplayMeta(
     };
   }
   const isUnconfirmedSiren =
-    /повітряна тривога|тип не уточнено|тип не підтверджено/i.test(cleanModel) ||
+    /повітряна тривога|тип не підтверджено|невідома повітряна ціль/i.test(cleanModel) ||
     (type === "unknown" && isDistrictAlarm);
 
   if (isUnconfirmedSiren) {

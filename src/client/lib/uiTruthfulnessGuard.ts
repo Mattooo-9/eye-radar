@@ -17,7 +17,7 @@ export interface UiTruthfulnessStats {
 const AFTERMATH_NEWS_RE =
   /учх|червон[а-яіїєґ]*\s+хрест|постраждал|пошкоджен|гордість|бібліотек|посол|криволап/i;
 const UNKNOWN_SIREN_MODEL_RE =
-  /повітряна тривога|тип не підтверджено|тип не уточнено|невідома повітряна ціль/i;
+  /повітряна тривога|тип не підтверджено|невідома повітряна ціль/i;
 const SYNTHETIC_MARKER_RE = /simulation|симуляц|synthetic|dummy|drill/i;
 
 const guardStats: UiTruthfulnessStats = {
