@@ -63,6 +63,7 @@ export const useTrustedLocation = () => {
   const lastTrustedLocationRef = useRef<TrustedLocation | null>(location);
   const [isManual, setIsManual] = useState(Boolean(confirmedLocation));
   const lastGpsRef = useRef<TrustedLocation | null>(null);
+  const lastGpsPersistRef = useRef<number>(0);
   const userInteractedRef = useRef(false);
 
   // Sync saved location from Neon PostgreSQL
@@ -170,12 +171,21 @@ export const useTrustedLocation = () => {
             return;
           }
 
-          // Healthy GNSS sample inside Ukraine
+          // Healthy GNSS sample inside Ukraine — persist locally (throttled 60s) so reopening remembers user location
           previousRef.current = sample;
           lastTrustedLocationRef.current = gpsLoc;
           setTrustStatus("TRUSTED");
           setNeedsManualConfirm(false);
           setLocation(gpsLoc);
+          const nowMs = Date.now();
+          if (nowMs - lastGpsPersistRef.current > 60_000) {
+            lastGpsPersistRef.current = nowMs;
+            safeStorageSet(
+              "eye-radar-user-location",
+              JSON.stringify({ lat: Number(gpsLoc.lat.toFixed(4)), lon: Number(gpsLoc.lon.toFixed(4)), name: "Моя GPS-локація" })
+            );
+            safeStorageSet("eye-radar-user-location-confirmed", "true");
+          }
         } else if (confirmedLocation) {
           setLocation({
             lat: confirmedLocation.lat,

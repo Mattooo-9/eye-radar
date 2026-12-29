@@ -65,11 +65,16 @@ export const useWsRadar = (
       const raw = safeStorageGet("eye-radar-tracks-v2");
       if (raw) {
         const parsed = JSON.parse(raw) as { ts?: number; tracks?: TrackPacket[] };
-        if (parsed?.ts && Date.now() - parsed.ts < 45_000 && Array.isArray(parsed.tracks) && parsed.tracks.length > 0) {
+        if (parsed?.ts && Date.now() - parsed.ts < 10 * 60_000 && Array.isArray(parsed.tracks) && parsed.tracks.length > 0) {
           const nowBoot = Date.now();
           const freshTracks = filterTruthfulDisplayPackets(
             parsed.tracks.filter((t) => {
-              const ttl = t[0].startsWith("citizen-") ? 5 * 60_000 : 45_000;
+              const id = String(t[0] || "");
+              const ttl = id.startsWith("citizen-")
+                ? 5 * 60_000
+                : id.startsWith("osint-") || id.startsWith("alert-")
+                ? 15 * 60_000
+                : 45_000;
               return typeof t[6] === "number" && nowBoot - t[6] <= ttl;
             })
           );

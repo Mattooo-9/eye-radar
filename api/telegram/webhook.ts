@@ -231,7 +231,10 @@ async function sendFullAccessLaunchMessage(chatId: number, token: string, webApp
       inline_keyboard: [
         [primaryBtn],
         [
-          { text: "🔔 Тривоги", callback_data: "cmd_alerts" },
+          { text: "📍 Поруч", callback_data: "cmd_nearby" },
+          { text: "🔔 Тривоги", callback_data: "cmd_alerts" }
+        ],
+        [
           { text: "⚙️ Статус", callback_data: "cmd_status" },
           { text: "🧹 Очистити чат", callback_data: "cmd_clean" }
         ]
@@ -372,6 +375,85 @@ async function buildLiveStatusText(compact = false): Promise<string> {
   } catch {}
 
   return "⚠️ *Не вдалося отримати актуальну телеметрію* — спробуйте за кілька секунд.";
+}
+
+function haversineKmShort(lat1: number, lon1: number, lat2: number, lon2: number): number {
+  const toRad = (d: number) => (d * Math.PI) / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLon = toRad(lon2 - lon1);
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
+  return 6371 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+async function buildNearbySummaryText(chatId: number): Promise<string> {
+  let lat = 0;
+  let lon = 0;
+  let cityName = "";
+  const pool = getPool();
+  if (pool) {
+    try {
+      const pr = await query(`SELECT lat, lon, city_name FROM user_preferences WHERE chat_id = $1 LIMIT 1`, [chatId]);
+      const row = pr?.rows?.[0];
+      if (row && Number.isFinite(Number(row.lat)) && Number.isFinite(Number(row.lon))) {
+        lat = Number(row.lat);
+        lon = Number(row.lon);
+        cityName = String(row.city_name || "").trim();
+      }
+    } catch {}
+  }
+  if (!lat || !lon || cityName === "BLOCKED_OUTSIDE_UA") {
+    return "📍 Сектор не збережено. Натисніть `/start` або `/setlocation <Місто>`.";
+  }
+
+  try {
+    const [tRes, aRes] = await Promise.all([
+      fetch("https://eye-radar.vercel.app/api/targets", { signal: AbortSignal.timeout(4_500) }).catch(() => null),
+      fetch("https://eye-radar.vercel.app/api/alerts", { signal: AbortSignal.timeout(4_500) }).catch(() => null)
+    ]);
+    const t = tRes?.ok ? ((await tRes.json().catch(() => null)) as any) : null;
+    const a = aRes?.ok ? ((await aRes.json().catch(() => null)) as any) : null;
+    const tracks: any[] = Array.isArray(t?.tracks) ? t.tracks : [];
+
+    // Group & deduplicate nearby threats within 150 km by (type, ~15 km cell) — zero repeated spam
+    const groups = new Map<string, { model: string; count: number; minDist: number; sigmaKm: number; heading: number | null; srcCount: number }>();
+    for (const tr of tracks) {
+      if (typeof tr?.lat !== "number" || typeof tr?.lon !== "number") continue;
+      const dist = haversineKmShort(lat, lon, tr.lat, tr.lon);
+      if (dist > 150) continue;
+      const cellKey = `${tr.type || "unknown"}:${Math.round(tr.lat * 5)}:${Math.round(tr.lon * 5)}`;
+      const model = String(tr.model || (tr.type === "munition" ? "Ракета" : tr.type === "bomb" ? "КАБ" : "БпЛА"));
+      const sigmaKm = Math.max(1, Math.round(Number(tr.uncertaintyRadius || 5000) / 1000));
+      const h = typeof tr.measuredHeading === "number" && tr.measuredHeading >= 0 ? Math.round(tr.measuredHeading) : null;
+      const srcN = Array.isArray(tr.sources) ? tr.sources.length : 1;
+      const prev = groups.get(cellKey);
+      if (!prev) {
+        groups.set(cellKey, { model, count: 1, minDist: Math.round(dist), sigmaKm, heading: h, srcCount: srcN });
+      } else {
+        prev.count += 1;
+        prev.minDist = Math.min(prev.minDist, Math.round(dist));
+        prev.srcCount = Math.max(prev.srcCount, srcN);
+      }
+    }
+
+    const top = [...groups.values()].sort((x, y) => x.minDist - y.minDist).slice(0, 4);
+    const alertsCount = a?.status === "fresh" && Array.isArray(a?.alerts) ? a.alerts.length : null;
+    const header = `📍 *Поруч · ${escapeMd(cityName || "ваш сектор")}* (до 150 км)`;
+    if (top.length === 0) {
+      const aLine = alertsCount === null ? "Тривоги: невідомо" : `Офіційні тривоги в Україні: *${alertsCount} обл.*`;
+      return `${header}\nУ радіусі 150 км активних записів не зафіксовано.\n_${aLine}_`;
+    }
+    const lines = top.map((g) => {
+      const mult = g.count > 1 ? ` ×${g.count}` : "";
+      const hdg = g.heading !== null ? `, курс ${g.heading}°` : "";
+      return `• *${escapeMd(g.model)}${mult}* — ~${g.minDist} км (±${g.sigmaKm} км${hdg}, дж.: ${g.srcCount})`;
+    });
+    const footer = a?.status === "fresh" ? `_Тривоги: ${alertsCount} обл. · усереднено з ${t?.activeSourcesCount ?? 0}/${t?.totalConfiguredSources ?? 0} дж._` : `_Офіційні тривоги тимчасово недоступні (не відбій)._`;
+    return `${header}\n${lines.join("\n")}\n\n${footer}`;
+  } catch {
+    return "⚠️ Не вдалося отримати актуальні дані поруч — спробуйте за кілька секунд.";
+  }
 }
 
 async function buildLiveBriefingText(chatId: number): Promise<string> {
@@ -779,6 +861,25 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
             }
           }
 
+          // Command: /nearby (short deduplicated multi-source threats within 150 km of saved sector)
+          else if (matchesBotCommand(text, "nearby")) {
+            const verified = await isChatVerifiedInUkraine(chatId);
+            if (!verified) {
+              await sendUkraineVerificationPrompt(chatId);
+            } else {
+              const nearbyText = await buildNearbySummaryText(chatId);
+              await sendBotMessage(chatId, nearbyText, {
+                parse_mode: "Markdown",
+                reply_markup: {
+                  inline_keyboard: [[{ text: "🗺️ Відкрити радар", web_app: { url: `${webAppUrl}?v=4.4.0` } }]]
+                },
+                ttlMs: EPHEMERAL_TTL_MS,
+                category: "ephemeral",
+                dedupKey: "cmd:nearby"
+              });
+            }
+          }
+
           // Command: /treasury (admin-only read-only Stars balance & 21-day Fragment withdrawal monitor)
           else if (matchesBotCommand(text, "treasury")) {
             const adminId = Number.parseInt((process.env.ADMIN_ID || "").trim(), 10);
@@ -840,6 +941,22 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
             `🧹 Очищено *${purged}* повідомлень бота. Це сповіщення зникне через 5 сек.`,
             { parse_mode: "Markdown", ttlMs: 5_000, category: "ephemeral" }
           );
+        } else if (chatId && data === "cmd_nearby") {
+          const verified = await isChatVerifiedInUkraine(chatId);
+          if (!verified) {
+            await sendUkraineVerificationPrompt(chatId);
+          } else {
+            const nearbyText = await buildNearbySummaryText(chatId);
+            await sendBotMessage(chatId, nearbyText, {
+              parse_mode: "Markdown",
+              reply_markup: {
+                inline_keyboard: [[{ text: "🗺️ Відкрити радар", web_app: { url: `${webAppUrl}?v=4.4.0` } }]]
+              },
+              ttlMs: EPHEMERAL_TTL_MS,
+              category: "ephemeral",
+              dedupKey: "cmd:nearby"
+            });
+          }
         } else if (chatId && data === "cmd_alerts") {
           const verified = await isChatVerifiedInUkraine(chatId);
           if (!verified) {
