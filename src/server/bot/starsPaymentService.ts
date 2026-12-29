@@ -8,6 +8,10 @@ const log = createLogger("stars-payments");
 export const STARS_PRESET_AMOUNTS = [25, 50, 100, 250, 500] as const;
 export const MIN_STARS = 1;
 export const MAX_STARS = 2500;
+export const STARS_FRAGMENT_MIN_PAYOUT = 1000;
+export const STARS_HOLD_DAYS = 21;
+export const STARS_HOLD_PERIOD_MS = STARS_HOLD_DAYS * 24 * 60 * 60 * 1000;
+export const STARS_ESTIMATED_USD_RATE = 0.013;
 
 export interface PreCheckoutQueryInput {
   id: string;
@@ -413,12 +417,57 @@ export async function sendStarsInvoiceToChat(
   }
 }
 
-export async function getTelegramBotStarTransactions(limit = 20): Promise<{
+export interface BotStarTransactionsResult {
   ok: boolean;
   transactionsCount?: number;
   netStars?: number;
+  totalIncomingStars?: number;
+  totalOutgoingStars?: number;
+  maturedIncomingStars?: number;
+  pendingHoldIncomingStars?: number;
+  nextUnlockAt?: number | null;
+  error?: string;
+}
+
+export async function getTelegramBotStarBalance(): Promise<{
+  ok: boolean;
+  amount?: number;
+  nanostarAmount?: number;
   error?: string;
 }> {
+  const token = getBotToken();
+  if (!token) {
+    return { ok: false, error: "BOT_TOKEN not configured" };
+  }
+  try {
+    const res = await fetch(`https://api.telegram.org/bot${token}/getMyStarBalance`, {
+      signal: AbortSignal.timeout(6000)
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      result?: { amount?: number; nanostar_amount?: number };
+      description?: string;
+    };
+    if (!res.ok || !data.ok || typeof data.result?.amount !== "number" || !Number.isFinite(data.result.amount)) {
+      return { ok: false, error: data.description || `HTTP ${res.status}` };
+    }
+    return {
+      ok: true,
+      amount: Math.trunc(data.result.amount),
+      nanostarAmount:
+        typeof data.result.nanostar_amount === "number" && Number.isFinite(data.result.nanostar_amount)
+          ? Math.trunc(data.result.nanostar_amount)
+          : 0
+    };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+export async function getTelegramBotStarTransactions(
+  limit = 100,
+  now = Date.now()
+): Promise<BotStarTransactionsResult> {
   const token = getBotToken();
   if (!token) {
     return { ok: false, error: "BOT_TOKEN not configured" };
@@ -433,6 +482,7 @@ export async function getTelegramBotStarTransactions(limit = 20): Promise<{
       result?: {
         transactions?: Array<{
           amount?: number;
+          date?: number;
           source?: { type?: string };
           receiver?: { type?: string };
         }>;
@@ -443,26 +493,175 @@ export async function getTelegramBotStarTransactions(limit = 20): Promise<{
       return { ok: false, error: data.description || `HTTP ${res.status}` };
     }
     const txs = Array.isArray(data.result?.transactions) ? data.result.transactions : [];
+    const holdCutoffMs = now - STARS_HOLD_PERIOD_MS;
     let netStars = 0;
+    let totalIncomingStars = 0;
+    let totalOutgoingStars = 0;
+    let maturedIncomingStars = 0;
+    let pendingHoldIncomingStars = 0;
+    let nextUnlockAt: number | null = null;
+
     for (const tx of txs) {
       if (typeof tx?.amount !== "number" || !Number.isFinite(tx.amount)) continue;
-      // Incoming user payments carry `source` (user/other); outgoing withdrawals/refunds carry `receiver` without `source`.
-      if (tx.source && !tx.receiver) {
-        netStars += tx.amount;
-      } else if (tx.receiver && !tx.source) {
-        netStars -= tx.amount;
+      const amt = Math.trunc(tx.amount);
+      const txTsMs = typeof tx?.date === "number" && Number.isFinite(tx.date) ? tx.date * 1000 : 0;
+      const isOutgoing = Boolean(tx.receiver && !tx.source);
+      if (isOutgoing) {
+        netStars -= amt;
+        totalOutgoingStars += amt;
       } else {
-        netStars += tx.amount;
+        netStars += amt;
+        totalIncomingStars += amt;
+        if (txTsMs > 0 && txTsMs <= holdCutoffMs) {
+          maturedIncomingStars += amt;
+        } else {
+          pendingHoldIncomingStars += amt;
+          if (txTsMs > 0) {
+            const unlockAt = txTsMs + STARS_HOLD_PERIOD_MS;
+            if (nextUnlockAt === null || unlockAt < nextUnlockAt) {
+              nextUnlockAt = unlockAt;
+            }
+          }
+        }
       }
     }
     return {
       ok: true,
       transactionsCount: txs.length,
-      netStars
+      netStars,
+      totalIncomingStars,
+      totalOutgoingStars,
+      maturedIncomingStars,
+      pendingHoldIncomingStars,
+      nextUnlockAt
     };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }
+}
+
+export interface StarsTreasuryReport {
+  ok: boolean;
+  currency: "XTR";
+  botUsername: "AppEye_bot";
+  directToBotOwner: true;
+  manualWithdrawalOnly: true;
+  currentBalanceStars: number | null;
+  maturedEstimateStars: number;
+  pendingHoldStars: number;
+  minPayoutStars: number;
+  holdDays: number;
+  estimatedUsdRate: number;
+  estimatedUsdAvailable: number;
+  estimatedUsdTotal: number | null;
+  readyForFragmentWithdraw: boolean;
+  starsNeededForWithdraw: number;
+  nextUnlockAt: number | null;
+  ledger: { ok: boolean; totalTransactions: number; totalStars: number; error?: string };
+  transactions: BotStarTransactionsResult;
+  checkedAt: number;
+  error?: string;
+}
+
+/**
+ * Computes an honest, read-only Telegram Stars treasury snapshot (21-day Fragment hold & 1,000 ⭐ payout floor).
+ * Note: Telegram provides NO API for automated Stars withdrawal or direct hosting card billing.
+ */
+export async function getStarsTreasuryReport(now = Date.now()): Promise<StarsTreasuryReport> {
+  const [balance, txSummary, ledger] = await Promise.all([
+    getTelegramBotStarBalance(),
+    getTelegramBotStarTransactions(100, now),
+    getDonationsSummary()
+  ]);
+
+  const currentBalanceStars = balance.ok && typeof balance.amount === "number" ? Math.max(0, balance.amount) : null;
+  const maturedNet = Math.max(0, (txSummary.maturedIncomingStars ?? 0) - (txSummary.totalOutgoingStars ?? 0));
+  const maturedEstimateStars = txSummary.ok
+    ? currentBalanceStars !== null
+      ? Math.min(currentBalanceStars, maturedNet)
+      : maturedNet
+    : 0;
+  const pendingHoldStars =
+    currentBalanceStars !== null
+      ? Math.max(0, currentBalanceStars - maturedEstimateStars)
+      : txSummary.pendingHoldIncomingStars ?? 0;
+  const estimatedUsdAvailable = Math.round(maturedEstimateStars * STARS_ESTIMATED_USD_RATE * 100) / 100;
+  const estimatedUsdTotal =
+    currentBalanceStars !== null
+      ? Math.round(currentBalanceStars * STARS_ESTIMATED_USD_RATE * 100) / 100
+      : null;
+  const ok = Boolean(balance.ok || txSummary.ok);
+  const error = ok ? undefined : balance.error || txSummary.error || "Telegram Stars API unavailable";
+
+  return {
+    ok,
+    currency: "XTR",
+    botUsername: "AppEye_bot",
+    directToBotOwner: true,
+    manualWithdrawalOnly: true,
+    currentBalanceStars,
+    maturedEstimateStars,
+    pendingHoldStars,
+    minPayoutStars: STARS_FRAGMENT_MIN_PAYOUT,
+    holdDays: STARS_HOLD_DAYS,
+    estimatedUsdRate: STARS_ESTIMATED_USD_RATE,
+    estimatedUsdAvailable,
+    estimatedUsdTotal,
+    readyForFragmentWithdraw: maturedEstimateStars >= STARS_FRAGMENT_MIN_PAYOUT,
+    starsNeededForWithdraw: Math.max(0, STARS_FRAGMENT_MIN_PAYOUT - maturedEstimateStars),
+    nextUnlockAt: txSummary.nextUnlockAt ?? null,
+    ledger,
+    transactions: txSummary,
+    checkedAt: now,
+    ...(error ? { error } : {})
+  };
+}
+
+export function formatStarsTreasuryMessageUk(report: StarsTreasuryReport): string {
+  if (!report.ok) {
+    return `⚠️ *Казна Telegram Stars тимчасово недоступна*\n_${report.error || "Перевірте BOT_TOKEN"}_`;
+  }
+  const totalStr = report.currentBalanceStars !== null ? `${report.currentBalanceStars} ⭐` : "невідомо";
+  const usdTotalStr = report.estimatedUsdTotal !== null ? ` (~$${report.estimatedUsdTotal.toFixed(2)})` : "";
+  const statusLine = report.readyForFragmentWithdraw
+    ? `✅ Доступно до ручного виводу на *Fragment*`
+    : `⏳ До порогу виводу (${report.minPayoutStars} ⭐) бракує: *${report.starsNeededForWithdraw} ⭐*`;
+  const unlockLine =
+    report.pendingHoldStars > 0 && report.nextUnlockAt
+      ? `\n• Найближче розмороження (${report.holdDays} дн.): *${new Date(report.nextUnlockAt).toLocaleDateString("uk-UA")}*`
+      : "";
+  return (
+    `⭐ *Казна @${report.botUsername} (лише читання)*\n\n` +
+    `• Баланс: *${totalStr}*${usdTotalStr}\n` +
+    `• Готові (> ${report.holdDays} дн.): *${report.maturedEstimateStars} ⭐* (~$${report.estimatedUsdAvailable.toFixed(2)})\n` +
+    `• На холді (< ${report.holdDays} дн.): *${report.pendingHoldStars} ⭐*${unlockLine}\n` +
+    `• Транзакцій у реєстрі: *${report.ledger.totalTransactions}* (${report.ledger.totalStars} ⭐)\n\n` +
+    `${statusLine}\n` +
+    `_Автовивід зірок та автооплата хостингів недоступні в Telegram — вивід лише вручну через fragment.com (2FA) у TON._`
+  );
+}
+
+export async function maybeNotifyAdminStarsReady(now = Date.now()): Promise<{
+  checked: boolean;
+  ready: boolean;
+  notified: boolean;
+}> {
+  const adminIdRaw = (process.env.ADMIN_ALERT_CHAT_ID || process.env.ADMIN_ID || "").trim();
+  const adminChatId = Number.parseInt(adminIdRaw, 10);
+  if (!getBotToken() || !Number.isFinite(adminChatId) || adminChatId <= 0) {
+    return { checked: false, ready: false, notified: false };
+  }
+  const report = await getStarsTreasuryReport(now);
+  if (!report.ok || !report.readyForFragmentWithdraw) {
+    return { checked: report.ok, ready: false, notified: false };
+  }
+  const sent = await sendBotMessage(adminChatId, formatStarsTreasuryMessageUk(report), {
+    parse_mode: "Markdown",
+    category: "standard",
+    dedupKey: "stars_treasury_ready",
+    ttlMs: SIX_HOURS_MS
+  });
+  return { checked: true, ready: true, notified: sent.ok };
 }
 
 export function resetStarsMemoryCacheForTests(): void {

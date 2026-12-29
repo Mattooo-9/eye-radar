@@ -67,6 +67,18 @@
       "destination": "https://eye-radar.onrender.com/api/report"
     },
     {
+      "source": "/api/payments/stars/info",
+      "destination": "/api/failover?route=stars-info"
+    },
+    {
+      "source": "/api/payments/stars/invoice",
+      "destination": "/api/failover?route=stars-invoice"
+    },
+    {
+      "source": "/api/admin/stars/summary",
+      "destination": "/api/failover?route=stars-treasury"
+    },
+    {
       "source": "/api/payments/:match*",
       "destination": "https://eye-radar.onrender.com/api/payments/:match*"
     },

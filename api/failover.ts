@@ -1,4 +1,5 @@
 // api/failover.ts — Consolidated Render-first failover router (keeps Vercel Hobby function count at 8/12).
+import crypto from "node:crypto";
 import {
   computeFailoverImpacts,
   computeFailoverOsintFeed,
@@ -9,6 +10,25 @@ import {
 import { FirmsThermalSource } from "../src/server/sources/firmsThermal.js";
 import { DeepStateFrontlineSource } from "../src/server/sources/deepstateFrontline.js";
 import { UncertaintyEventManager } from "../src/server/core/uncertaintyEventManager.js";
+import {
+  createStarsInvoiceLink,
+  getDonationsSummary,
+  getStarsTreasuryReport
+} from "../src/server/bot/starsPaymentService.js";
+import { verifyTelegramWebAppInitData } from "../src/server/bot/botAccessGuard.js";
+import { StarsInvoiceRequestSchema } from "../src/server/validation/schemas.js";
+
+function isAuthorizedAdminFailover(req: any): boolean {
+  const secret = (process.env.CRON_SECRET || process.env.ADMIN_API_KEY || "").trim();
+  if (!secret) return process.env.NODE_ENV !== "production";
+  const auth = String(req?.headers?.authorization || "").replace(/^Bearer\s+/i, "").trim();
+  const apiKey = String(req?.headers?.["x-api-key"] || "").trim();
+  const provided = auth || apiKey;
+  if (!provided) return false;
+  const hA = crypto.createHash("sha256").update(provided).digest();
+  const hB = crypto.createHash("sha256").update(secret).digest();
+  return crypto.timingSafeEqual(hA, hB);
+}
 
 const firmsFailoverSource = new FirmsThermalSource(process.env.NASA_FIRMS_MAP_KEY);
 const frontlineFailoverSource = new DeepStateFrontlineSource();
@@ -178,6 +198,79 @@ export default async function handler(req: any, res: any) {
     const diag = await computeFailoverTrackDiagnostic(id, Date.now());
     if (!diag) return sendJson(res, 404, { ok: false, error: "Track not found" }, "no-store");
     return sendJson(res, 200, diag, "public, s-maxage=2, stale-while-revalidate=6");
+  }
+
+  if (route === "stars-info") {
+    const render = await tryRenderJson("/api/payments/stars/info", 1_800);
+    if (render.ok && render.data?.ok) {
+      return sendJson(res, 200, render.data, "public, s-maxage=15, stale-while-revalidate=30");
+    }
+    const botToken = (process.env.BOT_TOKEN || process.env.TELEGRAM_BOT_TOKEN || "").trim();
+    const summary = await getDonationsSummary();
+    return sendJson(
+      res,
+      200,
+      {
+        ok: true,
+        enabled: Boolean(botToken && botToken !== "YOUR_TELEGRAM_BOT_TOKEN"),
+        currency: "XTR",
+        presets: [],
+        botUsername: "AppEye_bot",
+        directToBotOwner: true,
+        totalTransactions: summary.totalTransactions,
+        totalStars: summary.totalStars,
+        failoverActive: true
+      },
+      "public, s-maxage=15, stale-while-revalidate=30"
+    );
+  }
+
+  if (route === "stars-invoice") {
+    if (String(req?.method || "GET").toUpperCase() !== "POST") {
+      return sendJson(res, 405, { ok: false, error: "Method not allowed" }, "no-store");
+    }
+    let bodyObj: unknown = req?.body;
+    if (typeof bodyObj === "string") {
+      if (Buffer.byteLength(bodyObj, "utf8") > 4096) {
+        return sendJson(res, 413, { ok: false, error: "Payload too large" }, "no-store");
+      }
+      try {
+        bodyObj = JSON.parse(bodyObj);
+      } catch {
+        return sendJson(res, 400, { ok: false, error: "Malformed JSON body" }, "no-store");
+      }
+    }
+    const parsed = StarsInvoiceRequestSchema.safeParse(bodyObj ?? {});
+    if (!parsed.success) {
+      return sendJson(res, 400, { ok: false, error: "Вкажіть коректну кількість Telegram Stars (від 1 до 2500)." }, "no-store");
+    }
+    const botToken = (process.env.BOT_TOKEN || process.env.TELEGRAM_BOT_TOKEN || "").trim();
+    if (parsed.data.userId !== undefined) {
+      const initData = typeof req?.headers?.["x-telegram-init-data"] === "string" ? req.headers["x-telegram-init-data"] : "";
+      if (!botToken || !initData) {
+        return sendJson(res, 403, { ok: false, error: "Потрібна авторизація Telegram Mini App." }, "no-store");
+      }
+      const verified = verifyTelegramWebAppInitData(initData, botToken);
+      if (!verified.ok || (verified.userId && verified.userId !== parsed.data.userId)) {
+        return sendJson(res, 403, { ok: false, error: "Недійсний підпис сесії Telegram." }, "no-store");
+      }
+    }
+    const result = await createStarsInvoiceLink({
+      amountStars: parsed.data.amountStars,
+      chatId: parsed.data.userId
+    });
+    if (!result.ok) {
+      return sendJson(res, 503, result, "no-store");
+    }
+    return sendJson(res, 200, result, "no-store");
+  }
+
+  if (route === "stars-treasury") {
+    if (!isAuthorizedAdminFailover(req)) {
+      return sendJson(res, 401, { ok: false, error: "Unauthorized" }, "no-store");
+    }
+    const report = await getStarsTreasuryReport();
+    return sendJson(res, report.ok ? 200 : 503, report, "no-store");
   }
 
   return sendJson(res, 404, { ok: false, error: "Unknown failover route" }, "no-store");

@@ -9,6 +9,8 @@ import {
   TEST_TTL_MS
 } from "../../src/server/bot/messageDeletionService.js";
 import {
+  formatStarsTreasuryMessageUk,
+  getStarsTreasuryReport,
   handlePreCheckoutQuery,
   handleSuccessfulPayment,
   sendStarsInvoiceToChat
@@ -774,6 +776,26 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
                   }
                 );
               }
+            }
+          }
+
+          // Command: /treasury (admin-only read-only Stars balance & 21-day Fragment withdrawal monitor)
+          else if (matchesBotCommand(text, "treasury")) {
+            const adminId = Number.parseInt((process.env.ADMIN_ID || "").trim(), 10);
+            const fromId = typeof msg.from?.id === "number" ? msg.from.id : 0;
+            if (!Number.isFinite(adminId) || adminId <= 0 || fromId !== adminId || chatId !== adminId) {
+              await sendBotMessage(chatId, "⛔ Команда доступна лише власнику бота.", {
+                ttlMs: 30_000,
+                category: "ephemeral"
+              });
+            } else {
+              const report = await getStarsTreasuryReport();
+              await sendBotMessage(chatId, formatStarsTreasuryMessageUk(report), {
+                parse_mode: "Markdown",
+                ttlMs: EPHEMERAL_TTL_MS,
+                category: "ephemeral",
+                dedupKey: "cmd:treasury"
+              });
             }
           }
 

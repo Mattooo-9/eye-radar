@@ -1,11 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   buildSignedStarsPayload,
+  formatStarsTreasuryMessageUk,
+  getStarsTreasuryReport,
   getTelegramBotStarTransactions,
   handlePreCheckoutQuery,
   handleSuccessfulPayment,
   resetStarsMemoryCacheForTests,
   sendStarsInvoiceToChat,
+  STARS_HOLD_PERIOD_MS,
   STARS_PRESET_AMOUNTS,
   verifySignedStarsPayload
 } from "../server/bot/starsPaymentService.js";
@@ -182,6 +185,61 @@ describe("Telegram Stars Payment Service (XTR)", () => {
       expect(txSummary.ok).toBe(true);
       expect(txSummary.transactionsCount).toBe(3);
       expect(txSummary.netStars).toBe(125);
+    } finally {
+      globalThis.fetch = origFetch;
+      if (origToken === undefined) delete process.env.BOT_TOKEN;
+      else process.env.BOT_TOKEN = origToken;
+    }
+  });
+
+  it("computes honest 21-day Fragment maturity and 1000-star threshold in getStarsTreasuryReport", async () => {
+    const origFetch = globalThis.fetch;
+    const origToken = process.env.BOT_TOKEN;
+    process.env.BOT_TOKEN = "123456:TEST_BOT_TOKEN";
+    const now = 1_798_500_000_000;
+    const maturedSec = Math.floor((now - STARS_HOLD_PERIOD_MS - 3600_000) / 1000);
+    const heldSec = Math.floor((now - 5 * 24 * 60 * 60 * 1000) / 1000);
+
+    globalThis.fetch = vi.fn(async (url: any) => {
+      const u = String(url);
+      if (u.includes("/getMyStarBalance")) {
+        return new Response(JSON.stringify({ ok: true, result: { amount: 1350, nanostar_amount: 0 } }), { status: 200 });
+      }
+      if (u.includes("/getStarTransactions")) {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            result: {
+              transactions: [
+                { amount: 1100, date: maturedSec, source: { type: "user" } },
+                { amount: 300, date: heldSec, source: { type: "user" } },
+                { amount: 50, date: maturedSec, receiver: { type: "fragment" } }
+              ]
+            }
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response(JSON.stringify({ ok: false }), { status: 404 });
+    }) as any;
+
+    try {
+      const report = await getStarsTreasuryReport(now);
+      expect(report.ok).toBe(true);
+      expect(report.manualWithdrawalOnly).toBe(true);
+      expect(report.currentBalanceStars).toBe(1350);
+      expect(report.maturedEstimateStars).toBe(1050);
+      expect(report.pendingHoldStars).toBe(300);
+      expect(report.readyForFragmentWithdraw).toBe(true);
+      expect(report.starsNeededForWithdraw).toBe(0);
+      expect(report.nextUnlockAt).toBe(heldSec * 1000 + STARS_HOLD_PERIOD_MS);
+      expect(report.estimatedUsdAvailable).toBe(13.65);
+
+      const text = formatStarsTreasuryMessageUk(report);
+      expect(text).toContain("1350");
+      expect(text).toContain("1050");
+      expect(text).toContain("Fragment");
+      expect(text).toContain("лише вручну");
     } finally {
       globalThis.fetch = origFetch;
       if (origToken === undefined) delete process.env.BOT_TOKEN;

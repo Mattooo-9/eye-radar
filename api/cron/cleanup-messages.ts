@@ -25,15 +25,17 @@ export default async function handler(req: any, res: any) {
     return;
   }
   try {
-    const [{ messageDeletionService }, { lifecycleCleanupService }] = await Promise.all([
+    const [{ messageDeletionService }, { lifecycleCleanupService }, { maybeNotifyAdminStarsReady }] = await Promise.all([
       import("../../src/server/bot/messageDeletionService.js"),
-      import("../../src/server/core/lifecyclePolicy.js")
+      import("../../src/server/core/lifecyclePolicy.js"),
+      import("../../src/server/bot/starsPaymentService.js")
     ]);
 
     const adminKey = (process.env.CRON_SECRET || process.env.ADMIN_API_KEY || "").trim();
-    const [localResult, lifecycle, renderResult] = await Promise.all([
+    const [localResult, lifecycle, starsTreasuryAlert, renderResult] = await Promise.all([
       messageDeletionService.processPendingDeletions(),
       lifecycleCleanupService.runCleanupSweep(),
+      maybeNotifyAdminStarsReady().catch(() => ({ checked: false, ready: false, notified: false })),
       fetch("https://eye-radar.onrender.com/api/cron/cleanup-messages", {
         headers: adminKey ? { Authorization: `Bearer ${adminKey}` } : undefined,
         signal: AbortSignal.timeout(10_000)
@@ -47,6 +49,7 @@ export default async function handler(req: any, res: any) {
       deleted: (localResult.deleted ?? 0) + (renderResult?.deleted ?? 0),
       errors: (localResult.errors ?? 0) + (renderResult?.errors ?? 0),
       lifecycle,
+      starsTreasuryAlert,
       renderCleanup: renderResult ? { ok: renderResult.ok, deleted: renderResult.deleted, queueSize: renderResult.queueSize } : null,
       backendHealthy: Boolean(renderResult?.ok),
       timestamp: Date.now()
