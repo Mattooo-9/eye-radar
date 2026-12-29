@@ -266,7 +266,7 @@ export const useWsRadar = (
       const blockedUntil = retryNotBefore.get(path) ?? 0;
       if (Date.now() < blockedUntil) return null;
       try {
-        const res = await fetchWithTimeout(path, 6_000);
+        const res = await fetchWithTimeout(path, 6_000, { cache: "no-store" });
         if (res.ok) return res;
         if (res.status === 503 || res.status === 429) {
           const waitMs = parseRetryAfterMs(res.headers.get("retry-after"));
@@ -276,7 +276,7 @@ export const useWsRadar = (
       // Only hit direct Render origin if the Vercel failover route itself failed (network/5xx)
       if (!failoverActiveRef.current) {
         try {
-          const res2 = await fetchWithTimeout(`${CLOUD_API_BASE}${path}`, 4_500);
+          const res2 = await fetchWithTimeout(`${CLOUD_API_BASE}${path}`, 4_500, { cache: "no-store" });
           if (res2.ok) return res2;
           if (res2.status === 503 || res2.status === 429) {
             const waitMs = parseRetryAfterMs(res2.headers.get("retry-after"));
@@ -705,10 +705,15 @@ export const useWsRadar = (
     if (typeof document !== "undefined") {
       document.addEventListener("visibilitychange", handleVisibilityChange);
     }
+    const tgWebApp = (typeof window !== "undefined" ? (window as any).Telegram?.WebApp : undefined) as
+      | { onEvent?: (e: string, cb: () => void) => void; offEvent?: (e: string, cb: () => void) => void }
+      | undefined;
     if (typeof window !== "undefined") {
       window.addEventListener("online", handleOnline);
       window.addEventListener("focus", handleResumeSync);
+      window.addEventListener("pageshow", handleResumeSync);
     }
+    tgWebApp?.onEvent?.("activated", handleResumeSync);
 
     const startupRetryTimers: number[] = [];
     void connect();
@@ -763,7 +768,9 @@ export const useWsRadar = (
       if (typeof window !== "undefined") {
         window.removeEventListener("online", handleOnline);
         window.removeEventListener("focus", handleResumeSync);
+        window.removeEventListener("pageshow", handleResumeSync);
       }
+      tgWebApp?.offEvent?.("activated", handleResumeSync);
       if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
       if (pollTimerRef.current) clearInterval(pollTimerRef.current);
       if (retryTimerId !== null) {

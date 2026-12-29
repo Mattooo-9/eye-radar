@@ -376,9 +376,9 @@ export const App = () => {
       inFlight = true;
       const myReq = ++reqId;
       try {
-        let res = await fetchWithTimeout("/api/alerts", 6_000).catch(() => null);
+        let res = await fetchWithTimeout("/api/alerts", 6_000, { cache: "no-store" }).catch(() => null);
         if (!res || !res.ok) {
-          res = await fetchWithTimeout(CLOUD_ALERTS_FALLBACK_URL, 5_000);
+          res = await fetchWithTimeout(CLOUD_ALERTS_FALLBACK_URL, 5_000, { cache: "no-store" });
         }
         if (!res || !res.ok) {
           throw new Error(`HTTP ${res?.status ?? 0}`);
@@ -497,9 +497,14 @@ export const App = () => {
     if (typeof document !== "undefined") {
       document.addEventListener("visibilitychange", handleAlertsWake);
     }
+    const tgWebApp = (typeof window !== "undefined" ? (window as any).Telegram?.WebApp : undefined) as
+      | { onEvent?: (e: string, cb: () => void) => void; offEvent?: (e: string, cb: () => void) => void }
+      | undefined;
     if (typeof window !== "undefined") {
       window.addEventListener("online", handleAlertsWake);
+      window.addEventListener("pageshow", handleAlertsWake);
     }
+    tgWebApp?.onEvent?.("activated", handleAlertsWake);
 
     return () => {
       unmounted = true;
@@ -509,7 +514,9 @@ export const App = () => {
       }
       if (typeof window !== "undefined") {
         window.removeEventListener("online", handleAlertsWake);
+        window.removeEventListener("pageshow", handleAlertsWake);
       }
+      tgWebApp?.offEvent?.("activated", handleAlertsWake);
     };
   }, []);
 
