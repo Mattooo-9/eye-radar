@@ -1,0 +1,41 @@
+name: Setup Telegram Bot Profile & Menu
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "What to apply to @AppEye_bot"
+        required: false
+        default: "both"
+        type: choice
+        options:
+          - both
+          - avatar-only
+          - menu-only
+
+permissions:
+  contents: read
+
+jobs:
+  apply-profile:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Upload animated avatar & configure Mini App menu button
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+          MINI_APP_URL: https://eye-radar.vercel.app/app
+          MODE: ${{ github.event.inputs.mode || 'both' }}
+        run: |
+          if [ -z "$TELEGRAM_BOT_TOKEN" ]; then
+            echo "::error::BOT_TOKEN secret is not configured."
+            exit 1
+          fi
+          case "$MODE" in
+            avatar-only) node scripts/set-bot-avatar.mjs --avatar-only ;;
+            menu-only)   node scripts/set-bot-avatar.mjs --menu-only ;;
+            *)           node scripts/set-bot-avatar.mjs ;;
+          esac

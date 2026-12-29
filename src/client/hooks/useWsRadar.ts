@@ -740,7 +740,7 @@ export const useWsRadar = (
           }, 2_500);
         }
       });
-    }, 2_000);
+    }, 1_500);
 
     // Periodic telemetry reporting to server (skip while backgrounded or in HTTP failover mode to save free invocations & battery)
     const telemetryInterval = setInterval(() => {

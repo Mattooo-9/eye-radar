@@ -563,4 +563,58 @@ describe("Probabilistic Multi-Source Consensus Fusion", () => {
     expect(getTargetDisplayMeta("uav", "osint-4", "Молнія (ударний БпЛА)").categoryLabel).toBe("Ударний БпЛА / баражуючий боєприпас");
     expect(getTargetDisplayMeta("uav", "osint-5", "Орлан-10").categoryLabel).toBe("Розвідувальний БпЛА");
   });
+
+  it("applies Huber IRLS spatial outlier rejection and honest spread-based uncertainty floor", () => {
+    const out = fuseConsensusThreats(
+      [
+        {
+          id: "h1",
+          source: "alerts.in.ua",
+          lineage: "origin:air_force_ps_zsu",
+          lat: 49.500,
+          lon: 31.000,
+          trackType: "uav",
+          modelUk: "Герань-5 (реактивний БпЛА)",
+          typeExplicit: true,
+          uncertaintyMeters: 4_500,
+          reliability: 0.84,
+          publishedAt: now - 30_000
+        },
+        {
+          id: "h2",
+          source: "mapa.ua",
+          lineage: "relay:mapa.ua",
+          lat: 49.506,
+          lon: 31.004,
+          trackType: "uav",
+          modelUk: "Реактивний БпЛА",
+          typeExplicit: true,
+          uncertaintyMeters: 4_500,
+          reliability: 0.78,
+          publishedAt: now - 35_000
+        },
+        {
+          id: "h3-outlier",
+          source: "ua-alert.online",
+          lineage: "relay:ua-alert.online",
+          lat: 49.640, // ~15.6 km north outlier (inside 18 km cluster gate, outside 8 km Huber threshold)
+          lon: 31.000,
+          trackType: "uav",
+          modelUk: "Реактивний БпЛА",
+          typeExplicit: true,
+          uncertaintyMeters: 4_500,
+          reliability: 0.78,
+          publishedAt: now - 35_000
+        }
+      ],
+      now
+    );
+    expect(out).toHaveLength(1);
+    expect(out[0].spatialOutliersDownweighted).toBe(1);
+    // Naive average would be ~49.549; Huber IRLS keeps fused point anchored closer to the agreeing pair
+    expect(out[0].lat).toBeLessThan(49.535);
+    expect(out[0].spatialSpreadMeters).toBeGreaterThan(5_000);
+    // Honest uncertainty floor inflates sigma instead of claiming false ~2.8 km certainty
+    expect(out[0].uncertaintyMeters).toBeGreaterThanOrEqual(Math.round(out[0].spatialSpreadMeters * 0.7));
+  });
 });

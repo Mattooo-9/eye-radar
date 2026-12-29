@@ -234,7 +234,7 @@ async function fetchRssCorroborationCached(
   now = Date.now(),
   nonBlockingIfWarm = false
 ): Promise<{ items: FailoverRssItem[]; okSources: string[] }> {
-  if (rssCache.ts > 0 && now - rssCache.ts < 18_000) {
+  if (rssCache.ts > 0 && now - rssCache.ts < 12_000) {
     return { items: rssCache.items, okSources: rssCache.okSources };
   }
   const hasWarmCache = rssCache.okSources.length > 0;
@@ -312,7 +312,7 @@ async function fetchRssCorroborationCached(
 }
 
 export async function computeFailoverAlerts(now = Date.now(), renderSuspended = false): Promise<any> {
-  if (alertsCache.payload && now - alertsCache.ts < 2_000) {
+  if (alertsCache.payload && now - alertsCache.ts < 1_500) {
     return alertsCache.payload;
   }
   if (alertsInFlight) {
@@ -622,7 +622,7 @@ async function fetchAdsbMilUkraine(now: number): Promise<{ tracks: any[]; okSour
   if (now < adsbCache.backoffUntil) {
     return { tracks: adsbCache.tracks, okSources: adsbCache.okSources };
   }
-  if (adsbCache.ts > 0 && now - adsbCache.ts < 12_000) {
+  if (adsbCache.ts > 0 && now - adsbCache.ts < 6_000) {
     return { tracks: adsbCache.tracks, okSources: adsbCache.okSources };
   }
   if (adsbInFlight) return adsbInFlight;
@@ -761,7 +761,7 @@ async function fetchAdsbMilUkraine(now: number): Promise<{ tracks: any[]; okSour
 }
 
 export async function computeFailoverTargets(now = Date.now(), renderSuspended = false): Promise<any> {
-  if (targetsCache.payload && now - targetsCache.ts < 1_500) {
+  if (targetsCache.payload && now - targetsCache.ts < 1_000) {
     return targetsCache.payload;
   }
   if (targetsInFlight) {
@@ -770,7 +770,7 @@ export async function computeFailoverTargets(now = Date.now(), renderSuspended =
 
   targetsInFlight = (async () => {
   const [sitrepOutcome, relaysOutcome, adsbOutcome, alertsOutcome, rssOutcome, windOutcome] = await Promise.allSettled([
-    fetchSitrepCached(2_000),
+    fetchSitrepCached(1_500),
     fetchAllPublicThreatRelays(now),
     fetchAdsbMilUkraine(now),
     computeFailoverAlerts(now, renderSuspended),
@@ -892,6 +892,8 @@ export async function computeFailoverTargets(now = Date.now(), renderSuspended =
         "multi_source_probabilistic_consensus",
         `independent_sources:${ft.independentLineages.length}`,
         `heading_agreement:${ft.headingAgreement}`,
+        ...(ft.spatialSpreadMeters > 0 ? [`spatial_spread_m:${ft.spatialSpreadMeters}`] : []),
+        ...(ft.spatialOutliersDownweighted > 0 ? [`spatial_outliers_downweighted:${ft.spatialOutliersDownweighted}`] : []),
         ...(ft.conflictDetected ? ["heading_dominant_mode_conflict"] : []),
         ...(rssCorr > 0 ? ["multi_source_rss_corroborated"] : []),
         ...ft.sources.map((s) => `relay:${s}`)
@@ -947,7 +949,7 @@ export async function computeFailoverTargets(now = Date.now(), renderSuspended =
     activeSources,
     totalConfiguredSources: 1 + 3 + 4 + FAILOVER_RSS_FEEDS.length + 1,
     alertSourcesConfigured: 6,
-    consensusEngine: "inverse-variance+circular-mean+noisy-or",
+    consensusEngine: "huber-irls+inverse-variance+circular-mean+noisy-or",
     syncState: {
       mode: "failover_http",
       serverTime: now,

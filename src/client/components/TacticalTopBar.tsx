@@ -57,7 +57,9 @@ export const TacticalTopBar: React.FC<TacticalTopBarProps> = ({
         aria-label="Відкрити тактичне меню EYE RADAR"
         title="Натисніть для відкриття тактичного меню"
       >
-        <img src="/avatar.jpg" alt="Eye Radar" className="top-bar-avatar" />
+        <span className="top-bar-avatar-wrap" aria-hidden="true">
+          <img src="/avatar.jpg" alt="" className="top-bar-avatar" />
+        </span>
         <div className="top-bar-brand">
           <span className="brand-text">EYE RADAR</span>
           <span className={`live-status-pill ${isLiveWs || isFailoverLive ? "ws-open" : "ws-sync"}`}>

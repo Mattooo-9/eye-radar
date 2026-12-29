@@ -935,75 +935,72 @@ function drawStaticAirframe(
   }
 
   if (variant === "uav_geran5") {
-    // Geran-5: real-world normal cruise-missile layout (~6.0 m long, ~5.5 m straight wing span,
-    // span/length ratio ~0.92), cylindrical matte carbon-fiber fuselage, blunt ogive nose,
-    // straight high-mounted rectangular-trapezoidal wings, horizontal tail with twin endplate fins,
-    // and top-mounted dorsal cylindrical turbojet nacelle (Telefly TF-TJ2000A).
-    const carbonFuselage = ctx.createLinearGradient(-s * 0.17, 0, s * 0.17, 0);
+    // Geran-5 (GUR/HUR real-world proportions: ~6.5 m fuselage length, ~3.2 m compact wing span,
+    // span/length ratio ~0.49–0.54): sleek cylindrical carbon-fiber cruise-missile fuselage,
+    // blunt ogive nose, short stubby high-mounted straight wings, compact tail stabilizer,
+    // and top-mounted dorsal cylindrical turbojet nacelle.
+    const carbonFuselage = ctx.createLinearGradient(-s * 0.145, 0, s * 0.145, 0);
     carbonFuselage.addColorStop(0, "#1c2026");
     carbonFuselage.addColorStop(0.28, "#3e4652");
     carbonFuselage.addColorStop(0.50, "#505a68");
     carbonFuselage.addColorStop(0.75, "#2b313a");
     carbonFuselage.addColorStop(1, "#14181e");
 
-    const carbonWing = ctx.createLinearGradient(0, -s * 0.16, 0, s * 0.20);
+    const carbonWing = ctx.createLinearGradient(0, -s * 0.10, 0, s * 0.14);
     carbonWing.addColorStop(0, "#464f5d");
     carbonWing.addColorStop(0.45, "#2f3640");
     carbonWing.addColorStop(1, "#1a1f26");
 
-    const outlineStroke = isSelected ? "#ffffff" : "rgba(203, 213, 225, 0.42)";
-    const outlineWidth = isSelected ? 1.45 : 0.68;
+    const outlineStroke = isSelected ? "#ffffff" : "rgba(203, 213, 225, 0.36)";
+    const outlineWidth = isSelected ? 1.35 : 0.55;
 
-    // 1. Straight horizontal tail stabilizer + twin vertical endplate fins (drawn beneath dorsal nacelle)
+    // 1. Compact horizontal tail stabilizer + small endplate fins (span ~0.29 of length)
     ctx.fillStyle = isLowTier ? "#2f3640" : carbonWing;
     ctx.strokeStyle = outlineStroke;
     ctx.lineWidth = outlineWidth;
     ctx.beginPath();
-    ctx.moveTo(-s * 0.44, s * 0.62);
-    ctx.lineTo(s * 0.44, s * 0.62);
-    ctx.lineTo(s * 0.42, s * 0.77);
-    ctx.lineTo(-s * 0.42, s * 0.77);
+    ctx.moveTo(-s * 0.27, s * 0.64);
+    ctx.lineTo(s * 0.27, s * 0.64);
+    ctx.lineTo(s * 0.25, s * 0.77);
+    ctx.lineTo(-s * 0.25, s * 0.77);
     ctx.closePath();
     ctx.fill();
     ctx.stroke();
 
-    // Twin vertical endplate fins on stabilizer tips (top-down carbon fin plates)
     ctx.fillStyle = "#181c23";
-    ctx.strokeStyle = isSelected ? "#ffffff" : "rgba(203, 213, 225, 0.38)";
-    ctx.lineWidth = 0.55;
-    ctx.fillRect(-s * 0.455, s * 0.59, s * 0.055, s * 0.23);
-    ctx.strokeRect(-s * 0.455, s * 0.59, s * 0.055, s * 0.23);
-    ctx.fillRect(s * 0.40, s * 0.59, s * 0.055, s * 0.23);
-    ctx.strokeRect(s * 0.40, s * 0.59, s * 0.055, s * 0.23);
+    ctx.strokeStyle = isSelected ? "#ffffff" : "rgba(203, 213, 225, 0.32)";
+    ctx.lineWidth = 0.45;
+    ctx.fillRect(-s * 0.28, s * 0.61, s * 0.04, s * 0.20);
+    ctx.fillRect(s * 0.24, s * 0.61, s * 0.04, s * 0.20);
 
-    // 2. Straight high-mounted wings (~5.5 m span vs ~6.0 m fuselage length)
+    // 2. Short, sleek cruise-missile wings (~3.2 m span vs ~6.5 m fuselage length -> half-span 0.50*s)
     ctx.fillStyle = isLowTier ? "#323a46" : carbonWing;
     ctx.strokeStyle = outlineStroke;
     ctx.lineWidth = outlineWidth;
     ctx.beginPath();
-    ctx.moveTo(-s * 0.90, -s * 0.10);
-    ctx.lineTo(s * 0.90, -s * 0.10);
-    ctx.lineTo(s * 0.90, s * 0.11);
-    ctx.lineTo(s * 0.16, s * 0.19);
-    ctx.lineTo(-s * 0.16, s * 0.19);
-    ctx.lineTo(-s * 0.90, s * 0.11);
+    ctx.moveTo(-s * 0.50, -s * 0.04);
+    ctx.lineTo(s * 0.50, -s * 0.04);
+    ctx.lineTo(s * 0.49, s * 0.11);
+    ctx.lineTo(s * 0.14, s * 0.18);
+    ctx.lineTo(-s * 0.14, s * 0.18);
+    ctx.lineTo(-s * 0.49, s * 0.11);
     ctx.closePath();
     ctx.fill();
     ctx.stroke();
 
-    // 3. Cylindrical cruise-missile fuselage with blunt ogive warhead nose
+    // 3. Sleek cylindrical cruise-missile fuselage with blunt ogive warhead nose
     ctx.fillStyle = isLowTier ? "#374151" : carbonFuselage;
     ctx.strokeStyle = outlineStroke;
     ctx.lineWidth = outlineWidth;
     ctx.beginPath();
-    ctx.moveTo(0, -s * 1.02);
-    ctx.bezierCurveTo(s * 0.105, -s * 0.98, s * 0.16, -s * 0.78, s * 0.165, -s * 0.56);
-    ctx.lineTo(s * 0.165, s * 0.58);
-    ctx.quadraticCurveTo(s * 0.155, s * 0.74, s * 0.11, s * 0.81);
-    ctx.lineTo(-s * 0.11, s * 0.81);
-    ctx.quadraticCurveTo(-s * 0.155, s * 0.74, -s * 0.165, s * 0.58);
-    ctx.lineTo(-s * 0.165, -s * 0.56);
-    ctx.bezierCurveTo(-s * 0.16, -s * 0.78, -s * 0.105, -s * 0.98, 0, -s * 1.02);
+    ctx.moveTo(0, -s * 1.03);
+    ctx.bezierCurveTo(s * 0.09, -s * 0.98, s * 0.135, -s * 0.79, s * 0.14, -s * 0.58);
+    ctx.lineTo(s * 0.14, s * 0.60);
+    ctx.quadraticCurveTo(s * 0.13, s * 0.76, s * 0.095, s * 0.83);
+    ctx.lineTo(-s * 0.095, s * 0.83);
+    ctx.quadraticCurveTo(-s * 0.13, s * 0.76, -s * 0.14, s * 0.60);
+    ctx.lineTo(-s * 0.14, -s * 0.58);
+    ctx.bezierCurveTo(-s * 0.135, -s * 0.79, -s * 0.09, -s * 0.98, 0, -s * 1.03);
     ctx.closePath();
     ctx.fill();
     ctx.stroke();
@@ -1011,39 +1008,39 @@ function drawStaticAirframe(
     if (!isLowTier) {
       // Subtle wing leading-edge highlight & aileron panel seams
       ctx.strokeStyle = "rgba(226, 232, 240, 0.28)";
-      ctx.lineWidth = 0.65;
+      ctx.lineWidth = 0.55;
       ctx.beginPath();
-      ctx.moveTo(-s * 0.88, -s * 0.085);
-      ctx.lineTo(s * 0.88, -s * 0.085);
+      ctx.moveTo(-s * 0.49, -s * 0.025);
+      ctx.lineTo(s * 0.49, -s * 0.025);
       ctx.stroke();
 
       ctx.strokeStyle = "rgba(0, 0, 0, 0.50)";
-      ctx.lineWidth = 0.55;
+      ctx.lineWidth = 0.48;
       ctx.beginPath();
-      ctx.moveTo(-s * 0.22, s * 0.13);
-      ctx.lineTo(-s * 0.86, s * 0.07);
-      ctx.moveTo(s * 0.22, s * 0.13);
-      ctx.lineTo(s * 0.86, s * 0.07);
-      ctx.moveTo(-s * 0.18, s * 0.72);
-      ctx.lineTo(-s * 0.39, s * 0.72);
-      ctx.moveTo(s * 0.18, s * 0.72);
-      ctx.lineTo(s * 0.39, s * 0.72);
+      ctx.moveTo(-s * 0.17, s * 0.13);
+      ctx.lineTo(-s * 0.47, s * 0.08);
+      ctx.moveTo(s * 0.17, s * 0.13);
+      ctx.lineTo(s * 0.47, s * 0.08);
+      ctx.moveTo(-s * 0.14, s * 0.73);
+      ctx.lineTo(-s * 0.24, s * 0.73);
+      ctx.moveTo(s * 0.14, s * 0.73);
+      ctx.lineTo(s * 0.24, s * 0.73);
       ctx.stroke();
 
       // Crimson warhead collar band forward of wing root
       ctx.strokeStyle = "rgba(244, 63, 94, 0.86)";
-      ctx.lineWidth = 1.05;
+      ctx.lineWidth = 1.0;
       ctx.beginPath();
-      ctx.moveTo(-s * 0.155, -s * 0.44);
-      ctx.lineTo(s * 0.155, -s * 0.44);
+      ctx.moveTo(-s * 0.132, -s * 0.46);
+      ctx.lineTo(s * 0.132, -s * 0.46);
       ctx.stroke();
 
       // High-wing center fairing seam across fuselage spine
       ctx.fillStyle = "rgba(63, 72, 86, 0.75)";
-      ctx.fillRect(-s * 0.16, -s * 0.10, s * 0.32, s * 0.28);
+      ctx.fillRect(-s * 0.14, -s * 0.04, s * 0.28, s * 0.22);
       ctx.strokeStyle = "rgba(15, 23, 42, 0.60)";
-      ctx.lineWidth = 0.55;
-      ctx.strokeRect(-s * 0.16, -s * 0.10, s * 0.32, s * 0.28);
+      ctx.lineWidth = 0.50;
+      ctx.strokeRect(-s * 0.14, -s * 0.04, s * 0.28, s * 0.22);
 
       // 4. External dorsal cylindrical turbojet nacelle (Telefly TF-TJ2000A) mounted above aft fuselage
       const podGrad = ctx.createLinearGradient(-s * 0.105, 0, s * 0.105, 0);

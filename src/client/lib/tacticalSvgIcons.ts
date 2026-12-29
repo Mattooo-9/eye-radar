@@ -122,33 +122,33 @@ export const TACTICAL_SVG_ICONS: Record<TacticalIconKey, TacticalIconSpec> = {
     shortBadgeUk: "ГЕРАНЬ-5",
     color: "#f43f5e",
     paths: [
-      // Horizontal stabilizer with twin endplate fins + straight high wings + cylindrical fuselage
+      // Real GUR proportions (~6.5m length, ~3.2m compact wingspan -> ~0.50 span/length ratio)
       {
-        d: "M15 36.5 H33 V39.5 H15 Z M14.2 35.5 H15.8 V40.8 H14.2 Z M32.2 35.5 H33.8 V40.8 H32.2 Z",
+        d: "M18 36.8 H30 V39.5 H18 Z M17.4 35.8 H18.7 V40.4 H17.4 Z M29.3 35.8 H30.6 V40.4 H29.3 Z",
         fill: "#f43f5e",
         stroke: "#ffe4e6",
-        strokeWidth: 0.9
+        strokeWidth: 0.85
       },
       {
-        d: "M5 22.5 H43 V26.8 L27.5 28.4 H20.5 L5 26.8 Z",
+        d: "M13.5 23.2 H34.5 V26.8 L27 28.4 H21 L13.5 26.8 Z",
         fill: "#f43f5e",
         stroke: "#ffe4e6",
-        strokeWidth: 1.2
+        strokeWidth: 1.15
       },
       {
-        d: "M24 4.5 C26.6 5.2 27.6 8.8 27.6 13.5 V38.5 L26.3 40.5 H21.7 L20.4 38.5 V13.5 C20.4 8.8 21.4 5.2 24 4.5 Z",
+        d: "M24 4.2 C26.2 5.0 27.1 8.4 27.1 13.0 V38.8 L26.0 40.8 H22.0 L20.9 38.8 V13.0 C20.9 8.4 21.8 5.0 24 4.2 Z",
         fill: "#f43f5e",
         stroke: "#ffe4e6",
-        strokeWidth: 1.3
+        strokeWidth: 1.25
       },
       {
-        d: "M22.2 25.5 H25.8 V40.5 H22.2 Z",
+        d: "M22.4 26.0 H25.6 V40.5 H22.4 Z",
         fill: "#4c0519",
         stroke: "#ffe4e6",
-        strokeWidth: 0.8
+        strokeWidth: 0.75
       },
       {
-        d: "M22 40.8 L24 46.5 L26 40.8 Z",
+        d: "M22.2 41.0 L24 46.2 L25.8 41.0 Z",
         fill: "#fde047"
       }
     ]

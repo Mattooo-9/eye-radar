@@ -22,11 +22,11 @@ export default async function handler(req: any, res: any) {
     const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(50, Math.round(rawLimit)) : 25;
     const render = await tryRenderJson(`/api/osint/feed?limit=${limit}`, 2_200);
     if (render.ok && Array.isArray(render.data?.items)) {
-      return sendJson(res, 200, render.data, "public, s-maxage=3, stale-while-revalidate=10");
+      return sendJson(res, 200, render.data, "public, s-maxage=2, stale-while-revalidate=6");
     }
     try {
       const payload = await computeFailoverOsintFeed(limit, Date.now());
-      return sendJson(res, 200, payload, "public, s-maxage=3, stale-while-revalidate=10");
+      return sendJson(res, 200, payload, "public, s-maxage=2, stale-while-revalidate=6");
     } catch {
       return sendJson(res, 200, { count: 0, failoverActive: true, channels: [], items: [] }, "no-store");
     }

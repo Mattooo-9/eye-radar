@@ -279,7 +279,7 @@ export const TrackInspectorModal = ({ targetId, onClose }: TrackInspectorModalPr
               ) : (
                 <div style={{ fontSize: "11px", color: "#cbd5e1", lineHeight: 1.4 }}>
                   <strong style={{ color: "#38bdf8" }}>ℹ️ Резервний HTTP-контур (консенсус):</strong>{" "}
-                  координати, курс і невизначеність об’єднано напряму з незалежних джерел (inverse-variance + circular-mean + Noisy-OR). Стан IMM-фільтра недоступний, доки основний WebSocket-воркер у паузі.
+                  координати, курс і невизначеність об’єднано напряму з незалежних джерел (Huber IRLS + inverse-variance + circular-mean + Noisy-OR). Стан IMM-фільтра недоступний, доки основний WebSocket-воркер у паузі.
                 </div>
               )}
             </div>

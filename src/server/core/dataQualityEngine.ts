@@ -940,6 +940,8 @@ export interface FusedConsensusThreat {
   sources: string[];
   independentLineages: string[];
   conflictDetected: boolean;
+  spatialSpreadMeters: number;
+  spatialOutliersDownweighted: number;
   trail: Array<[number, number, number]>;
   provenance: Array<{
     source: string;
@@ -1040,7 +1042,21 @@ export function fuseConsensusThreats(
     }
     const independent = [...byLineage.values()];
 
-    // 1. Inverse-variance weighted spatial position (with exponential age decay)
+    // 1. Robust Huber IRLS inverse-variance weighted spatial position (with exponential age decay).
+    // When >=3 independent sources exist, spatial outliers deviating beyond max(8 km, 2.2*MAD) from the
+    // coordinate-wise median are Huber-downweighted so one wrong pin cannot drag a consensus point.
+    const medianNum = (vals: number[]): number => {
+      const s = [...vals].sort((a, b) => a - b);
+      const mid = Math.floor(s.length / 2);
+      return s.length % 2 === 1 ? s[mid] : (s[mid - 1] + s[mid]) / 2;
+    };
+    const useHuber = independent.length >= 3;
+    const medLat = useHuber ? medianNum(independent.map((c) => c.lat)) : 0;
+    const medLon = useHuber ? medianNum(independent.map((c) => c.lon)) : 0;
+    const distsFromMed = useHuber ? independent.map((c) => haversineMeters(medLat, medLon, c.lat, c.lon)) : [];
+    const madM = useHuber ? medianNum(distsFromMed) : 0;
+    const huberDeltaM = Math.max(8_000, Math.min(20_000, 2.2 * madM));
+
     let wSum = 0;
     let latSum = 0;
     let lonSum = 0;
@@ -1048,28 +1064,51 @@ export function fuseConsensusThreats(
     let minSigma = Infinity;
     let newestTs = 0;
     let failureProbProduct = 1;
+    let spatialOutliersDownweighted = 0;
+    const effWeights: number[] = new Array(independent.length);
 
-    for (const c of independent) {
+    for (let i = 0; i < independent.length; i++) {
+      const c = independent[i];
       const ageSec = Math.max(0, (now - c.publishedAt) / 1000);
       const fresh = Math.exp(-ageSec / 600);
       const sigma = Math.max(3_500, Math.min(30_000, c.uncertaintyMeters || 5_000));
       const invVar = 1 / (sigma * sigma);
-      const w = Math.max(0.05, c.reliability) * Math.max(0.1, fresh) * invVar;
+      let huberFactor = 1.0;
+      if (useHuber && distsFromMed[i] > huberDeltaM) {
+        huberFactor = huberDeltaM / distsFromMed[i];
+        spatialOutliersDownweighted += 1;
+      }
+      const w = Math.max(0.05, c.reliability) * Math.max(0.1, fresh) * invVar * huberFactor;
+      effWeights[i] = w;
       wSum += w;
       latSum += w * c.lat;
       lonSum += w * c.lon;
-      invVarSum += invVar;
+      invVarSum += invVar * huberFactor;
       if (sigma < minSigma) minSigma = sigma;
       if (c.publishedAt > newestTs) newestTs = c.publishedAt;
-      failureProbProduct *= 1 - Math.max(0.05, Math.min(0.92, c.reliability * (0.45 + 0.55 * fresh)));
+      const relTerm = c.reliability * (0.45 + 0.55 * fresh) * (huberFactor < 1 ? 0.7 : 1.0);
+      failureProbProduct *= 1 - Math.max(0.05, Math.min(0.92, relTerm));
     }
 
     const fusedLat = Math.round((latSum / wSum) * 1_000_000) / 1_000_000;
     const fusedLon = Math.round((lonSum / wSum) * 1_000_000) / 1_000_000;
     const multiIndependent = independent.length >= 2;
-    const fusedSigma = multiIndependent
-      ? Math.max(2_500, Math.round(1 / Math.sqrt(invVarSum)))
+    let weightedSqDisp = 0;
+    if (multiIndependent && wSum > 0) {
+      for (let i = 0; i < independent.length; i++) {
+        const c = independent[i];
+        const d = haversineMeters(fusedLat, fusedLon, c.lat, c.lon);
+        weightedSqDisp += effWeights[i] * d * d;
+      }
+    }
+    const spatialSpreadMeters = multiIndependent && wSum > 0 ? Math.round(Math.sqrt(weightedSqDisp / wSum)) : 0;
+    const baseSigma = multiIndependent
+      ? Math.max(2_500, Math.round(1 / Math.sqrt(Math.max(1e-12, invVarSum))))
       : Math.max(3_500, Math.round(minSigma));
+    // Honest uncertainty floor: never claim tighter accuracy than observed dispersion across independent sources
+    const fusedSigma = multiIndependent
+      ? Math.min(30_000, Math.max(baseSigma, Math.round(spatialSpreadMeters * 0.7)))
+      : baseSigma;
 
     // 2. Dominant-mode weighted circular-mean heading fusion (von Mises-style ±55° mode voting).
     // Preserves the highest-probability heading instead of dropping to -1 when one outlier dissents,
@@ -1237,6 +1276,8 @@ export function fuseConsensusThreats(
       sources: allSources,
       independentLineages: independent.map((c) => c.lineage),
       conflictDetected,
+      spatialSpreadMeters,
+      spatialOutliersDownweighted,
       trail: longestTrail,
       provenance: independent.slice(0, 6).map((c) => ({
         source: c.source,

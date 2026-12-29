@@ -115,15 +115,7 @@
       "destination": "/api/health"
     },
     {
-      "source": "/avatar.jpg",
-      "destination": "https://eye-radar.onrender.com/avatar.jpg"
-    },
-    {
-      "source": "/app",
-      "destination": "/index.html"
-    },
-    {
-      "source": "/((?!api/|health|ws|avatar\\.jpg|assets/|tiles/|sprites/|.*\\.(?:geojson|json|js|css|svg|png|jpg|jpeg|webp|ico|webmanifest|pmtiles)).*)",
+      "source": "/((?!api/|health|ws|avatar\\.jpg|avatar-animated\\.mp4|assets/|tiles/|sprites/|.*\\.(?:geojson|json|js|css|svg|png|jpg|jpeg|webp|mp4|ico|webmanifest|pmtiles)).*)",
       "destination": "/index.html"
     }
   ],
@@ -151,7 +143,7 @@
       ]
     },
     {
-      "source": "/(.*\\.(?:jpg|jpeg|png|svg|ico|webp))",
+      "source": "/(.*\\.(?:jpg|jpeg|png|svg|ico|webp|mp4))",
       "headers": [
         {
           "key": "Cache-Control",
