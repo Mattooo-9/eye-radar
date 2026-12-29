@@ -372,13 +372,13 @@ export class MessageDeletionService {
   }
 
   /**
-   * Finds an active pending message in `chatId` matching `dedupKey` so repeated
-   * notifications update the existing message in-place rather than spamming new ones.
+   * Finds all active pending message IDs in `chatId` matching `dedupKey`.
    */
-  async findPendingByDedupKey(chatId: number, dedupKey: string): Promise<number | null> {
+  async findAllPendingByDedupKey(chatId: number, dedupKey: string): Promise<number[]> {
+    const ids = new Set<number>();
     for (const job of this.localQueue.values()) {
       if (job.chatId === chatId && job.status === "pending" && job.dedupKey === dedupKey) {
-        return job.messageId;
+        ids.add(job.messageId);
       }
     }
 
@@ -388,16 +388,25 @@ export class MessageDeletionService {
           `SELECT message_id as "messageId"
            FROM bot_message_deletion_queue
            WHERE chat_id = $1 AND dedup_key = $2 AND status = 'pending'
-           ORDER BY created_at DESC
-           LIMIT 1`,
+           ORDER BY created_at DESC`,
           [chatId, dedupKey]
         );
-        if (res.rows.length > 0) {
-          return Number(res.rows[0].messageId);
+        for (const row of res.rows) {
+          const mid = Number(row.messageId);
+          if (Number.isFinite(mid)) ids.add(mid);
         }
       } catch {}
     }
-    return null;
+    return [...ids];
+  }
+
+  /**
+   * Finds an active pending message in `chatId` matching `dedupKey` so repeated
+   * notifications update the existing message in-place rather than spamming new ones.
+   */
+  async findPendingByDedupKey(chatId: number, dedupKey: string): Promise<number | null> {
+    const all = await this.findAllPendingByDedupKey(chatId, dedupKey);
+    return all.length > 0 ? all[0] : null;
   }
 
   /**
@@ -503,7 +512,7 @@ export class MessageDeletionService {
                  AND (locked_until IS NULL OR locked_until < $3)
                  AND (
                    (COALESCE(hold_until_clear, false) = false AND delete_at <= $1)
-                   OR created_at <= $2
+                   OR (created_at <= $2 AND COALESCE(category, 'standard') <> 'main_menu')
                  )
                ORDER BY delete_at ASC
                LIMIT 50
@@ -862,6 +871,7 @@ export interface SendBotMessageOptions {
   dedupKey?: string;
   holdUntilClear?: boolean;
   forceNewMessage?: boolean;
+  pin?: boolean;
 }
 
 /**
@@ -923,14 +933,14 @@ export async function sendBotMessage(
   };
 
   try {
-    let supersededMessageId: number | null = null;
+    let supersededMessageIds: number[] = [];
     // 1. In-place deduplicated update if an active message with the same dedupKey exists (unless forceNewMessage is true, e.g. /start)
     if (dedupKey && Number.isFinite(numericChatId)) {
-      const existingMsgId = await messageDeletionService.findPendingByDedupKey(numericChatId, dedupKey);
+      const existingMsgIds = await messageDeletionService.findAllPendingByDedupKey(numericChatId, dedupKey);
+      const existingMsgId = existingMsgIds[0] ?? null;
       if (existingMsgId) {
         if (forceNewMessage) {
-          supersededMessageId = existingMsgId;
-          await messageDeletionService.markCompleted(numericChatId, existingMsgId);
+          supersededMessageIds = existingMsgIds;
         } else {
           const editPayload: Record<string, any> = {
             chat_id: chatId,
@@ -1019,11 +1029,46 @@ export async function sendBotMessage(
       dedupKey,
       holdUntilClear
     });
-    if (supersededMessageId && supersededMessageId !== messageId) {
-      void fetch(`https://api.telegram.org/bot${token}/deleteMessage`, {
+    const toDelete = supersededMessageIds.filter((id) => id !== messageId);
+    if (toDelete.length > 0) {
+      await Promise.allSettled(
+        toDelete.map(async (oldMsgId) => {
+          try {
+            const delRes = await fetch(`https://api.telegram.org/bot${token}/deleteMessage`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ chat_id: chatId, message_id: oldMsgId }),
+              signal: AbortSignal.timeout(4000)
+            });
+            const delData = (await delRes.json().catch(() => ({}))) as {
+              ok?: boolean;
+              result?: boolean;
+              description?: string;
+            };
+            const desc = String(delData?.description || "");
+            if (delRes.ok && delData?.ok === true && delData?.result === true) {
+              await messageDeletionService.markCompleted(numericChatId, oldMsgId);
+            } else if (isAlreadyAbsentTelegramError(desc)) {
+              await messageDeletionService.markCompleted(numericChatId, oldMsgId);
+            } else if (isNonRetryableTelegramError(desc)) {
+              // Message older than 48h cannot be deleted by bot; retire tracking so it doesn't loop forever
+              await messageDeletionService.markCompleted(numericChatId, oldMsgId);
+            }
+          } catch {
+            // Keep pending in queue so cleanup sweep retries later
+          }
+        })
+      );
+    }
+    if (options?.pin) {
+      await fetch(`https://api.telegram.org/bot${token}/pinChatMessage`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ chat_id: chatId, message_id: supersededMessageId }),
+        body: JSON.stringify({
+          chat_id: chatId,
+          message_id: messageId,
+          disable_notification: true
+        }),
         signal: AbortSignal.timeout(4000)
       }).catch(() => {});
     }

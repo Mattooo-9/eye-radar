@@ -214,11 +214,9 @@ async function sendUkraineVerificationPrompt(chatId: number): Promise<void> {
 
 async function sendFullAccessLaunchMessage(chatId: number, token: string, webAppUrl: string): Promise<void> {
   const launchText =
-    `🛰️ *EYE RADAR // СИСТЕМА МОНІТОРИНГУ ПОВІТРЯНОГО ПРОСТОРУ*\n\n` +
-    `• Офіційні сигнали тривог ДСНС / ОВА та хвилі руху по районах у реальному часі\n` +
-    `• Класифіковані спостереження військової авіації ADS-B (AWACS, ISR, танкери, транспорт)\n` +
-    `• Жива лінія фронту DeepStateMap, супутникові термоточки NASA FIRMS та автоочищення повідомлень\n\n` +
-    `_🔓 Доступ для території України активний. Натисніть кнопку нижче або «📡 Радар» у меню (службові відповіді видаляються через ${Math.round(EPHEMERAL_TTL_MS / 60_000)} хв, сповіщення — через ${Math.round(SIX_HOURS_MS / 3_600_000)} год)._`;
+    `🛰️ *EYE RADAR*\n` +
+    `Тривоги, зведення ПС ЗСУ та карта України наживо.\n\n` +
+    `_Меню закріплено — нове /start автоматично видаляє попереднє._`;
 
   const primaryBtn = {
     text: "🛰️ ВІДКРИТИ EYE RADAR",
@@ -239,8 +237,9 @@ async function sendFullAccessLaunchMessage(chatId: number, token: string, webApp
     },
     category: "main_menu",
     dedupKey: "main_menu",
-    ttlMs: SIX_HOURS_MS,
-    forceNewMessage: true
+    ttlMs: 365 * 24 * 60 * 60 * 1000,
+    forceNewMessage: true,
+    pin: true
   });
 
   await setChatMenuButtonAccess(token, chatId, `${webAppUrl}?v=4.2.0`);
@@ -675,6 +674,14 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
               await sendUkraineVerificationPrompt(chatId);
             } else {
               await sendFullAccessLaunchMessage(chatId, token, webAppUrl);
+              if (msg.chat?.type === "private" && typeof msg.message_id === "number") {
+                await fetch(`https://api.telegram.org/bot${token}/deleteMessage`, {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({ chat_id: chatId, message_id: msg.message_id }),
+                  signal: AbortSignal.timeout(3000)
+                }).catch(() => {});
+              }
               // Asynchronously clean old non-menu bot clutter in the background without blocking /start latency
               void messageDeletionService.purgeChatMessages(chatId, undefined, false).catch(() => {});
             }

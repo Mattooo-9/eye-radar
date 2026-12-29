@@ -264,4 +264,71 @@ describe("Unified Information Lifecycle & Self-Cleaning Policy", () => {
     expect(stats.cleanedTempFiles).toBeGreaterThanOrEqual(1);
     expect(existsSync(staleTmp)).toBe(false);
   });
+
+  it("replaces and deletes ALL previous main_menu Start cards and pins only the newest one", async () => {
+    const origFetch = globalThis.fetch;
+    const origToken = process.env.BOT_TOKEN;
+    process.env.BOT_TOKEN = "123456:TEST_TOKEN_FOR_PIN_TEST";
+    const chatId = 707001;
+    const calls: Array<{ method: string; body: any }> = [];
+
+    try {
+      // Seed two stale Start cards in the same chat
+      await messageDeletionService.scheduleDeletion(chatId, 401, {
+        category: "main_menu",
+        dedupKey: "main_menu",
+        ttlMs: 365 * 24 * 60 * 60 * 1000
+      });
+      await messageDeletionService.scheduleDeletion(chatId, 402, {
+        category: "main_menu",
+        dedupKey: "main_menu",
+        ttlMs: 365 * 24 * 60 * 60 * 1000
+      });
+
+      globalThis.fetch = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+        const u = String(url);
+        const method = u.split("/").pop() || "";
+        const body = init?.body ? JSON.parse(String(init.body)) : {};
+        calls.push({ method, body });
+        if (method === "sendMessage") {
+          return new Response(JSON.stringify({ ok: true, result: { message_id: 403 } }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ ok: true, result: true }), { status: 200 });
+      }) as typeof fetch;
+
+      const sent = await sendBotMessage(chatId, "START MENU", {
+        category: "main_menu",
+        dedupKey: "main_menu",
+        ttlMs: 365 * 24 * 60 * 60 * 1000,
+        forceNewMessage: true,
+        pin: true
+      });
+
+      expect(sent.ok).toBe(true);
+      expect(sent.messageId).toBe(403);
+
+      const deletedIds = calls
+        .filter((c) => c.method === "deleteMessage")
+        .map((c) => c.body.message_id)
+        .sort((a, b) => a - b);
+      expect(deletedIds).toEqual([401, 402]);
+
+      const pinCalls = calls.filter((c) => c.method === "pinChatMessage");
+      expect(pinCalls).toHaveLength(1);
+      expect(pinCalls[0].body).toMatchObject({
+        chat_id: chatId,
+        message_id: 403,
+        disable_notification: true
+      });
+
+      // Only the newest pinned Start card remains tracked
+      const remaining = await messageDeletionService.findAllPendingByDedupKey(chatId, "main_menu");
+      expect(remaining).toEqual([403]);
+      await messageDeletionService.markCompleted(chatId, 403);
+    } finally {
+      globalThis.fetch = origFetch;
+      if (origToken === undefined) delete process.env.BOT_TOKEN;
+      else process.env.BOT_TOKEN = origToken;
+    }
+  });
 });

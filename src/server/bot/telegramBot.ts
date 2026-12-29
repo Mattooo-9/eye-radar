@@ -453,16 +453,13 @@ export class EyeRadarBotManager {
           : { text: "🛰️ ВІДКРИТИ EYE RADAR", url: webAppUrl };
         const isSectorConfirmed = hasConfirmedSectorInUkraine(chatId);
         const footerNote = isSectorConfirmed
-          ? `_🔓 Локацію в Україні підтверджено. Повний доступ активний (повідомлення очищуються через 30 хв, карта завжди доступна в меню «📡 Радар»)._`
-          : `_📍 Для персональних сповіщень підтвердіть локацію в додатку або командою /setlocation <Місто>._`;
+          ? `_Меню закріплено — нове /start автоматично видаляє попереднє._`
+          : `_Для сповіщень вкажіть місто: /setlocation <Місто>._`;
 
-        // Auto-deleted after 30 minutes per RETENTION_POLICY; permanent access remains via Telegram Menu Button
         await sendBotMessage(
           chatId,
-          `🛰️ *EYE RADAR // СИСТЕМА ЦИВІЛЬНОГО ІНФОРМУВАННЯ*\n\n` +
-            `• Офіційні сигнали повітряної тривоги та ракетної небезпеки (alerts.in.ua · ДСНС / ОВА)\n` +
-            `• Підтверджені зведення ПС ЗСУ у реальному часі без вигаданих координат\n` +
-            `• Спостереження авіації (ADS-B), термоточки FIRMS та лінія фронту\n\n` +
+          `🛰️ *EYE RADAR*\n` +
+            `Тривоги, зведення ПС ЗСУ та карта України наживо.\n\n` +
             footerNote,
           {
             parse_mode: "Markdown",
@@ -471,9 +468,10 @@ export class EyeRadarBotManager {
             },
             category: "main_menu",
             dedupKey: "main_menu",
-            ttlMs: SIX_HOURS_MS,
+            ttlMs: 365 * 24 * 60 * 60 * 1000,
             holdUntilClear: false,
-            forceNewMessage: true
+            forceNewMessage: true,
+            pin: true
           }
         );
       } catch (err) {
